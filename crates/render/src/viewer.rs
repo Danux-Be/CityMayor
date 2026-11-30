@@ -94,7 +94,22 @@ impl MaterialExtension for TerrainExtension {
 struct WaterExtension {
     #[uniform(100)]
     waves: Vec4,
+    /// Ciel à l'horizon (rgb) ; w : nuit.
+    #[uniform(100)]
+    horizon: Vec4,
+    /// Ciel au zénith (rgb) ; w : intensité du reflet du soleil.
+    #[uniform(100)]
+    zenith: Vec4,
+    /// Direction vers le soleil ; w : échelle du reflet.
+    #[uniform(100)]
+    sun: Vec4,
 }
+
+/// Intensité des lumières de la ville la nuit (l'émission est multipliée
+/// par l'exposition de la caméra, ~1/1000 en plein jour).
+const NIGHT_LIGHT_SCALE: f32 = 600.0;
+/// Échelle du reflet du ciel dans l'eau (le ciel est sans éclairage).
+const SKY_REFLECTION_SCALE: f32 = 1.0;
 
 impl MaterialExtension for WaterExtension {
     fn fragment_shader() -> ShaderRef {
@@ -110,6 +125,9 @@ struct UrbanExtension {
     #[texture(100, dimension = "2d_array")]
     #[sampler(101)]
     layers: Handle<Image>,
+    /// x : nuit (0..1), y : temps (s), z : intensité des lumières.
+    #[uniform(102)]
+    lighting: Vec4,
 }
 
 impl MaterialExtension for UrbanExtension {
@@ -165,6 +183,8 @@ pub fn run() {
     .insert_resource(City::default())
     .insert_resource(Tour::inactive())
     .init_resource::<Graphics>()
+    .init_resource::<CurrentSky>()
+    .insert_resource(DayNightEnabled(true))
     // `ScreenshotPlugin` est déjà fourni par `DefaultPlugins` en Bevy 0.20.
     // La scène se construit à la fin du chargement (`screens::BuildScene`).
     .add_systems(Update, setup.run_if(resource_exists::<screens::BuildScene>))
@@ -175,6 +195,7 @@ pub fn run() {
             tour_step,
             camera_controls,
             follow_sky,
+            day_night,
             adapt_fog,
             refresh_city,
             stream_forest,
@@ -184,6 +205,7 @@ pub fn run() {
             .run_if(in_state(screens::AppState::InGame)),
     )
     .add_systems(Update, apply_graphics.run_if(in_state(screens::AppState::InGame)).run_if(resource_changed::<Graphics>))
+    .add_systems(OnEnter(screens::AppState::InGame), apply_graphics)
     ;
     if std::env::var_os("CITYMAYOR_FPS").is_some() {
         app.add_systems(Update, fps_probe.run_if(in_state(screens::AppState::InGame)));
@@ -276,6 +298,8 @@ impl Sim {
 struct Handles {
     roads: Handle<Mesh>,
     urban: Handle<UrbanMaterial>,
+    sky: Handle<Mesh>,
+    water: Handle<WaterMaterial>,
 }
 
 /// Côté d'un morceau de ville (tuiles) : un maillage par morceau, reconstruit
@@ -444,6 +468,31 @@ fn cascade_config(shadow: crate::session::ShadowProfile) -> bevy::light::Cascade
     .build()
 }
 
+/// Post-traitements du préréglage : halo des lumières (bloom), occlusion
+/// ambiante, SMAA. Ajoutés ou retirés à chaud.
+fn post_processing(commands: &mut Commands, camera: Entity, graphics: &Graphics) {
+    let profile = graphics.0;
+    let mut e = commands.entity(camera);
+    if profile.bloom {
+        e.insert(bevy::post_process::bloom::Bloom::NATURAL);
+    } else {
+        e.remove::<bevy::post_process::bloom::Bloom>();
+    }
+    if profile.ssao && !disabled("ao") {
+        e.insert(bevy::pbr::ScreenSpaceAmbientOcclusion {
+            quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Medium,
+            ..default()
+        });
+    } else {
+        e.remove::<bevy::pbr::ScreenSpaceAmbientOcclusion>();
+    }
+    if profile.smaa {
+        e.insert(bevy::anti_alias::smaa::Smaa::default());
+    } else {
+        e.remove::<bevy::anti_alias::smaa::Smaa>();
+    }
+}
+
 fn msaa_of(graphics: &Graphics) -> Msaa {
     if disabled("msaa") {
         return Msaa::Off;
@@ -462,7 +511,7 @@ fn apply_graphics(
     mut commands: Commands,
     graphics: Res<Graphics>,
     mut lights: Query<(Entity, &mut DirectionalLight)>,
-    mut cameras: Query<&mut Msaa, With<Camera3d>>,
+    mut cameras: Query<(Entity, &mut Msaa), With<Camera3d>>,
     mut terrains: ResMut<Assets<TerrainMaterial>>,
     trees: Query<(Entity, &TreeLevel)>,
 ) {
@@ -476,8 +525,9 @@ fn apply_graphics(
     if let Some(shadow) = profile.shadows {
         commands.insert_resource(bevy::light::DirectionalLightShadowMap { size: shadow.map_size });
     }
-    for mut msaa in &mut cameras {
+    for (camera, mut msaa) in &mut cameras {
         *msaa = msaa_of(&graphics);
+        post_processing(&mut commands, camera, &graphics);
     }
     for (_, material) in terrains.iter_mut() {
         material.extension.scales_b.z = profile.terrain_detail;
@@ -624,7 +674,7 @@ fn urban_layers() -> Image {
         "09_industrie", "10_tuiles", "11_ardoises", "12_toit_tole", "13_toit_plat",
         "14_asphalte", "15_marquage", "16_trottoir", "17_beton", "18_pelouse",
         "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
-        "25_palissade",
+        "25_palissade", "26_lampe",
     );
     texture_array("urban_layers", &SOURCES, &urban::LAYER_NAMES)
 }
@@ -816,8 +866,12 @@ fn setup(
         },
         extension: WaterExtension {
             waves: Vec4::new(0.16, 1.0, 450.0, 0.0),
+            horizon: Vec4::ZERO,
+            zenith: Vec4::ZERO,
+            sun: Vec4::new(0.0, 1.0, 0.0, SKY_REFLECTION_SCALE),
         },
     });
+    handles.water = water_mat.clone();
     if !disabled("eau") {
     commands.spawn((
         Mesh3d(meshes.add(mesh(water_positions, water_normals, None, None, water_indices, static_usage))),
@@ -835,7 +889,7 @@ fn setup(
             reflectance: 0.3,
             ..default()
         },
-        extension: UrbanExtension { layers: images.add(urban_layers()) },
+        extension: UrbanExtension { layers: images.add(urban_layers()), lighting: Vec4::new(0.0, 0.0, NIGHT_LIGHT_SCALE, 0.0) },
     });
     handles.roads = meshes.add(urban_mesh(urban::UrbanMesh::default(), RenderAssetUsages::default()));
     commands.spawn((Mesh3d(handles.roads.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default()));
@@ -896,7 +950,11 @@ fn setup(
     let (sky_positions, sky_colors, sky_indices) = nature::sky_dome(24, 48);
     let sky_normals = sky_positions.iter().map(|p| [-p[0], -p[1], -p[2]]).collect();
     commands.spawn((
-        Mesh3d(meshes.add(mesh(sky_positions, sky_normals, Some(sky_colors), None, sky_indices, static_usage))),
+        // Modifiable : ses couleurs suivent l'heure (`day_night`).
+        Mesh3d({
+            handles.sky = meshes.add(mesh(sky_positions, sky_normals, Some(sky_colors), None, sky_indices, RenderAssetUsages::default()));
+            handles.sky.clone()
+        }),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::WHITE,
             unlit: true,
@@ -1122,13 +1180,100 @@ fn orbit_transform(camera: &OrbitCamera, world: &World) -> Transform {
 }
 
 /// Le brouillard s'éclaircit quand la caméra plonge (voir `fog_visibility_m`).
-fn adapt_fog(mut cameras: Query<(&OrbitCamera, &mut DistanceFog)>) {
+fn adapt_fog(sky: Res<CurrentSky>, mut cameras: Query<(&OrbitCamera, &mut DistanceFog)>) {
+    let sky = &sky.0;
+    // Le brouillard prend la couleur de l'horizon de l'heure : il efface le
+    // bord du monde de jour comme de nuit.
+    let extinction = [sky.fog[0] * 0.75, sky.fog[1] * 0.78, sky.fog[2] * 0.82];
     for (camera, mut fog) in &mut cameras {
+        fog.color = srgb(sky.fog);
+        fog.directional_light_color = Color::srgba(sky.light_color[0], sky.light_color[1] * 0.92, sky.light_color[2] * 0.8, 0.45 * (1.0 - sky.night));
         fog.falloff = FogFalloff::from_visibility_colors(
             nature::fog_visibility_m(camera.pitch, nature::CAMERA_FOV),
-            Color::srgb(0.55, 0.62, 0.72),
-            srgb(nature::HORIZON_COLOR),
+            srgb(extinction),
+            srgb(sky.fog),
         );
+    }
+}
+
+/// Ambiance de l'instant (cycle jour/nuit).
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) struct CurrentSky(pub(crate) crate::daylight::Sky);
+
+impl Default for CurrentSky {
+    fn default() -> Self {
+        Self(crate::daylight::sky_at(crate::daylight::FIXED_HOUR))
+    }
+}
+
+/// Le cycle jour/nuit est-il actif (réglage du joueur) ?
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) struct DayNightEnabled(pub(crate) bool);
+
+/// Cycle jour/nuit : l'heure du jeu fixe la lumière principale, l'ambiance,
+/// le ciel, l'eau et l'allumage des lumières de la ville.
+#[allow(clippy::too_many_arguments)]
+fn day_night(
+    time: Res<Time>,
+    sim: Res<Sim>,
+    enabled: Res<DayNightEnabled>,
+    handles: Res<Handles>,
+    mut current: ResMut<CurrentSky>,
+    mut lights: Query<(&mut DirectionalLight, &mut Transform)>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut clear: ResMut<ClearColor>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut urban: ResMut<Assets<UrbanMaterial>>,
+    mut water: ResMut<Assets<WaterMaterial>>,
+    mut sky_timer: Local<f32>,
+) {
+    let config = sim.world.config();
+    // `CITYMAYOR_HOUR=21` fige l'heure (vérification visuelle).
+    let forced: Option<f32> = std::env::var("CITYMAYOR_HOUR").ok().and_then(|v| v.parse().ok());
+    let hour = if let Some(h) = forced {
+        h
+    } else if enabled.0 {
+        crate::daylight::hour_of(sim.world.current_tick().raw(), config.ticks_per_day)
+    } else {
+        crate::daylight::FIXED_HOUR
+    };
+    let sky = crate::daylight::sky_at(hour);
+    current.0 = sky;
+    for (mut light, mut transform) in &mut lights {
+        light.illuminance = sky.light_lux;
+        light.color = srgb(sky.light_color);
+        *transform = Transform::from_translation(Vec3::from(sky.light_dir)).looking_at(Vec3::ZERO, Vec3::Y);
+    }
+    ambient.color = srgb(sky.ambient_color);
+    ambient.brightness = sky.ambient_brightness;
+    clear.0 = srgb(sky.horizon);
+    // Coupole : couleurs recalculées dix fois par seconde (1 200 sommets).
+    *sky_timer += time.delta_secs();
+    if *sky_timer > 0.1 {
+        *sky_timer = 0.0;
+        if let Some(mut dome) = meshes.get_mut(&handles.sky) {
+            let colors: Option<Vec<[f32; 4]>> = dome.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).map(|positions| {
+                positions
+                    .iter()
+                    .map(|p| {
+                        let c = crate::daylight::sky_color(&sky, *p);
+                        [c[0], c[1], c[2], 1.0]
+                    })
+                    .collect()
+            });
+            if let Some(colors) = colors {
+                dome.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+            }
+        }
+    }
+    if let Some(mut material) = urban.get_mut(&handles.urban) {
+        material.extension.lighting = Vec4::new(sky.night, time.elapsed_secs(), NIGHT_LIGHT_SCALE, 0.0);
+    }
+    if let Some(mut material) = water.get_mut(&handles.water) {
+        let glint = (1.0 - sky.night) * 2.5;
+        material.extension.horizon = Vec4::new(sky.horizon[0], sky.horizon[1], sky.horizon[2], sky.night);
+        material.extension.zenith = Vec4::new(sky.zenith[0], sky.zenith[1], sky.zenith[2], glint);
+        material.extension.sun = Vec4::new(sky.sun_dir[0], sky.sun_dir[1], sky.sun_dir[2], SKY_REFLECTION_SCALE);
     }
 }
 

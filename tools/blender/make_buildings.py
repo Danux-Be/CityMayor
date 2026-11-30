@@ -65,6 +65,7 @@ LAYERS = [
     ("23_glissiere", 4.0, 0.32),
     ("24_balise", 2.0, 1.0),
     ("25_palissade", 2.5, 2.0),
+    ("26_lampe", 1.0, 1.0),
 ]
 
 # Taille réelle (m) des photos Poly Haven : on les répète un nombre entier de
@@ -554,6 +555,23 @@ def layer_hoarding(scene):
         box("poteau", x - 0.05, 0.0, 0.02, x + 0.05, h + M, 0.09, post)
 
 
+def layer_lamp(scene):
+    """Diffuseur de lampadaire : verre opalin blanc chaud, léger dégradé."""
+    mat = bpy.data.materials.new("opalin")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    coords = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(coords.outputs["Generated"], sep.inputs["Vector"])
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].color = (0.92, 0.88, 0.78, 1)
+    ramp.color_ramp.elements[1].color = (0.98, 0.96, 0.90, 1)
+    nt.links.new(sep.outputs["Y"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+    quad("diffuseur", [(-M, -M, 0), (1 + M, -M, 0), (1 + M, 1 + M, 0), (-M, 1 + M, 0)], mat)
+
+
 def layer_door(scene):
     w, h = 1.6, 2.8
     surround = flat("encadrement", (0.78, 0.76, 0.72), 0.8)
@@ -610,6 +628,7 @@ def main():
         "23_glissiere": layer_guardrail,
         "24_balise": layer_beacon,
         "25_palissade": layer_hoarding,
+        "26_lampe": layer_lamp,
     }
     only = set(ARGS[1:])
     for name, w, h in LAYERS:

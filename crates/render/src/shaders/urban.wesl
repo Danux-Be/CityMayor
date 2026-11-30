@@ -3,6 +3,10 @@
 // Une seule texture-tableau (`urban::LAYER_NAMES`, rendue par Blender). Par
 // sommet : uv = coordonnées en répétitions de la couche, couleur RGB = teinte
 // (variété des enduits, bardages, tuiles), alpha = indice de couche / 32.
+//
+// La nuit (`params.lighting.x`), les vitres s'allument — pas toutes : chaque
+// fenêtre tire au sort son état d'après sa position, et le tirage change de
+// temps en temps — et les diffuseurs des lampadaires brillent.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
@@ -10,8 +14,26 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
+struct UrbanParams {
+    // x : nuit (0 jour → 1 nuit), y : temps (s), z : intensité des
+    // lumières (échelle d'exposition de la caméra).
+    lighting: vec4<f32>,
+}
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var layers: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var layers_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> params: UrbanParams;
+
+const LAYER_APARTMENT: i32 = 6;
+const LAYER_SHOPFRONT: i32 = 7;
+const LAYER_OFFICE: i32 = 8;
+const LAYER_INDUSTRIAL: i32 = 9;
+const LAYER_DOOR: i32 = 19;
+const LAYER_LAMP: i32 = 26;
+
+fn hash(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
 
 @fragment
 fn fragment(
@@ -29,6 +51,38 @@ fn fragment(
     let glassy = smoothstep(0.06, 0.0, abs(texel.b - texel.r - 0.05)) * smoothstep(0.35, 0.1, texel.g);
     pbr_input.material.perceptual_roughness = mix(0.85, 0.25, glassy);
     pbr_input.material.reflectance = vec3<f32>(mix(0.3, 0.6, glassy));
+
+    let night = params.lighting.x;
+    var emissive = vec3<f32>(0.0);
+    if (night > 0.001) {
+        if (layer == LAYER_LAMP) {
+            emissive = vec3<f32>(1.0, 0.78, 0.5) * 40.0;
+        } else if (in.world_normal.y < 0.5) {
+            // Une « fenêtre » = une case de 1,5 m × 3 m de la façade.
+            let cell = floor(in.world_position.xyz / vec3<f32>(1.5, 3.0, 1.5));
+            let epoch = floor(params.lighting.y / 45.0 + hash(cell) * 7.0);
+            let roll = hash(cell + vec3<f32>(epoch * 0.37, 0.0, 0.0));
+            var chance = 0.45;
+            var tint = vec3<f32>(1.0, 0.72, 0.42);
+            if (layer == LAYER_SHOPFRONT) {
+                chance = 0.9;
+                tint = vec3<f32>(1.0, 0.88, 0.7);
+            } else if (layer == LAYER_OFFICE) {
+                chance = 0.6;
+                tint = vec3<f32>(0.85, 0.92, 1.0);
+            } else if (layer == LAYER_INDUSTRIAL || layer == LAYER_DOOR) {
+                chance = 0.3;
+                tint = vec3<f32>(0.95, 0.9, 0.75);
+            } else if (layer == LAYER_APARTMENT) {
+                chance = 0.5;
+            }
+            let lit = step(roll, chance);
+            let strength = mix(3.0, 7.0, hash(cell + vec3<f32>(5.1, 2.3, 9.7)));
+            emissive = tint * glassy * lit * strength;
+        }
+        emissive *= night * params.lighting.z;
+    }
+    pbr_input.material.emissive = vec4<f32>(emissive, 1.0);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

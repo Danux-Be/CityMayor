@@ -121,6 +121,7 @@ enum MenuAction {
     SettingsPage,
     Quit,
     ToggleFullscreen,
+    ToggleDayNight,
     CycleQuality,
     /// Ligne d'information (sans effet au clic).
     Info,
@@ -281,7 +282,13 @@ fn update_graphics(settings: Res<PlayerSettings>, adapter: Option<Res<RenderAdap
     }
 }
 
-fn apply_settings(settings: Res<PlayerSettings>, mut windows: Query<&mut Window>, mut scale: ResMut<UiScale>) {
+fn apply_settings(
+    settings: Res<PlayerSettings>,
+    mut windows: Query<&mut Window>,
+    mut scale: ResMut<UiScale>,
+    mut day_night: ResMut<crate::viewer::DayNightEnabled>,
+) {
+    day_night.0 = settings.0.day_night;
     let s = &settings.0;
     for mut window in &mut windows {
         let mode = if s.fullscreen { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
@@ -583,6 +590,7 @@ fn rebuild_page(
             let rows = [
                 (t("settings-quality"), quality, MenuAction::CycleQuality),
                 (t("settings-fullscreen"), on_off(s.fullscreen), MenuAction::ToggleFullscreen),
+                (t("settings-day-night"), on_off(s.day_night), MenuAction::ToggleDayNight),
                 (t("settings-ui-scale"), texts.format("settings-percent", &[("value", Arg::from(s.ui_scale_percent))]), MenuAction::CycleUiScale),
                 (t("settings-language"), t(&format!("language-{}", s.language)), MenuAction::CycleLanguage),
                 (t("settings-gpu"), gpu, MenuAction::Info),
@@ -659,6 +667,7 @@ fn menu_clicks(
             exit.write(AppExit::Success);
         }
         MenuAction::ToggleFullscreen => settings.0.fullscreen = !settings.0.fullscreen,
+        MenuAction::ToggleDayNight => settings.0.day_night = !settings.0.day_night,
         MenuAction::CycleQuality => {
             let all = session::Quality::ALL;
             let i = all.iter().position(|q| *q == settings.0.quality).unwrap_or(0);
