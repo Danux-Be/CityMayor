@@ -74,6 +74,19 @@ impl BezierCubic {
         }
     }
 
+    /// Coupe la courbe en `t` (de Casteljau) : deux cubiques qui retracent
+    /// exactement l'originale.
+    #[must_use]
+    pub fn split(self, t: Fixed) -> (Self, Self) {
+        let a = Point::lerp(self.p0, self.c0, t);
+        let b = Point::lerp(self.c0, self.c1, t);
+        let c = Point::lerp(self.c1, self.p1, t);
+        let d = Point::lerp(a, b, t);
+        let e = Point::lerp(b, c, t);
+        let m = Point::lerp(d, e, t);
+        (Self { p0: self.p0, c0: a, c1: d, p1: m }, Self { p0: m, c0: e, c1: c, p1: self.p1 })
+    }
+
     #[must_use]
     pub fn is_straight(&self) -> bool {
         self.c0 == self.p0 && self.c1 == self.p1

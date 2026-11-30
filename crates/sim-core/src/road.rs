@@ -257,6 +257,39 @@ pub struct EdgeRef {
     pub to: NodeId,
 }
 
+/// Projection de `p` sur la corde `[a, b]` : `(fraction dans [0, 1], point)`.
+fn project(p: Point, a: Point, b: Point) -> (Fixed, Point) {
+    let (abx, aby) = (i128::from((b.x - a.x).raw()), i128::from((b.y - a.y).raw()));
+    let (apx, apy) = (i128::from((p.x - a.x).raw()), i128::from((p.y - a.y).raw()));
+    let len2 = abx * abx + aby * aby;
+    if len2 == 0 {
+        return (Fixed::ZERO, a);
+    }
+    let t = ((apx * abx + apy * aby) * i128::from(crate::fixed::ONE_RAW) / len2).clamp(0, i128::from(crate::fixed::ONE_RAW));
+    let t = Fixed::from_raw(t as i64);
+    (t, a.lerp(b, t))
+}
+
+/// Intersection stricte de deux cordes `[a, b]` et `[c, d]` : fractions le
+/// long de chacune (arithmétique entière exacte).
+fn chord_intersection(a: Point, b: Point, c: Point, d: Point) -> Option<(Fixed, Fixed)> {
+    let r = (i128::from((b.x - a.x).raw()), i128::from((b.y - a.y).raw()));
+    let s = (i128::from((d.x - c.x).raw()), i128::from((d.y - c.y).raw()));
+    let qp = (i128::from((c.x - a.x).raw()), i128::from((c.y - a.y).raw()));
+    let denom = r.0 * s.1 - r.1 * s.0;
+    if denom == 0 {
+        return None;
+    }
+    let t_num = qp.0 * s.1 - qp.1 * s.0;
+    let u_num = qp.0 * r.1 - qp.1 * r.0;
+    let one = i128::from(crate::fixed::ONE_RAW);
+    let (t, u) = (t_num * one / denom, u_num * one / denom);
+    if !(0..one).contains(&t) || !(0..one).contains(&u) {
+        return None;
+    }
+    Some((Fixed::from_raw(t as i64), Fixed::from_raw(u as i64)))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoadError {
     UnknownNode(NodeId),
@@ -455,6 +488,90 @@ impl RoadNetwork {
         }
         self.roundabouts.push(Roundabout { center, radius_m, nodes, spec });
         Ok(segments)
+    }
+
+    /// Le segment fait-il partie d'un anneau de rond-point ?
+    #[must_use]
+    pub fn is_ring_segment(&self, id: SegmentId) -> bool {
+        self.segment(id).is_some_and(|s| self.roundabouts.iter().any(|r| r.nodes.contains(&s.a) && r.nodes.contains(&s.b)))
+    }
+
+    /// Coupe un segment au paramètre `t` : un nœud au point de coupe, deux
+    /// segments de même type et de même chantier qui retracent la courbe.
+    ///
+    /// # Errors
+    /// Segment inconnu, anneau de rond-point (sa géométrie est imposée),
+    /// coupe trop près d'un bout.
+    pub fn split_segment(&mut self, id: SegmentId, t: Fixed) -> Result<NodeId, RoadError> {
+        let seg = *self.segment(id).ok_or(RoadError::UnknownSegment(id))?;
+        if self.is_ring_segment(id) {
+            return Err(RoadError::UnknownSegment(id));
+        }
+        let (left, right) = seg.curve.split(t);
+        if left.is_degenerate() || right.is_degenerate() {
+            return Err(RoadError::DegenerateLength);
+        }
+        self.disconnect(id)?;
+        let node = self.add_node(left.p1);
+        for (a, b, curve) in [(seg.a, node, left), (node, seg.b, right)] {
+            let piece = self.connect_curve(a, b, seg.spec, curve)?;
+            self.set_opens_at(piece, seg.opens_at);
+        }
+        Ok(node)
+    }
+
+    /// Point de route le plus proche de `p` à moins de `max` mètres, hors
+    /// anneaux de rond-point : `(segment, paramètre, distance)`.
+    #[must_use]
+    pub fn nearest_on_road(&self, p: Point, max: Fixed) -> Option<(SegmentId, Fixed, Fixed)> {
+        let mut best: Option<(SegmentId, Fixed, Fixed)> = None;
+        let mut samples = Vec::new();
+        for (id, seg) in self.segments() {
+            if self.is_ring_segment(id) {
+                continue;
+            }
+            let steps = seg.curve.suggested_steps();
+            seg.curve.sample_into(steps, &mut samples);
+            for (k, w) in samples.windows(2).enumerate() {
+                let (along, q) = project(p, w[0], w[1]);
+                let d = q.distance(p);
+                if d <= max && best.is_none_or(|(_, _, bd)| d < bd) {
+                    let t = Fixed::from_raw((i64::from(k as u32) * crate::fixed::ONE_RAW + along.raw()) / i64::from(steps.max(1)));
+                    best = Some((id, t, d));
+                }
+            }
+        }
+        best
+    }
+
+    /// Croisements de `curve` avec les routes existantes (hors anneaux et
+    /// hors segments touchant `ignore`) : `(segment, paramètre sur le
+    /// segment, paramètre sur la courbe)`, dans l'ordre des segments.
+    #[must_use]
+    pub fn crossings(&self, curve: BezierCubic, ignore: &[NodeId]) -> Vec<(SegmentId, Fixed, Fixed)> {
+        let steps_new = curve.suggested_steps().max(1);
+        let mut new_pts = Vec::new();
+        curve.sample_into(steps_new, &mut new_pts);
+        let mut out = Vec::new();
+        let mut samples = Vec::new();
+        for (id, seg) in self.segments() {
+            if ignore.contains(&seg.a) || ignore.contains(&seg.b) || self.is_ring_segment(id) {
+                continue;
+            }
+            let steps = seg.curve.suggested_steps().max(1);
+            seg.curve.sample_into(steps, &mut samples);
+            'chords: for (k, w) in samples.windows(2).enumerate() {
+                for (j, v) in new_pts.windows(2).enumerate() {
+                    if let Some((ts, tn)) = chord_intersection(w[0], w[1], v[0], v[1]) {
+                        let t_seg = Fixed::from_raw((i64::from(k as u32) * crate::fixed::ONE_RAW + ts.raw()) / i64::from(steps));
+                        let t_new = Fixed::from_raw((i64::from(j as u32) * crate::fixed::ONE_RAW + tn.raw()) / i64::from(steps_new));
+                        out.push((id, t_seg, t_new));
+                        break 'chords;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Segment à géométrie imposée (indépendante des poignées de nœuds).
