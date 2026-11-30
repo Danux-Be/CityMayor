@@ -408,6 +408,19 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, trim: [f32; 2], 
         }
     }
 
+    // --- lampadaires : en quinconce, au bord du trottoir, crosse au-dessus
+    // de la chaussée ; jamais dans les carrefours.
+    if profile.sidewalk > 0.0 && inner_side.is_none() {
+        let spacing = 32.0;
+        let mut s = s0 + 8.0;
+        let mut side = 1.0f32;
+        while s < s1 - 4.0 {
+            street_lamp(mesh, &path, s, (half + 0.45) * side, side);
+            s += spacing;
+            side = -side;
+        }
+    }
+
     // --- trottoirs (bordure, dessus pavé) ou talus
     for side in [-1.0f32, 1.0] {
         let edge = half * side;
@@ -451,6 +464,38 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, trim: [f32; 2], 
                 s += 4.0;
             }
         }
+    }
+}
+
+/// Hauteur des lampadaires (m).
+pub const LAMP_HEIGHT_M: f32 = 8.0;
+
+/// Lampadaire : mât, crosse vers la chaussée, diffuseur (couche `Lamp`, qui
+/// s'allume la nuit).
+fn street_lamp(mesh: &mut UrbanMesh, path: &Path, s: f32, offset_m: f32, side: f32) {
+    let (p, n) = path.at(s);
+    let foot = offset(p, n, offset_m, CURB_M);
+    let top = [foot[0], foot[1] + LAMP_HEIGHT_M, foot[2]];
+    let reach = 1.9;
+    let tip = [top[0] - n[0] * side * reach, top[1] + 0.25, top[2] - n[1] * side * reach];
+    let steel = [0.32, 0.33, 0.35];
+    crate::urban::tube(mesh, foot, top, 0.09, Layer::Concrete, steel);
+    crate::urban::tube(mesh, top, tip, 0.05, Layer::Concrete, steel);
+    // Diffuseur : un pavé sous le bout de la crosse.
+    let d = [n[1], -n[0]];
+    let c = [tip[0], tip[1] - 0.12, tip[2]];
+    let (hl, hw, hh) = (0.38, 0.18, 0.1);
+    let corner = |a: f32, b: f32, y: f32| [c[0] + d[0] * a + n[0] * b, c[1] + y, c[2] + d[1] * a + n[1] * b];
+    let bottom = [corner(-hl, -hw, -hh), corner(hl, -hw, -hh), corner(hl, hw, -hh), corner(-hl, hw, -hh)];
+    let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    mesh.polygon(&bottom, &uv, Layer::Lamp, WHITE, [0.0, -1.0, 0.0]);
+    let top_face = [corner(-hl, -hw, hh), corner(hl, -hw, hh), corner(hl, hw, hh), corner(-hl, hw, hh)];
+    mesh.polygon(&top_face, &uv, Layer::Concrete, steel, UP);
+    for i in 0..4 {
+        let (a, b) = (i, (i + 1) % 4);
+        let quad = [bottom[a], bottom[b], top_face[b], top_face[a]];
+        let mid = [(bottom[a][0] + bottom[b][0]) * 0.5 - c[0], 0.0, (bottom[a][2] + bottom[b][2]) * 0.5 - c[2]];
+        mesh.polygon(&quad, &uv, Layer::Lamp, WHITE, mid);
     }
 }
 
@@ -618,10 +663,12 @@ mod tests {
         };
         let street = layers(&mesh_of(RoadSpec::TWO_WAY, 1.0));
         assert!(street.contains(&Layer::Sidewalk.index()) && street.contains(&Layer::Marking.index()));
+        assert!(street.contains(&Layer::Lamp.index()), "lampadaires des rues");
         let one_way = layers(&mesh_of(RoadSpec::ONE_WAY, 1.0));
         assert!(one_way.contains(&Layer::Arrow.index()), "flèches de sens unique");
         let highway = layers(&mesh_of(RoadSpec::HIGHWAY, 1.0));
         assert!(highway.contains(&Layer::Guardrail.index()) && !highway.contains(&Layer::Sidewalk.index()));
+        assert!(!highway.contains(&Layer::Lamp.index()));
         let boulevard = layers(&mesh_of(RoadSpec::BOULEVARD, 1.0));
         assert!(boulevard.contains(&Layer::Lawn.index()), "terre-plein planté");
         let gravel = layers(&mesh_of(RoadSpec::GRAVEL, 1.0));

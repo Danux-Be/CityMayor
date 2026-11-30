@@ -34,7 +34,7 @@ use crate::nature::{ground_altitude_m, Species, TreeSpot};
 use crate::scene::RoadStrip;
 
 /// Nombre de couches du tableau de textures urbaines.
-pub const LAYER_COUNT: usize = 26;
+pub const LAYER_COUNT: usize = 27;
 
 /// Fichiers des couches (`assets/urban/<nom>.jpg`), dans l'ordre du tableau.
 pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
@@ -64,6 +64,7 @@ pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
     "23_glissiere",
     "24_balise",
     "25_palissade",
+    "26_lampe",
 ];
 
 /// Taille d'une répétition de chaque couche (largeur, hauteur) en mètres :
@@ -95,6 +96,7 @@ pub const LAYER_SIZE_M: [[f32; 2]; LAYER_COUNT] = [
     [4.0, 0.32],
     [2.0, 1.0],
     [2.5, 2.0],
+    [1.0, 1.0],
 ];
 
 /// L'indice de couche est codé dans l'alpha de la couleur : `a = couche / 32`.
@@ -129,6 +131,8 @@ pub enum Layer {
     Guardrail,
     Beacon,
     Hoarding,
+    /// Diffuseur de lampadaire : s'allume la nuit (`urban.wesl`).
+    Lamp,
 }
 
 impl Layer {
@@ -915,7 +919,7 @@ fn shell(world: &World, lot: &Lot, arch: Archetype, floors: u32) -> (Footprint, 
 }
 
 /// Tube d'échafaudage (ou poteau) de section carrée `2r`, de `a` à `b`.
-fn tube(mesh: &mut UrbanMesh, a: [f32; 3], b: [f32; 3], r: f32, layer: Layer, tint: [f32; 3]) {
+pub(crate) fn tube(mesh: &mut UrbanMesh, a: [f32; 3], b: [f32; 3], r: f32, layer: Layer, tint: [f32; 3]) {
     let axis = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let len = dot(axis, axis).sqrt();
     if len < 1e-4 {
@@ -1455,7 +1459,7 @@ mod tests {
             let entry = format!("(\"{name}\", {w:?}, {h:?})");
             assert!(script.contains(&entry), "couche {name} absente ou de taille différente : {entry}");
         }
-        assert_eq!(Layer::Hoarding.index(), LAYER_COUNT - 1);
+        assert_eq!(Layer::Lamp.index(), LAYER_COUNT - 1);
     }
 
     #[test]

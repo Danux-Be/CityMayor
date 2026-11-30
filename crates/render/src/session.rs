@@ -251,6 +251,12 @@ pub struct GraphicsProfile {
     /// Sol : 0 = une lecture de texture par couche, 1 = deux échelles et
     /// roche triplanaire.
     pub terrain_detail: f32,
+    /// Halo des lumières fortes (lampadaires, vitrines la nuit, soleil).
+    pub bloom: bool,
+    /// Occlusion ambiante en espace écran (recoins, pieds de murs).
+    pub ssao: bool,
+    /// Anticrénelage SMAA (l'occlusion ambiante exclut le MSAA).
+    pub smaa: bool,
 }
 
 impl GraphicsProfile {
@@ -266,11 +272,17 @@ impl GraphicsProfile {
                 reduced_tree_detail: 0.3,
                 distant_tree_shadows: false,
                 terrain_detail: 0.0,
+                bloom: false,
+                ssao: false,
+                smaa: false,
             },
             Quality::Medium => Self {
                 quality,
                 shadows: shadows(2, 150.0, 900.0, 1024),
                 msaa: 1,
+                bloom: true,
+                ssao: false,
+                smaa: true,
                 tree_detail: 0.8,
                 reduced_tree_detail: 0.6,
                 distant_tree_shadows: false,
@@ -279,7 +291,10 @@ impl GraphicsProfile {
             Quality::High => Self {
                 quality,
                 shadows: shadows(3, 180.0, 1_800.0, 2048),
-                msaa: 4,
+                msaa: 1,
+                bloom: true,
+                ssao: true,
+                smaa: true,
                 tree_detail: 1.0,
                 reduced_tree_detail: 1.0,
                 distant_tree_shadows: false,
@@ -288,7 +303,10 @@ impl GraphicsProfile {
             Quality::Ultra => Self {
                 quality,
                 shadows: shadows(4, 180.0, 2_600.0, 4096),
-                msaa: 4,
+                msaa: 1,
+                bloom: true,
+                ssao: true,
+                smaa: true,
                 tree_detail: 1.3,
                 reduced_tree_detail: 1.3,
                 distant_tree_shadows: true,
@@ -303,6 +321,8 @@ impl GraphicsProfile {
 pub struct Settings {
     pub fullscreen: bool,
     pub quality: Quality,
+    /// Cycle jour/nuit (sinon : début d'après-midi en permanence).
+    pub day_night: bool,
     /// Taille de l'interface (%).
     pub ui_scale_percent: u16,
     pub language: String,
@@ -310,7 +330,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { fullscreen: false, quality: Quality::Auto, ui_scale_percent: 100, language: city_i18n_default_language() }
+        Self { fullscreen: false, quality: Quality::Auto, day_night: true, ui_scale_percent: 100, language: city_i18n_default_language() }
     }
 }
 
@@ -338,6 +358,7 @@ impl Settings {
             let (key, value) = (key.trim(), value.trim());
             match key {
                 "fullscreen" => settings.fullscreen = value == "true",
+                "day_night" => settings.day_night = value != "false",
                 "quality" => settings.quality = Quality::from_name(value).unwrap_or_default(),
                 "ui_scale" => {
                     if let Ok(v) = value.parse::<u16>() {
@@ -362,9 +383,10 @@ impl Settings {
         std::fs::write(
             path,
             format!(
-                "# CityMayor settings\nfullscreen = {}\nquality = {}\nui_scale = {}\nlanguage = {}\n",
+                "# CityMayor settings\nfullscreen = {}\nquality = {}\nday_night = {}\nui_scale = {}\nlanguage = {}\n",
                 self.fullscreen,
                 self.quality.name(),
+                self.day_night,
                 self.ui_scale_percent,
                 self.language
             ),
@@ -420,7 +442,9 @@ mod tests {
         assert_eq!(Quality::Auto.resolve(false), Quality::High);
         assert_eq!(Quality::Ultra.resolve(true), Quality::Ultra);
         let profiles: Vec<_> = [Quality::Low, Quality::Medium, Quality::High, Quality::Ultra].map(GraphicsProfile::of).into();
-        assert!(profiles[0].shadows.is_none() && profiles[0].msaa == 1);
+        assert!(profiles[0].shadows.is_none() && profiles[0].msaa == 1 && !profiles[0].bloom);
+        // L'occlusion ambiante de Bevy exige l'absence de MSAA.
+        assert!(profiles.iter().all(|p| !p.ssao || p.msaa == 1));
         for w in profiles.windows(2) {
             assert!(w[1].tree_detail >= w[0].tree_detail);
             assert!(w[1].reduced_tree_detail >= w[0].reduced_tree_detail);
@@ -437,7 +461,7 @@ mod tests {
         let dir = temp_dir("settings");
         let path = dir.join("settings.cfg");
         assert_eq!(Settings::load(&path), Settings::default());
-        let custom = Settings { fullscreen: true, quality: Quality::Medium, ui_scale_percent: 115, language: "en".into() };
+        let custom = Settings { fullscreen: true, quality: Quality::Medium, day_night: false, ui_scale_percent: 115, language: "en".into() };
         custom.save(&path).unwrap();
         assert_eq!(Settings::load(&path), custom);
         std::fs::write(&path, "ui_scale = 9999\nnonsense\nquality = maybe\n").unwrap();

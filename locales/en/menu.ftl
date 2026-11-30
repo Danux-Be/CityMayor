@@ -31,6 +31,7 @@ error-load-failed = Could not load the game: { $reason }
 
 settings-title = Settings
 settings-fullscreen = Fullscreen
+settings-day-night = Day/night cycle
 settings-quality = Graphics quality
 settings-gpu = Graphics card
 settings-gpu-integrated = { $name } (integrated graphics: performance will be limited)
