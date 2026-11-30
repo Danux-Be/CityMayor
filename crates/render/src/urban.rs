@@ -499,6 +499,10 @@ pub struct Lot {
     pub half_width: f32,
     /// Richesse du bâtiment (0 modeste, 1 moyen, 2 aisé) : style.
     pub wealth: u8,
+    /// Niveau de détail lointain : mêmes volumes, sans les petits éléments
+    /// (tubes d'échafaudage, treillis des grues, panneaux de palissade,
+    /// haies, cheminées, portes).
+    pub far: bool,
 }
 
 impl Lot {
@@ -581,7 +585,7 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
     let shift = (right_ext - left) * 0.5;
     let center = point(shift, 0.0);
     let wealth = world.buildings().at(tile).and_then(|id| world.buildings().get(id)).map_or(1, |b| b.wealth);
-    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5, wealth })
+    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5, wealth, far: false })
 }
 
 // ------------------------------------------------------------------ bâtiments
@@ -963,6 +967,14 @@ pub(crate) fn tube(mesh: &mut UrbanMesh, a: [f32; 3], b: [f32; 3], r: f32, layer
 fn scaffolding(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, floor: f32, height: f32) {
     let (gap, depth) = (0.35, 0.85);
     let steel = [0.55, 0.57, 0.6];
+    if lot.far {
+        // Au loin : une paroi grise (planchers et montants confondus) devant
+        // chaque façade.
+        let out = gap + depth;
+        let big = Footprint { r0: fp.r0 - out, r1: fp.r1 + out, f0: fp.f0 - out, f1: fp.f1 + out };
+        walls(mesh, lot, &big, floor - 0.3, floor + height + 1.0, floor, Layer::Concrete, Layer::Concrete, [0.62, 0.6, 0.56]);
+        return;
+    }
     let lifts = (height / 2.0).ceil().max(1.0) as usize;
     for side in 0..4 {
         // Côté de l'emprise (repère parcelle), prolongé aux angles.
@@ -1017,11 +1029,12 @@ fn hoarding(world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
     ];
     for (k, (a, b, n)) in sides.iter().enumerate() {
         let length = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-        let count = (length / panel).ceil().max(1.0) as usize;
+        // Au loin : un pan continu par côté, sans portail.
+        let count = if lot.far { 1 } else { (length / panel).ceil().max(1.0) as usize };
         for i in 0..count {
             let (t0, t1) = (i as f32 / count as f32, (i + 1) as f32 / count as f32);
             // Portail : deux panneaux ouverts au milieu du côté avant.
-            if k == 2 && count >= 3 && (i == count / 2 || (count % 2 == 0 && i + 1 == count / 2)) {
+            if !lot.far && k == 2 && count >= 3 && (i == count / 2 || (count % 2 == 0 && i + 1 == count / 2)) {
                 continue;
             }
             let p0 = lot.at(a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0);
@@ -1071,11 +1084,22 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
             let back_yaw = (-lot.front[1]).atan2(-lot.front[0]);
             let ef = (lot.ahead - 3.1).min(fp.f1);
             if excavator {
-                push_excavator(mesh, ground_at(dice.range(-0.8, 0.8), ef), back_yaw + dice.range(-0.15, 0.15));
+                let at = ground_at(dice.range(-0.8, 0.8), ef);
+                let yaw = back_yaw + dice.range(-0.15, 0.15);
+                if lot.far {
+                    // Pavé jaune à la place de la pelleteuse modélisée.
+                    tube(mesh, at, [at[0], at[1] + 2.6, at[2]], 1.3, Layer::Marking, [0.95, 0.72, 0.12]);
+                } else {
+                    push_excavator(mesh, at, yaw);
+                }
             }
             if cabin {
                 let q = ground_at(0.0, -lot.back + 1.4);
-                crate::site::push_prop(mesh, &models.cabin, q, -along);
+                if lot.far {
+                    tube(mesh, q, [q[0], q[1] + 2.6, q[2]], 1.2, Layer::Marking, [0.85, 0.85, 0.82]);
+                } else {
+                    crate::site::push_prop(mesh, &models.cabin, q, -along);
+                }
             }
             if stage == ConstructionStage::Foundations {
                 // Dalle coulée progressivement depuis l'arrière, coffrage autour.
@@ -1097,17 +1121,22 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
             // Dalles des niveaux atteints et poteaux jusqu'au front de pose.
             let mut y = floor + level_h;
             while y <= built + 0.01 {
-                cuboid(mesh, lot, &fp, y - 0.25, y, Layer::Concrete, Layer::Concrete, [0.8, 0.79, 0.76]);
+                // Au loin, seule la dernière dalle se voit (l'échafaudage
+                // cache le reste) ; ni poteaux.
+                if !lot.far || y + FLOOR_M > built + 0.01 {
+                    cuboid(mesh, lot, &fp, y - 0.25, y, Layer::Concrete, Layer::Concrete, [0.8, 0.79, 0.76]);
+                }
                 y += FLOOR_M;
             }
-            for (r, f) in [(fp.r0, fp.f0), (fp.r1, fp.f0), (fp.r1, fp.f1), (fp.r0, fp.f1), ((fp.r0 + fp.r1) * 0.5, fp.f0), ((fp.r0 + fp.r1) * 0.5, fp.f1)] {
+            let columns: &[(f32, f32)] = if lot.far { &[] } else { &[(fp.r0, fp.f0), (fp.r1, fp.f0), (fp.r1, fp.f1), (fp.r0, fp.f1), ((fp.r0 + fp.r1) * 0.5, fp.f0), ((fp.r0 + fp.r1) * 0.5, fp.f1)] };
+            for &(r, f) in columns {
                 let col = Footprint { r0: r - 0.18, r1: r + 0.18, f0: f - 0.18, f1: f + 0.18 };
                 let col = Footprint { r0: col.r0.max(fp.r0), r1: col.r1.min(fp.r1), f0: col.f0.max(fp.f0), f1: col.f1.min(fp.f1) };
                 cuboid(mesh, lot, &col, floor, built, Layer::Concrete, Layer::Concrete, [0.8, 0.79, 0.76]);
             }
             scaffolding(mesh, lot, &fp, floor, built - floor);
             if crane {
-                crate::site::push_crane(mesh, crane_spot(), top - floor + 9.0, dice.range(0.0, std::f32::consts::TAU));
+                crate::site::push_crane(mesh, crane_spot(), top - floor + 9.0, dice.range(0.0, std::f32::consts::TAU), lot.far);
             }
         }
         ConstructionStage::Finishing | ConstructionStage::Complete => {
@@ -1117,7 +1146,7 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
                 scaffolding(mesh, lot, &fp, floor, top - floor);
             }
             if crane && within < 0.35 {
-                crate::site::push_crane(mesh, crane_spot(), top - floor + 9.0, dice.range(0.0, std::f32::consts::TAU));
+                crate::site::push_crane(mesh, crane_spot(), top - floor + 9.0, dice.range(0.0, std::f32::consts::TAU), lot.far);
             }
         }
     }
@@ -1265,10 +1294,17 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
     };
     if dice.chance(hedges) {
         let t = 0.45;
+        // Les hauteurs sont tirées même au loin : les tirages suivants (toit)
+        // restent identiques d'un niveau de détail à l'autre.
         for (r0, r1) in [(-lot.half_width, -lot.half_width + t), (lot.half_width - t, lot.half_width)] {
-            hedge(world, mesh, lot, Footprint { r0, r1, f0: -lot.back, f1: front - depth - 0.5 }, dice.range(0.8, 1.3));
+            let height = dice.range(0.8, 1.3);
+            if !lot.far {
+                hedge(world, mesh, lot, Footprint { r0, r1, f0: -lot.back, f1: front - depth - 0.5 }, height);
+            }
         }
-        hedge(world, mesh, lot, Footprint { r0: -lot.half_width + t, r1: lot.half_width - t, f0: -lot.back, f1: -lot.back + t }, 1.0);
+        if !lot.far {
+            hedge(world, mesh, lot, Footprint { r0: -lot.half_width + t, r1: lot.half_width - t, f0: -lot.back, f1: -lot.back + t }, 1.0);
+        }
     }
 
     plinth(world, mesh, lot, &fp, floor);
@@ -1296,7 +1332,7 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
     pitched_roof(mesh, lot, &fp, eave, pitch, hip, roof, roof_tint, plain, tint, floor);
     // Cheminée qui dépasse du faîtage (pas sur les pavillons modestes).
     let chimney = if lot.wealth == 0 { 0.0 } else { 0.6 };
-    if dice.chance(chimney) {
+    if dice.chance(chimney) && !lot.far {
         let r = dice.range(fp.r0 + 0.8, fp.r1 - 1.4);
         let f = (fp.f0 + fp.f1) * 0.5 - dice.range(0.2, 1.2);
         let ridge = eave + fp.depth() * 0.5 * pitch.tan();
@@ -1391,7 +1427,7 @@ fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
 
 /// Tous les bâtiments dont la tuile est dans `[x0, x1) × [y0, y1)`.
 #[must_use]
-pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32, y1: u32) -> UrbanMesh {
+pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32, y1: u32, far: bool) -> UrbanMesh {
     let grid = world.zoning().grid();
     let mut mesh = UrbanMesh::default();
     for y in y0..y1.min(grid.height()) {
@@ -1400,7 +1436,8 @@ pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32,
             let Some(building) = world.buildings().at(tile).and_then(|id| world.buildings().get(id)) else {
                 continue;
             };
-            if let Some(lot) = lot_for(world, roads, tile) {
+            if let Some(mut lot) = lot_for(world, roads, tile) {
+                lot.far = far;
                 let (stage, within) = building.stage(world.current_tick());
                 push_building(world, &mut mesh, &lot, building.kind, building.capacity, stage, within.to_f32());
             }
@@ -1704,10 +1741,41 @@ mod tests {
     fn same_city_same_houses() {
         let world = city();
         let roads = RoadIndex::new(&scene::roads(&world));
-        let a = buildings_in(&world, &roads, 0, 0, 128, 128);
-        let b = buildings_in(&world, &roads, 0, 0, 128, 128);
+        let a = buildings_in(&world, &roads, 0, 0, 128, 128, false);
+        let b = buildings_in(&world, &roads, 0, 0, 128, 128, false);
         assert_eq!(a, b);
         assert_eq!(buildings_signature(&world, 0, 0, 128, 128), buildings_signature(&world, 0, 0, 128, 128));
     }
 
+}
+
+#[cfg(test)]
+mod lod_tests {
+    use super::*;
+
+    fn layer_counts(mesh: &UrbanMesh) -> [usize; LAYER_COUNT] {
+        let mut per = [0usize; LAYER_COUNT];
+        for c in &mesh.colors {
+            per[(c[3] * 32.0).round() as usize] += 1;
+        }
+        per
+    }
+
+    #[test]
+    fn far_detail_is_much_lighter_and_keeps_each_building_style() {
+        let mut world = crate::scene::demo_city();
+        for _ in 0..3000 {
+            world.tick();
+        }
+        let roads = RoadIndex::new(&crate::scene::roads(&world));
+        let near = buildings_in(&world, &roads, 0, 0, 96, 96, false);
+        let far = buildings_in(&world, &roads, 0, 0, 96, 96, true);
+        assert!(far.is_sane() && !far.is_empty());
+        assert!(far.vertex_count() * 5 < near.vertex_count(), "{} sommets au loin pour {} de près", far.vertex_count(), near.vertex_count());
+        // Mêmes tirages aux deux niveaux : mêmes toits, mêmes façades.
+        let (n, f) = (layer_counts(&near), layer_counts(&far));
+        for layer in [Layer::ClayTiles, Layer::Slate, Layer::MetalRoof, Layer::Villa, Layer::Prefab, Layer::Modern] {
+            assert_eq!(n[layer.index()], f[layer.index()], "couche {}", LAYER_NAMES[layer.index()]);
+        }
+    }
 }
