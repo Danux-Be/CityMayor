@@ -59,6 +59,14 @@ pub struct SiteModels {
     pub cabin: PropModel,
 }
 
+impl SiteModels {
+    /// Portée de la flèche (m) : plus grande distance horizontale de la tête.
+    #[must_use]
+    pub fn crane_reach(&self) -> f32 {
+        self.crane_top.positions.iter().map(|p| p[0].abs().max(p[2].abs())).fold(0.0, f32::max)
+    }
+}
+
 /// Hauteur d'un élément de mât (m).
 pub const CRANE_MAST_SECTION_M: f32 = 3.0;
 
@@ -103,9 +111,22 @@ pub fn push_prop(mesh: &mut UrbanMesh, model: &PropModel, origin: [f32; 3], yaw:
 
 /// Grue à tour : mât de `height` mètres (arrondi aux éléments), tête
 /// orientée de `yaw`.
-pub fn push_crane(mesh: &mut UrbanMesh, origin: [f32; 3], height: f32, yaw: f32) {
+pub fn push_crane(mesh: &mut UrbanMesh, origin: [f32; 3], height: f32, yaw: f32, far: bool) {
     let models = SiteModels::get();
     let sections = (height / CRANE_MAST_SECTION_M).ceil().max(2.0) as u32;
+    if far {
+        // Au loin : mât, flèche et contre-flèche en poutres pleines (le
+        // treillis ne se distingue plus), mêmes dimensions que le modèle.
+        let yellow = [0.95, 0.72, 0.12];
+        let top = origin[1] + sections as f32 * CRANE_MAST_SECTION_M;
+        let (sin, cos) = yaw.sin_cos();
+        let arm = |d: f32| [origin[0] + d * cos, top + 1.0, origin[2] + d * sin];
+        crate::urban::tube(mesh, origin, [origin[0], top + 2.5, origin[2]], 0.8, Layer::Marking, yellow);
+        crate::urban::tube(mesh, arm(-10.0), arm(models.crane_reach()), 0.6, Layer::Marking, yellow);
+        let ballast = arm(-8.5);
+        crate::urban::tube(mesh, [ballast[0], top - 1.0, ballast[2]], [ballast[0], top + 0.6, ballast[2]], 1.0, Layer::Concrete, [0.7, 0.7, 0.68]);
+        return;
+    }
     for k in 0..sections {
         let y = origin[1] + k as f32 * CRANE_MAST_SECTION_M;
         push_prop(mesh, &models.crane_mast, [origin[0], y, origin[2]], 0.0);
@@ -140,7 +161,7 @@ mod tests {
     #[test]
     fn cranes_stack_mast_sections() {
         let mut mesh = UrbanMesh::default();
-        push_crane(&mut mesh, [10.0, 5.0, 10.0], 20.0, 0.7);
+        push_crane(&mut mesh, [10.0, 5.0, 10.0], 20.0, 0.7, false);
         assert!(mesh.is_sane());
         let top = mesh.positions.iter().map(|p| p[1]).fold(0.0, f32::max);
         assert!(top > 5.0 + 20.0 + 5.0, "sommet {top}");

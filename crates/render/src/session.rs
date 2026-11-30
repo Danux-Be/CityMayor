@@ -257,6 +257,9 @@ pub struct GraphicsProfile {
     pub ssao: bool,
     /// Anticrénelage SMAA (l'occlusion ambiante exclut le MSAA).
     pub smaa: bool,
+    /// Distance (m, caméra → centre d'un carré de ville) au-delà de laquelle
+    /// les bâtiments passent au niveau de détail lointain.
+    pub building_detail_m: f32,
 }
 
 impl GraphicsProfile {
@@ -272,6 +275,7 @@ impl GraphicsProfile {
                 reduced_tree_detail: 0.3,
                 distant_tree_shadows: false,
                 terrain_detail: 0.0,
+                building_detail_m: 260.0,
                 bloom: false,
                 ssao: false,
                 smaa: false,
@@ -287,6 +291,7 @@ impl GraphicsProfile {
                 reduced_tree_detail: 0.6,
                 distant_tree_shadows: false,
                 terrain_detail: 1.0,
+                building_detail_m: 360.0,
             },
             Quality::High => Self {
                 quality,
@@ -299,6 +304,7 @@ impl GraphicsProfile {
                 reduced_tree_detail: 1.0,
                 distant_tree_shadows: false,
                 terrain_detail: 1.0,
+                building_detail_m: 480.0,
             },
             Quality::Ultra => Self {
                 quality,
@@ -311,6 +317,7 @@ impl GraphicsProfile {
                 reduced_tree_detail: 1.3,
                 distant_tree_shadows: true,
                 terrain_detail: 1.0,
+                building_detail_m: 700.0,
             },
         }
     }
@@ -448,6 +455,7 @@ mod tests {
         for w in profiles.windows(2) {
             assert!(w[1].tree_detail >= w[0].tree_detail);
             assert!(w[1].reduced_tree_detail >= w[0].reduced_tree_detail);
+            assert!(w[1].building_detail_m > w[0].building_detail_m);
             let cascades = |p: &GraphicsProfile| p.shadows.map_or(0, |s| s.cascades);
             assert!(cascades(&w[1]) >= cascades(&w[0]));
         }

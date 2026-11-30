@@ -167,6 +167,13 @@ pub fn run() {
         primary_window: Some(Window {
             title: texts.text("window-title"),
             resolution: (1600u32, 900u32).into(),
+            // `CITYMAYOR_NOVSYNC=1` : sans synchro verticale (mesures de
+            // performance au-delà de 60 i/s).
+            present_mode: if std::env::var_os("CITYMAYOR_NOVSYNC").is_some() {
+                bevy::window::PresentMode::AutoNoVsync
+            } else {
+                bevy::window::PresentMode::AutoVsync
+            },
             ..default()
         }),
         ..default()
@@ -320,11 +327,27 @@ struct City {
     /// Empreinte du réseau : segments et avancement des chantiers.
     road_signature: (u32, u32),
     chunks: HashMap<(u32, u32), CityChunk>,
+    /// Distance de bascule vers le niveau de détail lointain (m).
+    lod_m: f32,
 }
 
-/// Empreintes (visuelle, occupation) d'un morceau, et son entité si elle a
-/// de la géométrie.
-type CityChunk = (u64, u64, Option<(Entity, Handle<Mesh>)>);
+/// Empreintes (visuelle, occupation) d'un morceau, et ses entités (une par
+/// niveau de détail ayant de la géométrie).
+type CityChunk = (u64, u64, Vec<(Entity, Handle<Mesh>)>);
+
+/// Niveau de détail d'une entité de bâtiments (`true` : lointain).
+#[derive(Component, Clone, Copy, Debug)]
+struct CityLevel(bool);
+
+/// Plage de visibilité d'un niveau de bâtiments : bascule franche (pas de
+/// fondu, que la pré-passe de profondeur ne verrait pas), mesurée au centre
+/// du carré (ses sommets sont en coordonnées monde).
+fn city_lod_range(far: bool, lod_m: f32) -> VisibilityRange {
+    // `CITYMAYOR_DISABLE=lod` : toujours le niveau détaillé (comparaisons).
+    let lod_m = if disabled("lod") { f32::MAX } else { lod_m };
+    let range = if far { VisibilityRange::abrupt(lod_m, f32::MAX) } else { VisibilityRange::abrupt(0.0, lod_m) };
+    VisibilityRange { use_aabb: true, ..range }
+}
 
 impl City {
     /// Reconstruit la voirie si le réseau a changé, puis les morceaux dont les
@@ -371,14 +394,14 @@ impl City {
                     cx + CITY_CHUNK_TILES + 1,
                     cy + CITY_CHUNK_TILES + 1,
                 );
-                let entry = self.chunks.entry((cx, cy)).or_insert((u64::MAX, u64::MAX, None));
+                let entry = self.chunks.entry((cx, cy)).or_insert((u64::MAX, u64::MAX, Vec::new()));
                 if entry.0 == signature && !roads_changed {
                     continue;
                 }
                 // Budget par passage : les chantiers font évoluer beaucoup de
                 // morceaux à la fois ; le reste attend le passage suivant
                 // (sauf au premier passage et quand la voirie change).
-                if rebuilt >= CITY_REBUILD_BUDGET && entry.2.is_some() && !roads_changed {
+                if rebuilt >= CITY_REBUILD_BUDGET && !entry.2.is_empty() && !roads_changed {
                     continue;
                 }
                 rebuilt += 1;
@@ -396,19 +419,27 @@ impl City {
                     (cy + CITY_CHUNK_TILES) as f32 * size + size,
                     ]);
                 }
-                let data = urban::buildings_in(world, &self.roads, cx, cy, cx + CITY_CHUNK_TILES, cy + CITY_CHUNK_TILES);
-                if let Some((entity, handle)) = entry.2.take() {
+                for (entity, handle) in entry.2.drain(..) {
                     commands.entity(entity).despawn();
                     meshes.remove(&handle);
                 }
-                if data.is_empty() {
-                    continue;
+                for far in [false, true] {
+                    let data = urban::buildings_in(world, &self.roads, cx, cy, cx + CITY_CHUNK_TILES, cy + CITY_CHUNK_TILES, far);
+                    if data.is_empty() {
+                        continue;
+                    }
+                    let handle = meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD));
+                    let entity = commands
+                        .spawn((
+                            Mesh3d(handle.clone()),
+                            MeshMaterial3d(handles.urban.clone()),
+                            Transform::default(),
+                            CityLevel(far),
+                            city_lod_range(far, self.lod_m),
+                        ))
+                        .id();
+                    entry.2.push((entity, handle));
                 }
-                let handle = meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD));
-                let entity = commands
-                    .spawn((Mesh3d(handle.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default()))
-                    .id();
-                entry.2 = Some((entity, handle));
             }
         }
         changed
@@ -518,8 +549,16 @@ fn apply_graphics(
     mut cameras: Query<(Entity, &mut Msaa), With<Camera3d>>,
     mut terrains: ResMut<Assets<TerrainMaterial>>,
     trees: Query<(Entity, &TreeLevel)>,
+    city_levels: Query<(Entity, &CityLevel)>,
+    city: Option<ResMut<City>>,
 ) {
     let profile = graphics.0;
+    if let Some(mut city) = city {
+        city.lod_m = profile.building_detail_m;
+    }
+    for (entity, level) in &city_levels {
+        commands.entity(entity).insert(city_lod_range(level.0, profile.building_detail_m));
+    }
     for (entity, mut light) in &mut lights {
         light.shadow_maps_enabled = profile.shadows.is_some() && !disabled("ombres");
         if let Some(shadow) = profile.shadows {
@@ -920,6 +959,7 @@ fn setup(
     });
     handles.roads = meshes.add(urban_mesh(urban::UrbanMesh::default(), RenderAssetUsages::default()));
     commands.spawn((Mesh3d(handles.roads.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default()));
+    city.lod_m = graphics.0.building_detail_m;
     city.refresh(world, &mut commands, &mut meshes, &handles);
 
     // --- forêts du décor (une entité par cellule de 1 km : culling)
