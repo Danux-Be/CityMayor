@@ -34,7 +34,7 @@ use crate::nature::{ground_altitude_m, Species, TreeSpot};
 use crate::scene::RoadStrip;
 
 /// Nombre de couches du tableau de textures urbaines.
-pub const LAYER_COUNT: usize = 27;
+pub const LAYER_COUNT: usize = 30;
 
 /// Fichiers des couches (`assets/urban/<nom>.jpg`), dans l'ordre du tableau.
 pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
@@ -65,6 +65,9 @@ pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
     "24_balise",
     "25_palissade",
     "26_lampe",
+    "27_villa",
+    "28_panneaux_beton",
+    "29_moderne",
 ];
 
 /// Taille d'une répétition de chaque couche (largeur, hauteur) en mètres :
@@ -97,6 +100,9 @@ pub const LAYER_SIZE_M: [[f32; 2]; LAYER_COUNT] = [
     [2.0, 1.0],
     [2.5, 2.0],
     [1.0, 1.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
 ];
 
 /// L'indice de couche est codé dans l'alpha de la couleur : `a = couche / 32`.
@@ -133,6 +139,12 @@ pub enum Layer {
     Hoarding,
     /// Diffuseur de lampadaire : s'allume la nuit (`urban.wesl`).
     Lamp,
+    /// Façade de villa (pierre, portes-fenêtres, fer forgé) : quartiers aisés.
+    Villa,
+    /// Panneaux de béton préfabriqués : logements modestes.
+    Prefab,
+    /// Bois sombre et grandes baies : immeubles aisés.
+    Modern,
 }
 
 impl Layer {
@@ -485,6 +497,8 @@ pub struct Lot {
     pub ahead: f32,
     /// Demi-largeur de la parcelle.
     pub half_width: f32,
+    /// Richesse du bâtiment (0 modeste, 1 moyen, 2 aisé) : style.
+    pub wealth: u8,
 }
 
 impl Lot {
@@ -566,7 +580,8 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
     }
     let shift = (right_ext - left) * 0.5;
     let center = point(shift, 0.0);
-    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5 })
+    let wealth = world.buildings().at(tile).and_then(|id| world.buildings().get(id)).map_or(1, |b| b.wealth);
+    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5, wealth })
 }
 
 // ------------------------------------------------------------------ bâtiments
@@ -1115,8 +1130,15 @@ fn push_excavator(mesh: &mut UrbanMesh, at: [f32; 3], yaw: f32) {
 /// Emprise d'une maison : premiers tirages de sa graine (partagés avec
 /// `tree_allowed`, qui doit savoir où commence le jardin de derrière).
 fn house_plan(lot: &Lot, townhouse: bool, dice: &mut Dice) -> Footprint {
-    let width = if townhouse { 7.0 } else { dice.pick(&[6.0, 6.0, 6.6]) };
-    let depth = (if townhouse { 7.0 } else { dice.range(5.6, 6.8) }).min(lot.depth() - 1.0);
+    let width: f32 = if townhouse { 7.0 } else { dice.pick(&[6.0, 6.0, 6.6]) };
+    let depth = if townhouse { 7.0 } else { dice.range(5.6, 6.8) };
+    // Richesse : pavillon compact (modeste) ou villa plus large (aisé).
+    let (width, depth) = match (lot.wealth, townhouse) {
+        (0, false) => (width * 0.88, depth * 0.88),
+        (2, false) => ((width + 1.0).min(lot.half_width * 2.0 - 0.6), depth + 0.6),
+        _ => (width, depth),
+    };
+    let depth = depth.min(lot.depth() - 1.0);
     // Recul : un jardin de devant si la parcelle le permet.
     let front = (lot.ahead - dice.range(HOUSE_SETBACK_M, HOUSE_SETBACK_M + 1.3)).max(-lot.back + depth + 0.3).min(lot.ahead - 0.3);
     Footprint { r0: -width * 0.5, r1: width * 0.5, f0: front - depth, f1: front }
@@ -1203,10 +1225,29 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
     let fp = house_plan(lot, townhouse, dice);
     let (width, depth, front) = (fp.width(), fp.depth(), fp.f1);
 
-    let (windows, plain, tint) = match dice.next() % 3 {
+    let (mut windows, mut plain, mut tint) = match dice.next() % 3 {
         0 => (Layer::BrickWindows, Layer::Brick, [dice.range(0.92, 1.05), dice.range(0.9, 1.0), dice.range(0.9, 1.0)]),
         1 => (Layer::PlasterWindows, Layer::Plaster, dice.pick(&PLASTER_TINTS)),
         _ => (Layer::SidingWindows, Layer::Siding, dice.pick(&SIDING_TINTS)),
+    };
+    // Quartier aisé : villa de pierre à deux niveaux ; modeste : plain-pied
+    // en bardage ou enduit simple.
+    let floors = match lot.wealth {
+        2 if !townhouse => {
+            windows = Layer::Villa;
+            plain = Layer::Plaster;
+            tint = [1.0, 0.97, 0.9];
+            floors.max(2)
+        }
+        0 if !townhouse => {
+            if windows == Layer::BrickWindows {
+                windows = Layer::SidingWindows;
+                plain = Layer::Siding;
+                tint = dice.pick(&SIDING_TINTS);
+            }
+            1
+        }
+        _ => floors,
     };
     let floor = floor_level(world, lot, &fp);
     let eave = floor + floors as f32 * FLOOR_M;
@@ -1217,7 +1258,12 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
     let door_r = dice.pick(&[-1.5, 1.5]) * (width / 6.0);
     let path = Footprint { r0: door_r - 0.6, r1: door_r + 0.6, f0: front, f1: lot.ahead };
     ground_patch(world, mesh, lot, &path, Layer::Sidewalk, WHITE, 0.12);
-    if dice.chance(0.75) {
+    let hedges = match lot.wealth {
+        0 => 0.25,
+        2 => 1.0,
+        _ => 0.75,
+    };
+    if dice.chance(hedges) {
         let t = 0.45;
         for (r0, r1) in [(-lot.half_width, -lot.half_width + t), (lot.half_width - t, lot.half_width)] {
             hedge(world, mesh, lot, Footprint { r0, r1, f0: -lot.back, f1: front - depth - 0.5 }, dice.range(0.8, 1.3));
@@ -1228,13 +1274,29 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
     plinth(world, mesh, lot, &fp, floor);
     walls(mesh, lot, &fp, floor, eave, floor, windows, windows, tint);
     front_door(mesh, lot, door_r, front, floor);
-    let roof = dice.pick(&[Layer::ClayTiles, Layer::ClayTiles, Layer::Slate]);
+    let mut roof = dice.pick(&[Layer::ClayTiles, Layer::ClayTiles, Layer::Slate]);
     let roof_tint = dice.pick(&ROOF_TINTS);
     let pitch = dice.range(32.0, 42.0).to_radians();
-    let hip = dice.chance(0.4);
+    let mut hip = dice.chance(0.4);
+    match lot.wealth {
+        // Villa : ardoise en croupe.
+        2 if !townhouse => {
+            roof = Layer::Slate;
+            hip = true;
+        }
+        // Pavillon modeste : tôle ou tuiles, toit à deux pans.
+        0 if !townhouse => {
+            if dice.chance(0.5) {
+                roof = Layer::MetalRoof;
+            }
+            hip = false;
+        }
+        _ => {}
+    }
     pitched_roof(mesh, lot, &fp, eave, pitch, hip, roof, roof_tint, plain, tint, floor);
-    // Cheminée qui dépasse du faîtage.
-    if dice.chance(0.6) {
+    // Cheminée qui dépasse du faîtage (pas sur les pavillons modestes).
+    let chimney = if lot.wealth == 0 { 0.0 } else { 0.6 };
+    if dice.chance(chimney) {
         let r = dice.range(fp.r0 + 0.8, fp.r1 - 1.4);
         let f = (fp.f0 + fp.f1) * 0.5 - dice.range(0.2, 1.2);
         let ridge = eave + fp.depth() * 0.5 * pitch.tan();
@@ -1255,7 +1317,13 @@ fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice:
     let path = Footprint { r0: -0.8, r1: 0.8, f0: front, f1: lot.ahead };
     ground_patch(world, mesh, lot, &path, Layer::Sidewalk, WHITE, 0.12);
     plinth(world, mesh, lot, &fp, floor);
-    walls(mesh, lot, &fp, floor, top, floor, Layer::Apartment, Layer::Apartment, tint);
+    // Façade selon la richesse : panneaux de béton, enduit, ou bois et verre.
+    let (facade, tint) = match lot.wealth {
+        0 => (Layer::Prefab, [dice.range(0.92, 1.0), dice.range(0.92, 1.0), dice.range(0.9, 0.98)]),
+        2 => (Layer::Modern, WHITE),
+        _ => (Layer::Apartment, tint),
+    };
+    walls(mesh, lot, &fp, floor, top, floor, facade, facade, tint);
     front_door(mesh, lot, 0.0, front, floor);
     flat_roof(mesh, lot, &fp, top, dice);
 }
@@ -1274,10 +1342,15 @@ fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors:
     let (upper, upper_tint) = if arch == Archetype::Offices {
         (Layer::Office, WHITE)
     } else {
-        match dice.next() % 3 {
+        let style = match dice.next() % 3 {
             0 => (Layer::BrickWindows, WHITE),
             1 => (Layer::PlasterWindows, dice.pick(&PLASTER_TINTS)),
             _ => (Layer::Apartment, dice.pick(&PLASTER_TINTS)),
+        };
+        match lot.wealth {
+            0 => (Layer::BrickWindows, [0.95, 0.92, 0.9]),
+            2 => (Layer::Modern, WHITE),
+            _ => style,
         }
     };
     let side = if arch == Archetype::Offices { Layer::Office } else { Layer::Plaster };
@@ -1367,7 +1440,7 @@ pub fn buildings_signature(world: &World, x0: u32, y0: u32, x1: u32, y1: u32) ->
                 // Chantier : stade, et quart d'avancement (la structure monte).
                 let (stage, within) = building.stage(now);
                 let step = (stage as u64) << 8 | visual_step(stage, within.to_f32());
-                let base = (u64::from(tile.raw()) << 20) ^ (kind << 16) ^ u64::from(building.capacity);
+                let base = (u64::from(tile.raw()) << 20) ^ (kind << 16) ^ u64::from(building.capacity) ^ (u64::from(building.wealth) << 56);
                 signature = hash(signature ^ base ^ (step << 40));
                 occupancy = hash(occupancy ^ base);
             }
@@ -1459,7 +1532,7 @@ mod tests {
             let entry = format!("(\"{name}\", {w:?}, {h:?})");
             assert!(script.contains(&entry), "couche {name} absente ou de taille différente : {entry}");
         }
-        assert_eq!(Layer::Lamp.index(), LAYER_COUNT - 1);
+        assert_eq!(Layer::Modern.index(), LAYER_COUNT - 1);
     }
 
     #[test]

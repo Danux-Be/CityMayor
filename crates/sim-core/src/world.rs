@@ -877,6 +877,7 @@ impl World {
                     self.buildings.spawn(tile, kind, capacity)
                 };
                 if let Some(id) = spawned_id {
+                    self.buildings.set_wealth(id, wealth_for(land_value));
                     self.events.push(SimEvent::BuildingBuilt {
                         id,
                         tile,
@@ -973,6 +974,20 @@ pub fn growth_quota(excess: Fixed, stock: u32, config: &SimConfig) -> u32 {
         .max(config.growth_min_per_tick_per_zone as i32);
     let quota = excess.mul(Fixed::from_int(base)).ceil_to_int().max(0);
     (quota as u32).min(config.growth_max_per_tick_per_zone)
+}
+
+/// Richesse d'un bâtiment neuf (0 modeste, 1 moyen, 2 aisé), d'après la
+/// valeur foncière de sa tuile.
+#[must_use]
+pub fn wealth_for(land_value: Fixed) -> u8 {
+    let v = land_value.clamp01();
+    if v < Fixed::from_permille(560) {
+        0
+    } else if v < Fixed::from_permille(660) {
+        1
+    } else {
+        2
+    }
 }
 
 /// Capacité d'un bâtiment neuf, dérivée de la valeur foncière de sa tuile.
