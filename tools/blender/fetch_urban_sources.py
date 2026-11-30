@@ -15,6 +15,7 @@ ASSETS = [
     "rectangular_facade_tiles", "corrugated_iron_02", "clay_roof_tiles_02",
     "roof_slates_02", "box_profile_metal_sheet", "gravel_concrete", "asphalt_02",
     "square_concrete_pavers", "concrete_wall_008", "leafy_grass", "gravel_road", "muddy_tracks", "asphalt_04",
+    "concrete_slab_wall", "dark_planks",
 ]
 MAPS = {"Diffuse": "diff", "nor_gl": "nor"}
 

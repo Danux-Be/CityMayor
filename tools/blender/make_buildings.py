@@ -66,6 +66,9 @@ LAYERS = [
     ("24_balise", 2.0, 1.0),
     ("25_palissade", 2.5, 2.0),
     ("26_lampe", 1.0, 1.0),
+    ("27_villa", 6.0, 6.0),
+    ("28_panneaux_beton", 6.0, 6.0),
+    ("29_moderne", 6.0, 6.0),
 ]
 
 # Taille réelle (m) des photos Poly Haven : on les répète un nombre entier de
@@ -76,6 +79,7 @@ SOURCE_SIZE = {
     "clay_roof_tiles_02": 2.5, "roof_slates_02": 3.0, "box_profile_metal_sheet": 2.0,
     "gravel_concrete": 2.12, "asphalt_02": 3.0, "square_concrete_pavers": 1.8,
     "concrete_wall_008": 2.71, "leafy_grass": 2.0, "gravel_road": 2.0, "muddy_tracks": 2.25, "asphalt_04": 4.0,
+    "concrete_slab_wall": 2.3, "dark_planks": 2.0,
 }
 
 
@@ -96,21 +100,65 @@ def reset():
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGB"
 
-    # Éclairage : ciel uniforme (rendu ≈ albédo) + soleil faible venant d'en
-    # haut à gauche, pour cuire de petites ombres portées sous les reliefs.
+    # Éclairage : ciel uniforme seul (rendu ≈ albédo, avec l'occlusion des
+    # creux). Pas de soleil cuit : le relief vient de la carte de détail et
+    # c'est le soleil du jeu, selon l'heure, qui le fait ressortir.
     world = bpy.data.worlds.new("ciel")
     world.use_nodes = True
     bg = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
     bg.inputs["Color"].default_value = (1, 1, 1, 1)
-    bg.inputs["Strength"].default_value = 0.82
+    bg.inputs["Strength"].default_value = 1.0
     scene.world = world
-    sun = bpy.data.lights.new("soleil", "SUN")
-    sun.energy = 1.1
-    sun.angle = math.radians(6)
-    sun_obj = bpy.data.objects.new("soleil", sun)
-    sun_obj.rotation_euler = (math.radians(-38), math.radians(-14), 0)
-    scene.collection.objects.link(sun_obj)
     return scene
+
+
+def detail_pass(scene):
+    """Remplace chaque matériau par une émission qui encode le détail :
+    R, G = normale (X à droite, Y en haut de l'image, ramenés dans 0..1),
+    B = rugosité. Rendu sans transformation de couleur (valeurs linéaires).
+    """
+    for mat in bpy.data.materials:
+        if not mat.use_nodes:
+            continue
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+        if bsdf is None or out is None:
+            continue
+        if bsdf.inputs["Normal"].is_linked:
+            normal = bsdf.inputs["Normal"].links[0].from_socket
+        else:
+            normal = nt.nodes.new("ShaderNodeNewGeometry").outputs["Normal"]
+        if bsdf.inputs["Roughness"].is_linked:
+            rough = bsdf.inputs["Roughness"].links[0].from_socket
+        else:
+            value = nt.nodes.new("ShaderNodeValue")
+            value.outputs[0].default_value = bsdf.inputs["Roughness"].default_value
+            rough = value.outputs[0]
+        packed = nt.nodes.new("ShaderNodeVectorMath")
+        packed.operation = "MULTIPLY_ADD"
+        nt.links.new(normal, packed.inputs[0])
+        packed.inputs[1].default_value = (0.5, 0.5, 0.5)
+        packed.inputs[2].default_value = (0.5, 0.5, 0.5)
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        nt.links.new(packed.outputs["Vector"], sep.inputs["Vector"])
+        comb = nt.nodes.new("ShaderNodeCombineColor")
+        nt.links.new(sep.outputs["X"], comb.inputs[0])
+        nt.links.new(sep.outputs["Y"], comb.inputs[1])
+        nt.links.new(rough, comb.inputs[2])
+        emit = nt.nodes.new("ShaderNodeEmission")
+        nt.links.new(comb.outputs["Color"], emit.inputs["Color"])
+        emit.inputs["Strength"].default_value = 1.0
+        nt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.0
+    # « Standard » : le fichier est encodé en sRGB ; le jeu le charge comme
+    # une texture sRGB et retrouve donc les valeurs linéaires.
+    scene.view_settings.view_transform = "Standard"
+    scene.cycles.samples = 16
+    try:
+        scene.cycles.use_denoising = False
+    except AttributeError:
+        pass
 
 
 def camera(scene, w, h):
@@ -168,6 +216,9 @@ def photo(name, cell_w, cell_h, tint=(1, 1, 1), saturation=1.0, value=1.0, rough
     nor.image.colorspace_settings.name = "Non-Color"
     nt.links.new(mapping.outputs["Vector"], nor.inputs["Vector"])
     nmap = nt.nodes.new("ShaderNodeNormalMap")
+    # Nos plans font face à +Z avec X à droite et Y en haut : l'espace objet
+    # y est l'espace tangent de la photo (et nos maillages n'ont pas d'UV).
+    nmap.space = "OBJECT"
     nmap.inputs["Strength"].default_value = normal_strength
     nt.links.new(nor.outputs["Color"], nmap.inputs["Color"])
     nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
@@ -572,6 +623,96 @@ def layer_lamp(scene):
     quad("diffuseur", [(-M, -M, 0), (1 + M, -M, 0), (1 + M, 1 + M, 0), (-M, 1 + M, 0)], mat)
 
 
+def layer_villa(scene):
+    """Villa : pierre enduite claire, hautes portes-fenêtres à volets,
+    garde-corps en fer forgé, encadrements et corniches de pierre."""
+    rng = random.Random(51)
+    wall = photo("painted_plaster_wall", 6, 6, tint=(1.0, 0.95, 0.86), saturation=0.25, value=1.1)
+    stone = flat("pierre_taille", (0.86, 0.82, 0.74), 0.75)
+    frame = flat("menuiserie", (0.93, 0.93, 0.90), 0.45)
+    pane = glass()
+    curtain = flat("voilage", (0.88, 0.84, 0.76), 0.9)
+    iron = flat("fer_forge", (0.06, 0.06, 0.07), 0.4, 0.8)
+    shutters = flat("volets_bois", (0.20, 0.30, 0.26), 0.6)
+    holes = []
+    for floor in range(2):
+        for bay in range(2):
+            cx, base = 1.5 + 3.0 * bay, 3.0 * floor
+            holes.append((cx - 0.55, base + 0.15, cx + 0.55, base + 2.45))
+    wall_with_holes(6, 6, holes, wall, depth=0.25)
+    for hx0, hy0, hx1, hy1 in holes:
+        window(hx0, hy0, hx1, hy1, frame, pane, depth=0.25, transom=True, curtain=curtain, rng=rng)
+        # Encadrement saillant et clé de linteau.
+        box("jambage_g", hx0 - 0.16, hy0, 0.0, hx0, hy1 + 0.16, 0.05, stone)
+        box("jambage_d", hx1, hy0, 0.0, hx1 + 0.16, hy1 + 0.16, 0.05, stone)
+        box("linteau", hx0, hy1, 0.0, hx1, hy1 + 0.16, 0.05, stone)
+        box("cle", (hx0 + hx1) / 2 - 0.09, hy1 + 0.02, 0.05, (hx0 + hx1) / 2 + 0.09, hy1 + 0.22, 0.08, stone)
+        # Garde-corps : lisse et barreaux.
+        box("lisse", hx0 - 0.05, hy0 + 0.95, 0.08, hx1 + 0.05, hy0 + 1.0, 0.12, iron)
+        box("lisse_basse", hx0 - 0.05, hy0 + 0.1, 0.08, hx1 + 0.05, hy0 + 0.14, 0.12, iron)
+        for k in range(9):
+            x = hx0 + (hx1 - hx0) * (k + 0.5) / 9
+            box("barreau", x - 0.012, hy0 + 0.14, 0.09, x + 0.012, hy0 + 0.95, 0.11, iron)
+        for sx0 in (hx0 - 0.72, hx1 + 0.16):
+            box("volet", sx0, hy0 + 0.05, 0.02, sx0 + 0.56, hy1 + 0.1, 0.06, shutters)
+            for k in range(1, 12):
+                yy = hy0 + (hy1 - hy0) * k / 12
+                box("lame", sx0 + 0.04, yy - 0.012, 0.06, sx0 + 0.52, yy + 0.012, 0.075, shutters)
+    for y in (0.0, 3.0):
+        box("corniche", -M, y - 0.05, 0, 6 + M, y + 0.12, 0.08, stone)
+
+
+def layer_prefab(scene):
+    """Logements en panneaux de béton préfabriqués : joints, petites
+    fenêtres, appuis minces."""
+    rng = random.Random(52)
+    wall = photo("concrete_slab_wall", 6, 6, tint=(0.95, 0.95, 0.93), saturation=0.25, value=1.08)
+    frame = flat("pvc", (0.88, 0.88, 0.86), 0.5)
+    pane = glass()
+    curtain = flat("rideau", (0.78, 0.74, 0.66), 0.9)
+    joint = flat("joint", (0.35, 0.35, 0.34), 0.9)
+    sill = flat("appui_alu", (0.6, 0.62, 0.64), 0.4, 0.7)
+    holes = []
+    for floor in range(2):
+        for bay in range(2):
+            cx, base = 1.5 + 3.0 * bay, 3.0 * floor
+            holes.append((cx - 0.62, base + 1.0, cx + 0.62, base + 2.25))
+    wall_with_holes(6, 6, holes, wall, depth=0.12)
+    for hx0, hy0, hx1, hy1 in holes:
+        window(hx0, hy0, hx1, hy1, frame, pane, depth=0.12, curtain=curtain, rng=rng)
+        box("appui", hx0 - 0.04, hy0 - 0.05, -0.01, hx1 + 0.04, hy0, 0.05, sill)
+    # Joints des panneaux (3 m × 3 m), raccord sur les bords.
+    for y in (0.0, 3.0, 6.0):
+        box("joint_h", -M, y - 0.02, 0, 6 + M, y + 0.02, 0.006, joint)
+    for x in (0.0, 3.0, 6.0):
+        box("joint_v", x - 0.02, -M, 0, x + 0.02, 6 + M, 0.006, joint)
+
+
+def layer_modern(scene):
+    """Immeuble moderne : bardage bois sombre, baies toute hauteur aux fins
+    profilés noirs, garde-corps en verre, nez de dalle blancs."""
+    rng = random.Random(53)
+    wood = photo("dark_planks", 6, 6, tint=(1.05, 0.95, 0.85), saturation=0.8, value=1.1)
+    frame = flat("alu_noir", (0.05, 0.05, 0.06), 0.35, 0.8)
+    pane = glass(top=(0.42, 0.50, 0.58), bottom=(0.08, 0.11, 0.14))
+    blind = flat("store_toile", (0.80, 0.78, 0.74), 0.9)
+    railing = flat("verre_garde_corps", (0.62, 0.72, 0.74), 0.15)
+    slab = flat("nez_dalle", (0.92, 0.92, 0.90), 0.6)
+    holes = []
+    for floor in range(2):
+        base = 3.0 * floor
+        holes.append((0.35, base + 0.15, 3.25, base + 2.75))   # baie toute hauteur
+        holes.append((4.35, base + 0.6, 4.95, base + 2.75))    # fente verticale
+    wall_with_holes(6, 6, holes, wood, depth=0.2)
+    for hx0, hy0, hx1, hy1 in holes:
+        window(hx0, hy0, hx1, hy1, frame, pane, depth=0.2, mullion=(hx1 - hx0) > 1.5, curtain=blind, rng=rng)
+    for floor in range(2):
+        base = 3.0 * floor
+        box("nez", -M, base - 0.12, 0, 6 + M, base + 0.12, 0.25, slab)
+        box("garde_corps", 0.3, base + 0.12, 0.3, 3.3, base + 1.1, 0.33, railing)
+        box("main", 0.3, base + 1.08, 0.28, 3.3, base + 1.12, 0.35, frame)
+
+
 def layer_door(scene):
     w, h = 1.6, 2.8
     surround = flat("encadrement", (0.78, 0.76, 0.72), 0.8)
@@ -588,11 +729,11 @@ def layer_door(scene):
     box("marche", 0.1, 0, 0, 1.5, 0.1, 0.25, surround)
 
 
-def render(scene, out, w, h):
+def render(scene, out, w, h, quality=90):
     tmp = out + ".png"
     scene.render.filepath = tmp
     bpy.ops.render.render(write_still=True)
-    subprocess.run(["magick", tmp, "-resize", f"{SIZE}x{SIZE}!", "-quality", "90", out], check=True)
+    subprocess.run(["magick", tmp, "-resize", f"{SIZE}x{SIZE}!", "-quality", str(quality), out], check=True)
     os.remove(tmp)
 
 
@@ -629,6 +770,9 @@ def main():
         "24_balise": layer_beacon,
         "25_palissade": layer_hoarding,
         "26_lampe": layer_lamp,
+        "27_villa": layer_villa,
+        "28_panneaux_beton": layer_prefab,
+        "29_moderne": layer_modern,
     }
     only = set(ARGS[1:])
     for name, w, h in LAYERS:
@@ -638,6 +782,10 @@ def main():
         camera(scene, w, h)
         builders[name](scene)
         render(scene, os.path.join(OUT_DIR, f"{name}.jpg"), w, h)
+        # Carte de détail : même scène, matériaux encodant normale et rugosité.
+        detail_pass(scene)
+        os.makedirs(os.path.join(OUT_DIR, "detail"), exist_ok=True)
+        render(scene, os.path.join(OUT_DIR, "detail", f"{name}.jpg"), w, h, quality=94)
         print("couche", name)
 
 

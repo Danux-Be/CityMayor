@@ -647,6 +647,28 @@ fn road_works_delay_access_until_the_road_opens() {
 }
 
 #[test]
+fn building_wealth_follows_land_value() {
+    use sim_core::world::wealth_for;
+    assert_eq!(wealth_for(Fixed::from_permille(100)), 0);
+    assert_eq!(wealth_for(Fixed::from_permille(600)), 1);
+    assert_eq!(wealth_for(Fixed::from_permille(900)), 2);
+    let mut world = World::new(instant_roads(), 51, Terrain::flat(32, 32));
+    world.queue(Command::BuildRoad {
+        from: Point::new(tile_center_m(2), tile_center_m(10)),
+        to: Point::new(tile_center_m(28), tile_center_m(10)),
+        spec: RoadSpec::TWO_WAY,
+    });
+    world.queue(Command::ZoneRect { rect: Rect::new(3, 11, 26, 12), zone: ZoneType::Residential });
+    for _ in 0..400 {
+        world.tick();
+    }
+    assert!(world.buildings().live_count() > 0);
+    for (_, b) in world.buildings().iter() {
+        assert!(b.wealth <= 2);
+    }
+}
+
+#[test]
 fn highways_do_not_serve_lots() {
     let mut world = World::new(instant_roads(), 22, Terrain::flat(32, 32));
     world.queue(Command::BuildRoad {

@@ -23,6 +23,28 @@ struct UrbanParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var layers: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var layers_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> params: UrbanParams;
+// Détail : R, G = normale (X à droite, Y en haut de l'image), B = rugosité.
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var details: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var details_sampler: sampler;
+
+/// Normale perturbée par la carte de détail. Nos maillages n'ont pas de
+/// tangentes : le repère se déduit des dérivées de la position et des UV
+/// (« cotangent frame »), ce qui gère aussi les façades vues en miroir.
+/// L'image a v = 0 en haut : le « haut » de la carte est donc -dP/dv.
+fn perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, detail: vec2<f32>) -> vec3<f32> {
+    let dp1 = dpdx(p);
+    let dp2 = dpdy(p);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
+    let xy = detail * 2.0 - vec2<f32>(1.0);
+    let z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+    return normalize(t * scale * xy.x - b * scale * xy.y + n * z);
+}
 
 const LAYER_APARTMENT: i32 = 6;
 const LAYER_SHOPFRONT: i32 = 7;
@@ -44,12 +66,18 @@ fn fragment(
 
     let layer = i32(round(in.color.a * 32.0));
     let texel = textureSample(layers, layers_sampler, in.uv, layer).rgb;
+    let detail = textureSample(details, details_sampler, in.uv, layer).rgb;
     let albedo = texel * in.color.rgb;
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0);
 
-    // Les vitres (sombres et bleutées) brillent ; le reste est mat.
-    let glassy = smoothstep(0.06, 0.0, abs(texel.b - texel.r - 0.05)) * smoothstep(0.35, 0.1, texel.g);
-    pbr_input.material.perceptual_roughness = mix(0.85, 0.25, glassy);
+    // Relief et rugosité modélisés dans Blender : le soleil du jeu fait
+    // ressortir briques, tuiles et encadrements selon l'heure.
+    let n = perturb_normal(normalize(in.world_normal), in.world_position.xyz, in.uv, detail.rg);
+    pbr_input.N = n;
+    let roughness = clamp(detail.b, 0.08, 1.0);
+    pbr_input.material.perceptual_roughness = roughness;
+    // Les vitres (rugosité modélisée très faible) réfléchissent davantage.
+    let glassy = smoothstep(0.22, 0.14, roughness);
     pbr_input.material.reflectance = vec3<f32>(mix(0.3, 0.6, glassy));
 
     let night = params.lighting.x;

@@ -147,6 +147,10 @@ pub struct Building {
     pub ready_at: Tick,
     /// Livré : ses logements ou emplois comptent.
     pub complete: bool,
+    /// Richesse du quartier à la construction (0 modeste, 1 moyen, 2 aisé),
+    /// d'après la valeur foncière ; figée ensuite. Elle choisit le style du
+    /// bâtiment (rendu) et pourra peser sur l'économie.
+    pub wealth: u8,
 }
 
 impl Building {
@@ -397,6 +401,7 @@ impl Buildings {
             started_at,
             ready_at,
             complete,
+            wealth: 1,
         };
         *slot = Some(building);
         self.totals.add(&building);
@@ -425,6 +430,13 @@ impl Buildings {
             }
         }
         removed
+    }
+
+    /// Fixe la richesse d'un bâtiment (à sa construction).
+    pub fn set_wealth(&mut self, id: BuildingId, wealth: u8) {
+        if let Some(building) = self.slots.get_mut(id.index()).and_then(Option::as_mut) {
+            building.wealth = wealth.min(2);
+        }
     }
 
     /// Stock d'un type de bâtiment (O(1)).

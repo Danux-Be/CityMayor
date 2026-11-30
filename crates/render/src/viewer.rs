@@ -128,6 +128,10 @@ struct UrbanExtension {
     /// x : nuit (0..1), y : temps (s), z : intensité des lumières.
     #[uniform(102)]
     lighting: Vec4,
+    /// Relief (normale) et rugosité de chaque couche.
+    #[texture(103, dimension = "2d_array")]
+    #[sampler(104)]
+    detail: Handle<Image>,
 }
 
 impl MaterialExtension for UrbanExtension {
@@ -674,13 +678,34 @@ fn urban_layers() -> Image {
         "09_industrie", "10_tuiles", "11_ardoises", "12_toit_tole", "13_toit_plat",
         "14_asphalte", "15_marquage", "16_trottoir", "17_beton", "18_pelouse",
         "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
-        "25_palissade", "26_lampe",
+        "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
     );
     texture_array("urban_layers", &SOURCES, &urban::LAYER_NAMES)
 }
 
+/// Détail des couches urbaines : R, G = normale (X à droite, Y en haut de
+/// l'image), B = rugosité. Blender écrit ces valeurs encodées en sRGB : le
+/// format sRGB les ramène en linéaire à l'échantillonnage.
+fn urban_detail_layers() -> Image {
+    macro_rules! layers {
+        ($($name:literal),* $(,)?) => {
+            [$(include_bytes!(concat!("../assets/urban/detail/", $name, ".jpg")).as_slice()),*]
+        };
+    }
+    const SOURCES: [&[u8]; urban::LAYER_COUNT] = layers!(
+        "00_brique_fenetres", "01_brique", "02_enduit_fenetres", "03_enduit",
+        "04_bardage_fenetres", "05_bardage", "06_immeuble", "07_vitrine", "08_bureaux",
+        "09_industrie", "10_tuiles", "11_ardoises", "12_toit_tole", "13_toit_plat",
+        "14_asphalte", "15_marquage", "16_trottoir", "17_beton", "18_pelouse",
+        "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
+        "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
+    );
+    texture_array("urban_detail", &SOURCES, &urban::LAYER_NAMES)
+}
+
 /// Tableau de textures JPEG 1024², mipmaps calculés au chargement.
 fn texture_array(label: &'static str, sources: &[&[u8]], names: &[&str]) -> Image {
+    let format = TextureFormat::Rgba8UnormSrgb;
     const SIZE: u32 = 1024;
     let mip_levels = SIZE.ilog2() + 1;
     let mut data = Vec::new();
@@ -694,9 +719,7 @@ fn texture_array(label: &'static str, sources: &[&[u8]], names: &[&str]) -> Imag
             RenderAssetUsages::RENDER_WORLD,
         )
         .unwrap_or_else(|e| panic!("texture {} illisible : {e}", names[index]));
-        let rgba = decoded
-            .convert(TextureFormat::Rgba8UnormSrgb)
-            .expect("conversion RGBA8");
+        let rgba = decoded.convert(format).expect("conversion RGBA8");
         let mut level = rgba.data.expect("pixels");
         assert_eq!(level.len(), (SIZE * SIZE * 4) as usize, "les couches doivent faire 1024²");
         let mut size = SIZE;
@@ -720,7 +743,7 @@ fn texture_array(label: &'static str, sources: &[&[u8]], names: &[&str]) -> Imag
             mip_level_count: mip_levels,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8UnormSrgb,
+            format,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         },
@@ -889,7 +912,11 @@ fn setup(
             reflectance: 0.3,
             ..default()
         },
-        extension: UrbanExtension { layers: images.add(urban_layers()), lighting: Vec4::new(0.0, 0.0, NIGHT_LIGHT_SCALE, 0.0) },
+        extension: UrbanExtension {
+            layers: images.add(urban_layers()),
+            lighting: Vec4::new(0.0, 0.0, NIGHT_LIGHT_SCALE, 0.0),
+            detail: images.add(urban_detail_layers()),
+        },
     });
     handles.roads = meshes.add(urban_mesh(urban::UrbanMesh::default(), RenderAssetUsages::default()));
     commands.spawn((Mesh3d(handles.roads.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default()));
