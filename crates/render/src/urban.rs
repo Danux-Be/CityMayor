@@ -566,7 +566,9 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
         [center[0] + right[0] * r + front[0] * f, center[1] + right[1] * r + front[1] * f]
     };
     let margin = 0.3;
-    for _ in 0..3 {
+    // Plusieurs passes : rentrer un bord déplace les points d'échantillon des
+    // bords voisins (route en biais sur un coin, carrefour).
+    for _ in 0..6 {
         let side_clearance = |pts: [[f32; 2]; 3]| pts.iter().map(|p| roads.clearance(*p, 30.0)).fold(f32::INFINITY, f32::min);
         let mid_f = (ahead - back) * 0.5;
         let mid_r = (right_ext - left) * 0.5;
@@ -1083,7 +1085,10 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
             // parcelle : la machine reste chez elle.
             let back_yaw = (-lot.front[1]).atan2(-lot.front[0]);
             let ef = (lot.ahead - 3.1).min(fp.f1);
-            if excavator {
+            // Le bras (6 m) doit rester dans la parcelle : la machine avance
+            // si besoin, et ne vient pas sur une parcelle trop courte.
+            let ef = ef.max(6.3 - lot.back);
+            if excavator && ef + 1.8 <= lot.ahead {
                 let at = ground_at(dice.range(-0.8, 0.8), ef);
                 let yaw = back_yaw + dice.range(-0.15, 0.15);
                 if lot.far {

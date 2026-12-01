@@ -157,6 +157,8 @@ pub fn camera_bounds(world: &World) -> CameraBounds {
 /// Un morceau de sol prêt à téléverser (un mesh par morceau : culling).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GroundChunk {
+    /// Emprise (m) : x0, z0, x1, z1.
+    pub bounds: [f32; 4],
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     /// Poids des couches 0..4 (prairie, herbe sèche, sous-bois, roche).
@@ -164,6 +166,67 @@ pub struct GroundChunk {
     /// Poids des couches 4..6 (sable, neige).
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+}
+
+/// Terrain creusé sous les routes : aucun sommet du sol ne dépasse la
+/// chaussée (pas de terre qui perce l'asphalte sur les dévers), avec un
+/// talus de déblai au-delà des trottoirs.
+#[derive(Clone, Debug, Default)]
+pub struct RoadCarve {
+    /// Tronçons d'axe : extrémités (avec altitude de chaussée) et demi-
+    /// largeur totale (trottoirs compris).
+    pieces: Vec<([f32; 3], [f32; 3], f32)>,
+    cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
+}
+
+/// Le sol passe sous la chaussée de cette profondeur (m).
+const CARVE_DEPTH_M: f32 = 0.12;
+/// Bande à plat au-delà du bord des trottoirs, puis pente du déblai.
+const CARVE_MARGIN_M: f32 = 1.5;
+const CARVE_SLOPE: f32 = 0.8;
+const CARVE_CELL_M: f32 = 32.0;
+
+impl RoadCarve {
+    #[must_use]
+    pub fn new(strips: &[crate::scene::RoadStrip]) -> Self {
+        let mut carve = Self::default();
+        for strip in strips {
+            let reach = crate::roads::Profile::of(strip.spec).reach();
+            for w in strip.points.windows(2) {
+                let index = carve.pieces.len() as u32;
+                carve.pieces.push((w[0], w[1], reach));
+                let pad = reach + CARVE_MARGIN_M + 16.0;
+                let (x0, x1) = (w[0][0].min(w[1][0]) - pad, w[0][0].max(w[1][0]) + pad);
+                let (z0, z1) = (w[0][2].min(w[1][2]) - pad, w[0][2].max(w[1][2]) + pad);
+                for cz in (z0 / CARVE_CELL_M).floor() as i32..=(z1 / CARVE_CELL_M).floor() as i32 {
+                    for cx in (x0 / CARVE_CELL_M).floor() as i32..=(x1 / CARVE_CELL_M).floor() as i32 {
+                        carve.cells.entry((cx, cz)).or_default().push(index);
+                    }
+                }
+            }
+        }
+        carve
+    }
+
+    /// Altitude maximale du sol en `(x, z)`, ou `None` loin des routes.
+    #[must_use]
+    pub fn cap(&self, x: f32, z: f32) -> Option<f32> {
+        let key = ((x / CARVE_CELL_M).floor() as i32, (z / CARVE_CELL_M).floor() as i32);
+        let mut best: Option<f32> = None;
+        for &i in self.cells.get(&key)? {
+            let (a, b, reach) = self.pieces[i as usize];
+            let (abx, abz) = (b[0] - a[0], b[2] - a[2]);
+            let len2 = abx * abx + abz * abz;
+            let t = if len2 < 1e-9 { 0.0 } else { (((x - a[0]) * abx + (z - a[2]) * abz) / len2).clamp(0.0, 1.0) };
+            let (px, pz) = (a[0] + abx * t, a[2] + abz * t);
+            let d = ((x - px).powi(2) + (z - pz).powi(2)).sqrt();
+            let y = a[1] + (b[1] - a[1]) * t - CARVE_DEPTH_M;
+            let over = d - reach - CARVE_MARGIN_M;
+            let cap = if over <= 0.0 { y } else if over < 16.0 { y + over * CARVE_SLOPE } else { continue };
+            best = Some(best.map_or(cap, |c: f32| c.min(cap)));
+        }
+        best
+    }
 }
 
 /// Coordonnées d'un axe : un sommet par centre de tuile dans la zone jouable,
@@ -229,20 +292,26 @@ pub fn splat_weights(altitude_m: f32, normal_y: f32, forest: f32, x: f32, z: f32
 #[must_use]
 // Les indices servent aussi à lire la grille de hauteurs voisine (normales).
 #[allow(clippy::needless_range_loop)]
-pub fn ground_chunks(world: &World, chunk_cells: usize) -> Vec<GroundChunk> {
+pub fn ground_chunks(world: &World, chunk_cells: usize, carve: Option<&RoadCarve>, only: &dyn Fn([f32; 4]) -> bool) -> Vec<GroundChunk> {
     let tile = world.config().tile_size_m as f32;
     let terrain = world.terrain();
     let xs = axis_coordinates(terrain.width(), tile, DECOR_EXTENT_M);
     let zs = axis_coordinates(terrain.height(), tile, DECOR_EXTENT_M);
     let (nx, nz) = (xs.len(), zs.len());
 
-    let mut heights = vec![0.0f32; nx * nz];
-    for (j, &z) in zs.iter().enumerate() {
-        for (i, &x) in xs.iter().enumerate() {
-            heights[j * nx + i] = ground_altitude_m(world, x, z);
+    // Hauteurs calculées à la demande (seuls les morceaux demandés, et leur
+    // bordure pour les normales) : reconstruire la ville ne recalcule pas le
+    // décor lointain.
+    let heights: Vec<std::cell::Cell<f32>> = (0..nx * nz).map(|_| std::cell::Cell::new(f32::NAN)).collect();
+    let height = |i: usize, j: usize| {
+        let cell = &heights[j * nx + i];
+        if cell.get().is_nan() {
+            let (x, z) = (xs[i], zs[j]);
+            let h = ground_altitude_m(world, x, z);
+            cell.set(carve.and_then(|c| c.cap(x, z)).map_or(h, |cap| h.min(cap)));
         }
-    }
-    let height = |i: usize, j: usize| heights[j * nx + i];
+        cell.get()
+    };
     let normal = |i: usize, j: usize| -> [f32; 3] {
         let (i0, i1) = (i.saturating_sub(1), (i + 1).min(nx - 1));
         let (j0, j1) = (j.saturating_sub(1), (j + 1).min(nz - 1));
@@ -260,7 +329,12 @@ pub fn ground_chunks(world: &World, chunk_cells: usize) -> Vec<GroundChunk> {
         let mut i0 = 0;
         while i0 + 1 < nx {
             let i1 = (i0 + step).min(nx - 1);
-            let mut chunk = GroundChunk::default();
+            let bounds = [xs[i0], zs[j0], xs[i1], zs[j1]];
+            if !only(bounds) {
+                i0 = i1;
+                continue;
+            }
+            let mut chunk = GroundChunk { bounds, ..GroundChunk::default() };
             let width = i1 - i0 + 1;
             for j in j0..=j1 {
                 for i in i0..=i1 {
@@ -987,7 +1061,7 @@ mod tests {
     #[test]
     fn ground_chunks_are_well_formed() {
         let world = demo_city();
-        let chunks = ground_chunks(&world, 128);
+        let chunks = ground_chunks(&world, 128, None, &|_| true);
         assert!(chunks.len() > 4);
         for chunk in &chunks {
             let n = chunk.positions.len();

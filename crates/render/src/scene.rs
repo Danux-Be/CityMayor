@@ -28,6 +28,11 @@ use sim_core::Terrain;
 /// Taille de la carte de démonstration (tuiles de 8 m → 2 048 m de côté,
 /// l'ordre de grandeur d'une case de *Cities: Skylines*).
 pub const DEMO_MAP_TILES: u32 = 256;
+/// Ville de démo allégée : nombre de rangées et limite est (tuiles).
+const DEMO_ROWS: u32 = 8;
+const DEMO_EAST_TILE: u32 = 170;
+/// Espacement des rues transversales nord-sud de la démo (tuiles).
+const DEMO_CROSS_STREET_TILES: u32 = 40;
 
 /// Construit un monde de démonstration sur un relief généré (collines,
 /// fleuve, lacs, montagnes à l'horizon), avec tout le catalogue routier :
@@ -52,7 +57,7 @@ pub fn demo_city() -> World {
     let dry_runs = |world: &World, y: u32| -> Vec<(u32, u32)> {
         let mut runs = Vec::new();
         let mut start = None;
-        for x in 6..DEMO_MAP_TILES - 6 {
+        for x in 6..DEMO_EAST_TILE {
             match (dry(world, x, y), start) {
                 (true, None) => start = Some(x),
                 (false, Some(s)) => {
@@ -63,20 +68,37 @@ pub fn demo_city() -> World {
             }
         }
         if let Some(s) = start {
-            runs.push((s, DEMO_MAP_TILES - 7));
+            runs.push((s, DEMO_EAST_TILE - 1));
         }
         runs.into_iter().filter(|(a, b)| b - a >= 16).map(|(a, b)| (a + 1, b - 1)).collect()
     };
     let at = |x: u32, y: u32| Point::new(tile_center_m(x as i32), tile_center_m(y as i32));
     let road = |world: &mut World, from: Point, to: Point, spec: RoadSpec| world.queue(Command::BuildRoad { from, to, spec });
+    // Rues transversales nord-sud : le zonage laisse leur passage libre.
+    let cross_x: Vec<u32> = (1..).map(|k| k * DEMO_CROSS_STREET_TILES).take_while(|x| *x < DEMO_MAP_TILES - 8).collect();
     let zone = |world: &mut World, x0: u32, x1: u32, y: u32| {
-        for (band, zone) in [
-            (y + 2, ZoneType::Residential),
-            (y + 3, ZoneType::Residential),
-            (y - 2, ZoneType::Commercial),
-            (y - 3, ZoneType::Industrial),
-        ] {
-            world.queue(Command::ZoneRect { rect: Rect::new(x0, band, x1, band), zone });
+        let mut pieces = vec![(x0, x1)];
+        for &xc in &cross_x {
+            pieces = pieces
+                .into_iter()
+                .flat_map(|(a, b)| {
+                    if xc + 2 < a || xc > b + 2 {
+                        vec![(a, b)]
+                    } else {
+                        [(a, xc.saturating_sub(3)), (xc + 3, b)].into_iter().filter(|(p, q)| q >= p).collect()
+                    }
+                })
+                .collect();
+        }
+        for (a, b) in pieces {
+            for (band, zone) in [
+                (y + 2, ZoneType::Residential),
+                (y + 3, ZoneType::Residential),
+                (y - 2, ZoneType::Commercial),
+                (y - 3, ZoneType::Industrial),
+            ] {
+                world.queue(Command::ZoneRect { rect: Rect::new(a, band, b, band), zone });
+            }
         }
     };
 
@@ -90,9 +112,11 @@ pub fn demo_city() -> World {
     let mut west_ends = Vec::new();
     let mut ring: Option<(u32, u32)> = None;
     let mut last_east = None;
-    for row in 0..21u32 {
+    let mut row_runs: Vec<(u32, Vec<(u32, u32)>)> = Vec::new();
+    for row in 0..DEMO_ROWS {
         let y = 24 + row * 10;
         let spec = row_spec(row);
+        row_runs.push((y, dry_runs(&world, y)));
         for (x0, x1) in dry_runs(&world, y) {
             // Sens uniques : un sens sur deux, d'est en ouest.
             let (from, to) = if spec.is_one_way() && row % 2 == 1 { (at(x1, y), at(x0, y)) } else { (at(x0, y), at(x1, y)) };
@@ -115,6 +139,19 @@ pub fn demo_city() -> World {
                 west_ends.push((x0, y));
             }
             last_east = Some((x1, y));
+        }
+    }
+
+    // --- rues transversales entre deux rangées voisines, là où le sol est
+    // sec d'un bout à l'autre : de vrais carrefours (en T et en croix).
+    for w in row_runs.windows(2) {
+        let ((ya, runs_a), (yb, runs_b)) = (&w[0], &w[1]);
+        for &xc in &cross_x {
+            let inside = |runs: &Vec<(u32, u32)>| runs.iter().any(|(a, b)| xc >= a + 2 && xc + 2 <= *b);
+            let near_ring = ring.is_some_and(|(xr, yr)| xr.abs_diff(xc) < 8 && (yr == *ya || yr == *yb));
+            if inside(runs_a) && inside(runs_b) && !near_ring && (*ya..=*yb).all(|y| dry(&world, xc, y)) {
+                road(&mut world, at(xc, *ya), at(xc, *yb), RoadSpec::TWO_WAY);
+            }
         }
     }
 
@@ -296,6 +333,26 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     if let Some((_, s)) = world.roads().segments().find(|(_, s)| s.spec == RoadSpec::ONE_WAY_SINGLE) {
         marks.push(("sens-unique", mid(s)));
     }
+    // Carrefours : un croisement de rues, un carrefour de grande artère.
+    let degree = |node: sim_core::NodeId, big: bool| {
+        world
+            .roads()
+            .segments()
+            .filter(|(_, s)| (s.a == node || s.b == node) && s.is_open(now))
+            .filter(|(_, s)| !big || matches!(s.spec.class, sim_core::RoadClass::Avenue | sim_core::RoadClass::Boulevard))
+            .count()
+    };
+    let at_node = |pos: sim_core::Point| {
+        let (x, z) = (pos.x.to_f32(), pos.y.to_f32());
+        [x, altitude_at(world, x, z), z]
+    };
+    if let Some((_, node)) = world.roads().nodes().find(|(id, _)| degree(*id, false) >= 4) {
+        marks.push(("carrefour", at_node(node.pos)));
+    }
+    let ring_node = |id: sim_core::NodeId| world.roads().roundabouts().iter().any(|r| r.nodes.contains(&id));
+    if let Some((_, node)) = world.roads().nodes().find(|(id, _)| !ring_node(*id) && degree(*id, true) >= 2 && degree(*id, false) >= 3) {
+        marks.push(("carrefour-artere", at_node(node.pos)));
+    }
     marks
 }
 
@@ -476,8 +533,10 @@ pub fn terrain(world: &World) -> TerrainMeshData {
 /// Profondeur des fondations sous l'altitude de la tuile (pentes ≤ 4 m/tuile).
 const FOUNDATION_DEPTH_M: f32 = 3.0;
 
-/// Surépaisseur de la chaussée au-dessus du terrain (évite le z-fighting).
-const ROAD_LIFT_M: f32 = 0.45;
+/// Surépaisseur de la chaussée au-dessus du terrain. Le sol est creusé sous
+/// les routes (`nature::RoadCarve`) : la chaussée reste au ras du sol, sans
+/// marche ni talus visible sur terrain plat.
+const ROAD_LIFT_M: f32 = 0.08;
 
 /// Altitude du sol, en mètres, à une position monde (mètres) : la même
 /// surface que le maillage du sol (bilinéaire), prolongée hors carte.
@@ -565,8 +624,10 @@ mod tests {
         world.tick();
         let roads = world.roads();
         assert!(roads.live_segments() >= 20, "{} segments", roads.live_segments());
-        let curved = roads.segments().filter(|(_, seg)| !seg.curve.is_straight() && !seg.fixed_curve).count();
-        assert_eq!(curved, 2, "le boulevard doit être courbe");
+        // Le boulevard courbe croise des rangées : il est coupé aux carrefours,
+        // chaque morceau gardant sa portion de courbe.
+        let curved = roads.segments().filter(|(id, seg)| !seg.curve.is_straight() && !roads.is_ring_segment(*id)).count();
+        assert!(curved >= 2, "le boulevard doit être courbe ({curved} morceaux)");
         // Tout le catalogue de la démo est présent.
         for spec in [RoadSpec::AVENUE, RoadSpec::TWO_WAY, RoadSpec::BOULEVARD, RoadSpec::ONE_WAY_SINGLE, RoadSpec::HIGHWAY, RoadSpec::GRAVEL] {
             assert!(roads.segments().any(|(_, s)| s.spec == spec), "{spec:?} absent de la démo");

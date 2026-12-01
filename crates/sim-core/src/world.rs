@@ -29,7 +29,7 @@ use crate::ids::{BuildingId, NodeId, SegmentId, TileId};
 use crate::land_value::{LandValueLayer, LandValueParams};
 use crate::metrics::{Overlay, Snapshot};
 use crate::population::Census;
-use crate::road::{Point, RoadNetwork, RoadSpec};
+use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
 use crate::rng::Pcg32;
 use crate::terrain::Terrain;
 use crate::time::{Calendar, Tick};
@@ -626,8 +626,8 @@ impl World {
             return;
         }
         let snap = self.config.road_snap_radius_m;
-        let (a, a_is_new) = self.node_at_or_create(from, snap);
-        let (b, b_is_new) = self.node_at_or_create(to, snap);
+        let (a, a_is_new) = self.node_on_network(from, snap, spec);
+        let (b, b_is_new) = self.node_on_network(to, snap, spec);
         // Une poignée n'est appliquée qu'à un nœud **créé** par cette commande :
         // toucher la poignée d'un carrefour existant déformerait les routes
         // voisines, ce qui est un geste d'édition distinct (itération 2, outil
@@ -638,38 +638,118 @@ impl World {
         if b_is_new {
             let _ = self.roads.set_node_handle(b, to_handle);
         }
-        match self.roads.connect(a, b, spec) {
-            Ok(segment) => {
-                self.schedule_road_works(segment);
-                self.roads.ensure_topology();
-                self.road_access_dirty = true;
-                let length_m = self
-                    .roads
-                    .segment(segment)
-                    .map_or(Fixed::ZERO, |s| s.length_m);
-                self.events.push(SimEvent::RoadBuilt { segment, length_m });
-            }
-            Err(error) => self.events.push(SimEvent::CommandRejected {
-                error: CommandError::Road(error),
-            }),
+        if a == b {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::Road(RoadError::SelfLoop) });
+            return;
         }
+        let Some(curve) = self.roads.curve_between(a, b) else { return };
+        // Croisements : chaque route croisée est coupée et la nouvelle route
+        // passe par le nœud commun (vrai carrefour). Les autoroutes ne
+        // croisent rien à niveau (ponts à venir).
+        let attach = Self::ATTACH_RADIUS_M.max(snap);
+        let mut cuts: Vec<(Fixed, NodeId)> = Vec::new();
+        if spec.class != RoadClass::Highway {
+            for _ in 0..64 {
+                let mut ignore = vec![a, b];
+                ignore.extend(cuts.iter().map(|(_, n)| *n));
+                let pos = |n: NodeId, roads: &RoadNetwork| roads.node(n).map(|n| n.pos);
+                let next = self.roads.crossings(curve, &ignore).into_iter().find(|(seg, _, t_new)| {
+                    let p = curve.eval(*t_new);
+                    let highway = self.roads.segment(*seg).is_some_and(|s| s.spec.class == RoadClass::Highway);
+                    !highway && ignore.iter().all(|n| pos(*n, &self.roads).is_none_or(|q| q.distance(p) > attach))
+                });
+                let Some((seg, t_seg, t_new)) = next else { break };
+                let p = curve.eval(t_new);
+                let Some(s) = self.roads.segment(seg).copied() else { break };
+                let near = [s.a, s.b].into_iter().find(|n| pos(*n, &self.roads).is_some_and(|q| q.distance(p) <= attach));
+                let node = match near {
+                    Some(n) => n,
+                    None => match self.roads.split_segment(seg, t_seg) {
+                        Ok(n) => n,
+                        Err(_) => break,
+                    },
+                };
+                cuts.push((t_new, node));
+            }
+        }
+        cuts.sort_by_key(|(t, n)| (*t, n.raw()));
+        // Morceaux de la nouvelle route entre carrefours successifs.
+        let mut chain = vec![(Fixed::ZERO, a)];
+        chain.extend(cuts.iter().copied());
+        chain.push((Fixed::ONE, b));
+        let straight = curve.is_straight();
+        let mut rest = curve;
+        let mut done = Fixed::ZERO;
+        let mut built = Vec::new();
+        for w in chain.windows(2) {
+            let ((_, n0), (t1, n1)) = (w[0], w[1]);
+            let piece = if t1 >= Fixed::ONE {
+                rest
+            } else {
+                let local = (t1 - done).div(Fixed::ONE - done);
+                let (head, tail) = rest.split(local);
+                rest = tail;
+                done = t1;
+                head
+            };
+            let result = if straight || chain.len() == 2 { self.roads.connect(n0, n1, spec) } else { self.roads.connect_curve(n0, n1, spec, piece) };
+            match result {
+                Ok(segment) => built.push(segment),
+                Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Road(error) }),
+            }
+        }
+        if built.is_empty() {
+            self.roads.ensure_topology();
+            return;
+        }
+        for segment in built {
+            self.schedule_road_works(segment);
+            let length_m = self.roads.segment(segment).map_or(Fixed::ZERO, |s| s.length_m);
+            self.events.push(SimEvent::RoadBuilt { segment, length_m });
+        }
+        self.roads.ensure_topology();
+        self.road_access_dirty = true;
     }
 
-    /// Réutilise un nœud existant à portée de `snap` (sinon en crée un).
-    /// Renvoie aussi `true` si le nœud vient d'être créé.
-    fn node_at_or_create(&mut self, point: Point, snap: Fixed) -> (NodeId, bool) {
-        let snap_sq = snap.mul(snap);
-        let mut best: Option<(NodeId, Fixed)> = None;
-        for (id, node) in self.roads.nodes() {
-            let d = node.pos.distance_squared(point);
-            if d <= snap_sq && best.is_none_or(|(_, best_d)| d < best_d) {
-                best = Some((id, d));
+    /// Distance d'accroche d'un bout de route sur une route existante (m).
+    const ATTACH_RADIUS_M: Fixed = Fixed::from_int(2);
+
+    /// Nœud pour un bout de route : un nœud existant à portée, sinon un
+    /// point sur une route existante (qui est coupée : carrefour en T),
+    /// sinon un nouveau nœud. Renvoie aussi `true` si le nœud est neuf.
+    fn node_on_network(&mut self, point: Point, snap: Fixed, spec: RoadSpec) -> (NodeId, bool) {
+        let (node, is_new) = self.node_at_or_create_near(point, Self::ATTACH_RADIUS_M.max(snap));
+        if !is_new {
+            return (node, false);
+        }
+        if spec.class != RoadClass::Highway {
+            if let Some((seg, t, _)) = self.roads.nearest_on_road(point, Self::ATTACH_RADIUS_M.max(snap)) {
+                let highway = self.roads.segment(seg).is_some_and(|s| s.spec.class == RoadClass::Highway);
+                if !highway {
+                    if let Ok(n) = self.roads.split_segment(seg, t) {
+                        return (n, false);
+                    }
+                }
             }
         }
-        match best {
-            Some((id, _)) => (id, false),
-            None => (self.roads.add_node(point), true),
+        (self.roads.add_node(point), true)
+    }
+
+    /// Nœud existant (relié à une route) à portée de `radius`, sinon
+    /// `(_, true)` sans rien créer.
+    fn node_at_or_create_near(&self, point: Point, radius: Fixed) -> (NodeId, bool) {
+        let r2 = radius.mul(radius);
+        let mut best: Option<(NodeId, Fixed)> = None;
+        for (_, seg) in self.roads.segments() {
+            for id in [seg.a, seg.b] {
+                let Some(node) = self.roads.node(id) else { continue };
+                let d = node.pos.distance_squared(point);
+                if d <= r2 && best.is_none_or(|(b, bd)| d < bd || (d == bd && id.raw() < b.raw())) {
+                    best = Some((id, d));
+                }
+            }
         }
+        best.map_or((NodeId::new(u32::MAX), true), |(id, _)| (id, false))
     }
 
     fn point_in_bounds(&self, point: Point) -> bool {

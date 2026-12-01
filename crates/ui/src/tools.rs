@@ -256,7 +256,35 @@ pub fn snap(world: &World, p: [f32; 2]) -> [f32; 2] {
         .map(|q| (dist(p, q), q))
         .filter(|(d, _)| *d <= SNAP_RADIUS_M)
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map_or(p, |(_, q)| q)
+        .map(|(_, q)| q)
+        .or_else(|| snap_to_road(world, p))
+        .unwrap_or(p)
+}
+
+/// Accroche sur l'axe d'une route proche : la simulation y coupera la route
+/// (carrefour en T).
+fn snap_to_road(world: &World, p: [f32; 2]) -> Option<[f32; 2]> {
+    let mut best: Option<(f32, [f32; 2])> = None;
+    let mut samples = Vec::new();
+    for (_, seg) in world.roads().segments() {
+        seg.curve.sample_into(seg.curve.suggested_steps(), &mut samples);
+        for w in samples.windows(2) {
+            let (a, b) = ([w[0].x.to_f32(), w[0].y.to_f32()], [w[1].x.to_f32(), w[1].y.to_f32()]);
+            let q = closest_on_segment(p, a, b);
+            let d = dist(p, q);
+            if d <= SNAP_RADIUS_M && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, q));
+            }
+        }
+    }
+    best.map(|(_, q)| q)
+}
+
+fn closest_on_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 < 1e-9 { 0.0 } else { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) };
+    [a[0] + ab[0] * t, a[1] + ab[1] * t]
 }
 
 /// Segment de route sous le curseur (à moins de sa demi-largeur + 1 m).
@@ -279,10 +307,7 @@ pub fn road_under(world: &World, p: [f32; 2]) -> Option<SegmentId> {
 }
 
 fn distance_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    let ab = [b[0] - a[0], b[1] - a[1]];
-    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
-    let t = if len2 < 1e-9 { 0.0 } else { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) };
-    dist(p, [a[0] + ab[0] * t, a[1] + ab[1] * t])
+    dist(p, closest_on_segment(p, a, b))
 }
 
 /// Tracé d'une route de `from` à `to`, courbe si `control` est donné

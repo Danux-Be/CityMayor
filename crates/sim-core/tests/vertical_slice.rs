@@ -75,7 +75,9 @@ fn commands_are_applied_at_the_tick_boundary() {
     let report = world.tick();
 
     assert_eq!(world.pending_commands(), 0);
-    assert_eq!(world.roads().live_segments(), 2);
+    // La seconde route s'arrête sur la première : celle-ci est coupée en
+    // deux et les trois segments partagent un nœud (carrefour en T).
+    assert_eq!(world.roads().live_segments(), 3);
     assert_eq!(world.zoning().count(ZoneType::Residential), 21 * 3);
     assert_eq!(report.rejects().count(), 0);
     assert!(report
@@ -666,6 +668,53 @@ fn building_wealth_follows_land_value() {
     for (_, b) in world.buildings().iter() {
         assert!(b.wealth <= 2);
     }
+}
+
+fn degree(world: &World, at: Point) -> usize {
+    let Some((node, _)) = world.roads().nodes().find(|(_, n)| n.pos.distance(at) < Fixed::from_int(2)) else { return 0 };
+    world.roads().segments().filter(|(_, s)| s.a == node || s.b == node).count()
+}
+
+#[test]
+fn crossing_roads_make_a_real_junction() {
+    let mut world = World::new(instant_roads(), 3, Terrain::flat(32, 32));
+    world.queue(Command::BuildRoad { from: p(2, 10), to: p(28, 10), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::BuildRoad { from: p(15, 2), to: p(15, 28), spec: RoadSpec::AVENUE });
+    world.tick();
+    assert_eq!(world.roads().live_segments(), 4, "deux routes coupées au croisement");
+    assert_eq!(degree(&world, p(15, 10)), 4, "un carrefour à quatre branches");
+    // Les morceaux gardent leur type, et la longueur totale est conservée.
+    let total = |spec: RoadSpec| world.roads().segments().filter(|(_, s)| s.spec == spec).map(|(_, s)| s.length_m.to_f32()).sum::<f32>();
+    assert!((total(RoadSpec::TWO_WAY) - 26.0 * 8.0).abs() < 0.5);
+    assert!((total(RoadSpec::AVENUE) - 26.0 * 8.0).abs() < 0.5);
+}
+
+#[test]
+fn a_road_ending_on_another_makes_a_t_junction_and_curves_are_preserved() {
+    let mut world = World::new(instant_roads(), 4, Terrain::flat(40, 40));
+    // Rue courbe, puis une rue qui vient s'y raccorder en son milieu.
+    world.queue(Command::BuildCurve {
+        from: p(4, 20),
+        to: p(36, 20),
+        from_handle: Point::new(Fixed::from_int(40), Fixed::from_int(-60)),
+        to_handle: Point::new(Fixed::from_int(40), Fixed::from_int(60)),
+        spec: RoadSpec::TWO_WAY,
+    });
+    world.tick();
+    let curve = world.roads().segments().next().map(|(_, s)| s.curve).unwrap();
+    let length = curve.length();
+    let middle = curve.eval(Fixed::HALF);
+    world.queue(Command::BuildRoad {
+        from: Point::new(middle.x + Fixed::from_ratio(3, 2), middle.y),
+        to: Point::new(middle.x, Fixed::from_int(38 * TILE_SIZE_M)),
+        spec: RoadSpec::TWO_WAY,
+    });
+    world.tick();
+    assert_eq!(world.roads().live_segments(), 3);
+    assert_eq!(degree(&world, middle), 3, "raccord en T sur la courbe");
+    // Les deux moitiés retracent la courbe d'origine.
+    let halves: f32 = world.roads().segments().filter(|(_, s)| !s.curve.is_straight()).map(|(_, s)| s.length_m.to_f32()).sum();
+    assert!((halves - length.to_f32()).abs() < 0.5, "{halves} pour {}", length.to_f32());
 }
 
 #[test]

@@ -246,6 +246,7 @@ pub(crate) fn reset_game_resources(commands: &mut Commands) {
     commands.insert_resource(City::default());
     commands.insert_resource(Tour::inactive());
     commands.remove_resource::<Forest>();
+    commands.remove_resource::<Ground>();
     commands.insert_resource(ClearColor(Color::BLACK));
 }
 
@@ -443,6 +444,73 @@ impl City {
             }
         }
         changed
+    }
+}
+
+/// Sol : morceaux de maillage, creusés sous les routes. Reconstruits (dans
+/// la zone jouable) quand le réseau change.
+#[derive(Resource)]
+struct Ground {
+    material: Handle<TerrainMaterial>,
+    chunks: Vec<(Entity, Handle<Mesh>, [f32; 4])>,
+    signature: (u32, u32),
+    /// Rubans de la dernière construction : seuls les morceaux touchés par
+    /// une route ajoutée ou retirée sont refaits.
+    strips: Vec<scene::RoadStrip>,
+}
+
+/// Empreinte de la géométrie du réseau : nombre de segments et de nœuds.
+fn ground_signature(world: &World) -> (u32, u32) {
+    (world.roads().live_segments(), world.roads().node_count())
+}
+
+/// Cellules du sol par morceau (sommets d'un côté).
+const GROUND_CHUNK_CELLS: usize = 48;
+
+impl Ground {
+    fn spawn(&mut self, world: &World, carve: &nature::RoadCarve, commands: &mut Commands, meshes: &mut Assets<Mesh>, only: &dyn Fn([f32; 4]) -> bool) {
+        for chunk in nature::ground_chunks(world, GROUND_CHUNK_CELLS, Some(carve), only) {
+            let handle = meshes.add(mesh(chunk.positions, chunk.normals, Some(chunk.colors), Some(chunk.uvs), chunk.indices, RenderAssetUsages::RENDER_WORLD));
+            let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(self.material.clone()), Transform::default())).id();
+            self.chunks.push((entity, handle, chunk.bounds));
+        }
+    }
+
+    /// Reconstruit les morceaux de la zone jouable si le réseau a changé.
+    fn refresh(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        let signature = ground_signature(world);
+        if signature == self.signature || disabled("sol") {
+            return;
+        }
+        self.signature = signature;
+        let strips = scene::roads(world);
+        // Emprises (m) des routes ajoutées ou retirées, élargies de la
+        // portée du creusement.
+        let mut touched: Vec<[f32; 4]> = Vec::new();
+        for (list, other) in [(&strips, &self.strips), (&self.strips, &strips)] {
+            for strip in list.iter().filter(|s| !other.contains(s)) {
+                let pad = roads::Profile::of(strip.spec).reach() + 24.0;
+                let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for p in &strip.points {
+                    (x0, z0, x1, z1) = (x0.min(p[0]), z0.min(p[2]), x1.max(p[0]), z1.max(p[2]));
+                }
+                touched.push([x0 - pad, z0 - pad, x1 + pad, z1 + pad]);
+            }
+        }
+        let carve = nature::RoadCarve::new(&strips);
+        self.strips = strips;
+        let inside = move |b: [f32; 4]| touched.iter().any(|t| b[2] >= t[0] && b[0] <= t[2] && b[3] >= t[1] && b[1] <= t[3]);
+        let mut kept = Vec::new();
+        for (entity, handle, bounds) in self.chunks.drain(..) {
+            if inside(bounds) {
+                commands.entity(entity).despawn();
+                meshes.remove(&handle);
+            } else {
+                kept.push((entity, handle, bounds));
+            }
+        }
+        self.chunks = kept;
+        self.spawn(world, &carve, commands, meshes, &inside);
     }
 }
 
@@ -903,17 +971,12 @@ fn setup(
             scales_b: Vec4::new(s[4], s[5], graphics.0.terrain_detail, 0.0),
         },
     });
-    for chunk in nature::ground_chunks(world, 96).into_iter().filter(|_| !disabled("sol")) {
-        let handle = meshes.add(mesh(
-            chunk.positions,
-            chunk.normals,
-            Some(chunk.colors),
-            Some(chunk.uvs),
-            chunk.indices,
-            static_usage,
-        ));
-        commands.spawn((Mesh3d(handle), MeshMaterial3d(terrain_mat.clone()), Transform::default()));
+    let mut ground = Ground { material: terrain_mat.clone(), chunks: Vec::new(), signature: ground_signature(world), strips: scene::roads(world) };
+    if !disabled("sol") {
+        let carve = nature::RoadCarve::new(&ground.strips);
+        ground.spawn(world, &carve, &mut commands, &mut meshes, &|_| true);
     }
+    commands.insert_resource(ground);
 
     // --- eau : un plan au niveau de la mer ; le relief dessine fleuve et lacs
     let (water_positions, water_indices) = nature::water_plane(world, 96);
@@ -1367,6 +1430,7 @@ fn refresh_city(
     handles: Res<Handles>,
     mut city: ResMut<City>,
     mut forest: ResMut<Forest>,
+    ground: Option<ResMut<Ground>>,
     mut commands: Commands,
     mut built_signature: Local<Option<(u32, u32, u32)>>,
     mut since_last: Local<f32>,
@@ -1381,6 +1445,9 @@ fn refresh_city(
     *since_last = 0.0;
     let world = &sim.world;
     let changed = city.refresh(world, &mut commands, &mut meshes, &handles);
+    if let Some(mut ground) = ground {
+        ground.refresh(world, &mut commands, &mut meshes);
+    }
     // Forêt : seules les cellules de la ville dont les arbres ont changé. Les
     // niveaux streamés sont libérés ; `stream_forest` les reconstruit.
     let forest = &mut *forest;
@@ -1515,7 +1582,10 @@ pub(crate) struct Tour {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 5] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 8] = [
+    ("carrefour", 0.6, 0.55, 45.0),
+    ("carrefour-artere", 0.9, 0.5, 60.0),
+    ("carrefour-rasant", 0.0, 0.28, 30.0),
     ("rond-point", 0.7, 0.75, 110.0),
     ("chantier", 2.2, 0.35, 120.0),
     ("autoroute", 1.2, 0.62, 110.0),
@@ -1538,7 +1608,8 @@ impl Tour {
             .collect();
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {
-            if let Some((_, p)) = marks.iter().find(|(n, _)| *n == name) {
+            let key = if name == "carrefour-rasant" { "carrefour" } else { name };
+            if let Some((_, p)) = marks.iter().find(|(n, _)| *n == key) {
                 views.push((name.to_owned(), Vec3::from(*p), yaw, pitch, distance));
             }
         }
