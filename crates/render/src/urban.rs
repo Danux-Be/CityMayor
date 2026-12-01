@@ -542,22 +542,36 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
     let near = roads.nearest(center, 40.0);
     let front = match near {
         Some(road) => {
+            // Face à la route, quel que soit son angle ; presque dans l'axe
+            // de la grille (< 8°), on aligne franchement.
             let v = [road.point[0] - center[0], road.point[1] - center[1]];
-            if v[0].abs() > v[1].abs() { [v[0].signum(), 0.0] } else { [0.0, v[1].signum()] }
+            let l = (v[0] * v[0] + v[1] * v[1]).sqrt().max(1e-4);
+            let (ux, uy) = (v[0] / l, v[1] / l);
+            if ux.abs().max(uy.abs()) > 8f32.to_radians().cos() {
+                if ux.abs() > uy.abs() { [ux.signum(), 0.0] } else { [0.0, uy.signum()] }
+            } else {
+                [ux, uy]
+            }
         }
         None => [0.0, 1.0],
     };
     let right = [-front[1], front[0]];
+    // Une parcelle tournée doit tenir dans sa tuile (pas de chevauchement
+    // avec les voisines) : carré inscrit.
+    let half = half / (front[0].abs() + front[1].abs());
 
     // Jardin de devant : la parcelle s'étend sur la tuile avant si elle est
     // libre (pas de zonage, pas de bâtiment).
-    let fx = x as i64 + front[0] as i64;
-    let fy = y as i64 + front[1] as i64;
+    let fx = x as i64 + front[0].round() as i64;
+    let fy = y as i64 + front[1].round() as i64;
     let free_ahead = u32::try_from(fx)
         .ok()
         .zip(u32::try_from(fy).ok())
         .and_then(|(fx, fy)| grid.tile_at(fx, fy))
-        .is_some_and(|t| grid.get(t) == Some(&ZoneType::Unzoned) && world.buildings().at(t).is_none());
+        .is_some_and(|t| grid.get(t) == Some(&ZoneType::Unzoned) && world.buildings().at(t).is_none())
+        // Parcelle en biais : elle reste dans sa tuile (la tuile « devant »
+        // serait en diagonale, hors des contrôles de voisinage).
+        && (front[0] == 0.0 || front[1] == 0.0);
     let mut ahead = if free_ahead { half + size } else { half };
     if let Some(road) = near {
         // Distance au trottoir le long de l'axe avant.
@@ -925,17 +939,17 @@ fn shell(world: &World, lot: &Lot, arch: Archetype, floors: u32) -> (Footprint, 
         Archetype::Apartments => {
             let depth = 7.2f32.min(lot.depth() - 0.5);
             let front = lot.ahead - dice.range(0.3, 1.0);
-            Footprint { r0: -3.7, r1: 3.7, f0: front - depth, f1: front }
+            { let w = 3.7f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
         }
         Archetype::Shop | Archetype::Offices => {
             let depth = 7.4f32.min(lot.depth() - 0.3);
             let front = lot.ahead - 0.2;
-            Footprint { r0: -3.8, r1: 3.8, f0: front - depth, f1: front }
+            { let w = 3.8f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
         }
         Archetype::Factory => {
             let depth = 7.6f32.min(lot.depth() - 0.3);
             let front = lot.ahead - dice.range(0.2, 0.8);
-            Footprint { r0: -3.85, r1: 3.85, f0: front - depth, f1: front }
+            { let w = 3.85f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
         }
     };
     let floor = floor_level(world, lot, &fp);
@@ -1173,6 +1187,8 @@ fn push_excavator(mesh: &mut UrbanMesh, at: [f32; 3], yaw: f32) {
 /// `tree_allowed`, qui doit savoir où commence le jardin de derrière).
 fn house_plan(lot: &Lot, townhouse: bool, dice: &mut Dice) -> Footprint {
     let width: f32 = if townhouse { 7.0 } else { dice.pick(&[6.0, 6.0, 6.6]) };
+    // Parcelle étroite (route en biais) : la maison s'y adapte.
+    let width = width.min(lot.half_width * 2.0 - 0.4);
     let depth = if townhouse { 7.0 } else { dice.range(5.6, 6.8) };
     // Richesse : pavillon compact (modeste) ou villa plus large (aisé).
     let (width, depth) = match (lot.wealth, townhouse) {
@@ -1236,10 +1252,22 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
             // Une maison qui regarde cette tuile en a fait son jardin de
             // devant : son recul (`HOUSE_SETBACK_M`) laisse la place à
             // l'alignement. Sinon, distance à la limite commune.
-            let faces_us = house
-                && lot_for(world, roads, n).is_some_and(|lot| lot.front == [-dx as f32, -dy as f32]);
+            if house {
+                // Maison voisine : distance à son emprise réelle (son recul
+                // peut laisser la place d'un arbre, ou non).
+                let Some(lot) = lot_for(world, roads, n) else { continue };
+                let (arch, _) = archetype(b.kind, b.capacity);
+                let fp = house_plan(&lot, arch == Archetype::Townhouse, &mut building_dice(n));
+                let d = [x - lot.center[0], z - lot.center[1]];
+                let f = d[0] * lot.front[0] + d[1] * lot.front[1];
+                let r = d[0] * lot.right[0] + d[1] * lot.right[1];
+                if f > fp.f0 - 2.5 && f < fp.f1 + 2.0 && r > fp.r0 - 2.5 && r < fp.r1 + 2.5 {
+                    return false;
+                }
+                continue;
+            }
             let to_edge = size * 0.5 - ((x - cx) * dx as f32 + (z - cz) * dy as f32);
-            if to_edge < 2.5 && !faces_us {
+            if to_edge < 2.5 {
                 return false;
             }
         }
@@ -1357,7 +1385,7 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
 fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice: &mut Dice) {
     let depth = 7.2f32.min(lot.depth() - 0.5);
     let front = lot.ahead - dice.range(0.3, 1.0);
-    let fp = Footprint { r0: -3.7, r1: 3.7, f0: front - depth, f1: front };
+    let fp = { let w = 3.7f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
     let floor = floor_level(world, lot, &fp);
     let top = floor + floors as f32 * FLOOR_M;
     let tint = dice.pick(&PLASTER_TINTS);
@@ -1380,7 +1408,7 @@ fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice:
 fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors: u32, dice: &mut Dice) {
     let depth = 7.4f32.min(lot.depth() - 0.3);
     let front = lot.ahead - 0.2;
-    let fp = Footprint { r0: -3.8, r1: 3.8, f0: front - depth, f1: front };
+    let fp = { let w = 3.8f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
     let floor = floor_level(world, lot, &fp);
     let ground_top = floor + SHOP_FLOOR_M;
     let top = ground_top + floors as f32 * FLOOR_M;
@@ -1416,7 +1444,7 @@ fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors:
 fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
     let depth = 7.6f32.min(lot.depth() - 0.3);
     let front = lot.ahead - dice.range(0.2, 0.8);
-    let fp = Footprint { r0: -3.85, r1: 3.85, f0: front - depth, f1: front };
+    let fp = { let w = 3.85f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
     let floor = floor_level(world, lot, &fp);
     let eave = floor + 8.0;
     let tint = dice.pick(&[[1.0, 1.0, 1.0], [0.85, 0.92, 1.0], [1.0, 0.95, 0.85], [0.82, 0.9, 0.82]]);

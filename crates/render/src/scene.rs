@@ -28,186 +28,234 @@ use sim_core::Terrain;
 /// Taille de la carte de démonstration (tuiles de 8 m → 2 048 m de côté,
 /// l'ordre de grandeur d'une case de *Cities: Skylines*).
 pub const DEMO_MAP_TILES: u32 = 256;
-/// Ville de démo allégée : nombre de rangées et limite est (tuiles).
-const DEMO_ROWS: u32 = 8;
-const DEMO_EAST_TILE: u32 = 170;
-/// Espacement des rues transversales nord-sud de la démo (tuiles).
-const DEMO_CROSS_STREET_TILES: u32 = 40;
-
 /// Construit un monde de démonstration sur un relief généré (collines,
-/// fleuve, lacs, montagnes à l'horizon), avec tout le catalogue routier :
-/// rangées d'avenues, de rues, de boulevards et de sens uniques sur la terre
-/// ferme, une autoroute au nord reliée à la ville par un rond-point, un
-/// chemin vers la campagne et un boulevard courbe. Zonage mixte. Le réseau
-/// initial est livré ouvert ; [`demo_road_works`] ouvre ensuite un chantier.
-/// Vit ici (sans Bevy) pour être testé.
+/// fleuve, lacs, montagnes à l'horizon), avec tout le catalogue routier et
+/// un plan **organique** : un boulevard qui serpente d'ouest en est, coupé
+/// par un rond-point et par des avenues en biais ; des rues courbes qui
+/// traversent les avenues (vrais carrefours) ; une autoroute au nord reliée
+/// au rond-point ; un chemin vers la campagne. Le zonage suit les routes :
+/// commerces le long des grands axes, logements derrière, industrie à
+/// l'ouest. La ville tient sur la rive ouest du fleuve (pas encore de ponts).
+/// Le réseau initial est livré ouvert ; [`demo_road_works`] ouvre ensuite un
+/// chantier. Vit ici (sans Bevy) pour être testé.
 #[must_use]
 pub fn demo_city() -> World {
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
-    // de l'axe de la route, la tuile entre les deux sert d'accotement et de
-    // jardin de devant.
+    // de l'axe de la route.
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
-    let max_slope = world.config().max_slope_cm;
-    let dry = |world: &World, x: u32, y: u32| -> bool {
-        world.zoning().grid().tile_at(x, y).is_some_and(|tile| world.terrain().is_buildable(tile, max_slope))
-    };
-    // Tronçons secs d'au moins 16 tuiles sur une rangée : le fleuve coupe les
-    // routes est-ouest (pas encore de ponts).
-    let dry_runs = |world: &World, y: u32| -> Vec<(u32, u32)> {
-        let mut runs = Vec::new();
-        let mut start = None;
-        for x in 6..DEMO_EAST_TILE {
-            match (dry(world, x, y), start) {
-                (true, None) => start = Some(x),
-                (false, Some(s)) => {
-                    runs.push((s, x - 1));
-                    start = None;
-                }
-                _ => {}
-            }
-        }
-        if let Some(s) = start {
-            runs.push((s, DEMO_EAST_TILE - 1));
-        }
-        runs.into_iter().filter(|(a, b)| b - a >= 16).map(|(a, b)| (a + 1, b - 1)).collect()
-    };
-    let at = |x: u32, y: u32| Point::new(tile_center_m(x as i32), tile_center_m(y as i32));
-    let road = |world: &mut World, from: Point, to: Point, spec: RoadSpec| world.queue(Command::BuildRoad { from, to, spec });
-    // Rues transversales nord-sud : le zonage laisse leur passage libre.
-    let cross_x: Vec<u32> = (1..).map(|k| k * DEMO_CROSS_STREET_TILES).take_while(|x| *x < DEMO_MAP_TILES - 8).collect();
-    let zone = |world: &mut World, x0: u32, x1: u32, y: u32| {
-        let mut pieces = vec![(x0, x1)];
-        for &xc in &cross_x {
-            pieces = pieces
-                .into_iter()
-                .flat_map(|(a, b)| {
-                    if xc + 2 < a || xc > b + 2 {
-                        vec![(a, b)]
-                    } else {
-                        [(a, xc.saturating_sub(3)), (xc + 3, b)].into_iter().filter(|(p, q)| q >= p).collect()
-                    }
-                })
-                .collect();
-        }
-        for (a, b) in pieces {
-            for (band, zone) in [
-                (y + 2, ZoneType::Residential),
-                (y + 3, ZoneType::Residential),
-                (y - 2, ZoneType::Commercial),
-                (y - 3, ZoneType::Industrial),
-            ] {
-                world.queue(Command::ZoneRect { rect: Rect::new(a, band, b, band), zone });
-            }
-        }
-    };
+    let mut plan = DemoPlan::default();
+    let r_tiles = DEMO_ROUNDABOUT_RADIUS_M as f32 / TILE_M;
+    let (cx, cy) = DEMO_RING;
 
-    // --- rangées urbaines : le type de route varie d'une rangée à l'autre.
-    let row_spec = |row: u32| match row % 5 {
-        0 => RoadSpec::AVENUE,
-        1 | 4 => RoadSpec::TWO_WAY,
-        2 => RoadSpec::BOULEVARD,
-        _ => RoadSpec::ONE_WAY_SINGLE,
-    };
-    let mut west_ends = Vec::new();
-    let mut ring: Option<(u32, u32)> = None;
-    let mut last_east = None;
-    let mut row_runs: Vec<(u32, Vec<(u32, u32)>)> = Vec::new();
-    for row in 0..DEMO_ROWS {
-        let y = 24 + row * 10;
-        let spec = row_spec(row);
-        row_runs.push((y, dry_runs(&world, y)));
-        for (x0, x1) in dry_runs(&world, y) {
-            // Sens uniques : un sens sur deux, d'est en ouest.
-            let (from, to) = if spec.is_one_way() && row % 2 == 1 { (at(x1, y), at(x0, y)) } else { (at(x0, y), at(x1, y)) };
-            if row == 0 && ring.is_none() && x1 - x0 > 60 {
-                // Premier tronçon de la première avenue : coupé par le rond-point.
-                let xr = x0 + 30;
-                ring = Some((xr, y));
-                let c = at(xr, y);
-                let r = Fixed::from_int(DEMO_ROUNDABOUT_RADIUS_M);
-                world.queue(Command::BuildRoundabout { center: c, radius_m: r, spec: RoadSpec::ONE_WAY });
-                road(&mut world, from, Point::new(c.x - r, c.y), spec);
-                road(&mut world, Point::new(c.x + r, c.y), to, spec);
-                zone(&mut world, x0, xr - 5, y);
-                zone(&mut world, xr + 5, x1, y);
-            } else {
-                road(&mut world, from, to, spec);
-                zone(&mut world, x0, x1, y);
-            }
-            if x0 < 40 {
-                west_ends.push((x0, y));
-            }
-            last_east = Some((x1, y));
-        }
-    }
+    // --- rond-point sur le boulevard, puis le boulevard qui serpente.
+    let ring = Point::new(m_of(cx), m_of(cy));
+    world.queue(Command::BuildRoundabout { center: ring, radius_m: Fixed::from_int(DEMO_ROUNDABOUT_RADIUS_M), spec: RoadSpec::ONE_WAY });
+    plan.ring = Some(([tile_m(cx), tile_m(cy)], DEMO_ROUNDABOUT_RADIUS_M as f32));
+    plan.road(&mut world, &[[14.0, 55.0], [32.0, 61.0], [52.0, 56.0], [cx - r_tiles, cy]], RoadSpec::BOULEVARD);
+    plan.road(&mut world, &[[cx + r_tiles, cy], [90.0, 62.0], [108.0, 57.0]], RoadSpec::BOULEVARD);
 
-    // --- rues transversales entre deux rangées voisines, là où le sol est
-    // sec d'un bout à l'autre : de vrais carrefours (en T et en croix).
-    for w in row_runs.windows(2) {
-        let ((ya, runs_a), (yb, runs_b)) = (&w[0], &w[1]);
-        for &xc in &cross_x {
-            let inside = |runs: &Vec<(u32, u32)>| runs.iter().any(|(a, b)| xc >= a + 2 && xc + 2 <= *b);
-            let near_ring = ring.is_some_and(|(xr, yr)| xr.abs_diff(xc) < 8 && (yr == *ya || yr == *yb));
-            if inside(runs_a) && inside(runs_b) && !near_ring && (*ya..=*yb).all(|y| dry(&world, xc, y)) {
-                road(&mut world, at(xc, *ya), at(xc, *yb), RoadSpec::TWO_WAY);
-            }
-        }
-    }
+    // --- avenues et rues en biais, du nord au sud, coupant le boulevard.
+    let west = plan.road(&mut world, &[[20.0, 24.0], [25.0, 58.0], [19.0, 96.0]], RoadSpec::TWO_WAY);
+    plan.road(&mut world, &[[40.0, 20.0], [45.0, 40.0], [50.0, 76.0], [45.0, 100.0]], RoadSpec::AVENUE);
+    let east = plan.road(&mut world, &[[100.0, 22.0], [106.0, 46.0], [104.0, 74.0], [108.0, 100.0]], RoadSpec::TWO_WAY);
+    // Rond-point : au nord vers l'autoroute, au sud vers les quartiers.
+    plan.road(&mut world, &[[cx, cy + r_tiles], [74.0, 80.0], [71.0, 101.0]], RoadSpec::TWO_WAY);
 
-    // --- autoroute au nord, reliée au rond-point par une rue. Le dernier
-    // tronçon à l'est est laissé au chantier (`demo_road_works`).
-    let hy = DEMO_HIGHWAY_ROW;
-    for (x0, x1) in dry_runs(&world, hy) {
-        let east = x1.saturating_sub(DEMO_HIGHWAY_WORKS_TILES).max(x0 + 8);
-        match ring {
-            Some((xr, _)) if xr > x0 && xr < east => {
-                road(&mut world, at(x0, hy), at(xr, hy), RoadSpec::HIGHWAY);
-                road(&mut world, at(xr, hy), at(east, hy), RoadSpec::HIGHWAY);
-            }
-            _ => road(&mut world, at(x0, hy), at(east, hy), RoadSpec::HIGHWAY),
-        }
-    }
-    if let Some((xr, yr)) = ring {
-        let c = at(xr, yr);
-        let r = Fixed::from_int(DEMO_ROUNDABOUT_RADIUS_M);
-        road(&mut world, at(xr, hy), Point::new(c.x, c.y - r), RoadSpec::TWO_WAY);
+    // --- rues courbes d'ouest en est, d'une rue de bord à l'autre : elles
+    // croisent l'avenue et l'axe du rond-point (carrefours en croix).
+    for (k, y) in [30.0f32, 42.0, 74.0, 86.0].into_iter().enumerate() {
+        let (Some(a), Some(b)) = (at_row(&west, y), at_row(&east, y)) else { continue };
+        let wave = if k % 2 == 0 { 2.5 } else { -2.5 };
+        let spec = if k == 1 { RoadSpec::ONE_WAY_SINGLE } else { RoadSpec::TWO_WAY };
+        plan.road(&mut world, &[a, [38.0, y + wave], [60.0, y - wave], [86.0, y + wave], b], spec);
     }
 
     // --- chemin vers la campagne, au sud-est.
-    if let Some((x1, y)) = last_east {
-        let end_y = (y + 26).min(DEMO_MAP_TILES - 4);
-        if dry(&world, x1 - 12, end_y) {
-            road(&mut world, at(x1, y), at(x1 - 12, end_y), RoadSpec::GRAVEL);
+    plan.road(&mut world, &[[19.0, 96.0], [11.0, 106.0], [14.0, 118.0]], RoadSpec::GRAVEL);
+
+    // --- autoroute au nord, reliée au rond-point. Le dernier tronçon à
+    // l'est est laissé au chantier (`demo_road_works`).
+    let hy = DEMO_HIGHWAY_ROW;
+    let at = |x: u32, y: u32| Point::new(tile_center_m(x as i32), tile_center_m(y as i32));
+    let ring_x = cx as u32;
+    for (x0, x1) in dry_runs(&world, hy) {
+        let east_end = x1.saturating_sub(DEMO_HIGHWAY_WORKS_TILES).max(x0 + 8);
+        if ring_x > x0 && ring_x < east_end {
+            world.queue(Command::BuildRoad { from: at(x0, hy), to: at(ring_x, hy), spec: RoadSpec::HIGHWAY });
+            world.queue(Command::BuildRoad { from: at(ring_x, hy), to: at(east_end, hy), spec: RoadSpec::HIGHWAY });
+        } else {
+            world.queue(Command::BuildRoad { from: at(x0, hy), to: at(east_end, hy), spec: RoadSpec::HIGHWAY });
+        }
+        plan.lines.push((vec![[tile_m(x0 as f32), tile_m(hy as f32)], [tile_m(east_end as f32), tile_m(hy as f32)]], RoadSpec::HIGHWAY));
+    }
+    plan.road(&mut world, &[[cx, hy as f32], [cx + 3.0, 32.0], [cx, cy - r_tiles]], RoadSpec::TWO_WAY);
+
+    plan.zone(&mut world);
+    world
+}
+
+/// Mètres par tuile (démo).
+const TILE_M: f32 = sim_core::TILE_SIZE_M as f32;
+/// Centre du rond-point de la démo (tuiles).
+const DEMO_RING: (f32, f32) = (72.0, 58.0);
+
+/// Tuile (fractionnaire) → mètres, au centre de la tuile.
+fn tile_m(t: f32) -> f32 {
+    (t + 0.5) * TILE_M
+}
+
+fn m_of(t: f32) -> Fixed {
+    Fixed::from_raw((f64::from(tile_m(t)) * 65_536.0).round() as i64)
+}
+
+/// Point d'une polyligne (mètres) à la rangée `y` (tuiles) : là où une rue
+/// vient se raccorder.
+fn at_row(line: &[[f32; 2]], y: f32) -> Option<[f32; 2]> {
+    let ym = tile_m(y);
+    line.windows(2).find_map(|w| {
+        let (a, b) = (w[0], w[1]);
+        if (a[1] - ym) * (b[1] - ym) > 0.0 || (b[1] - a[1]).abs() < 1e-4 {
+            return None;
+        }
+        let t = (ym - a[1]) / (b[1] - a[1]);
+        // En tuiles, pour `DemoPlan::road`.
+        Some([(a[0] + (b[0] - a[0]) * t) / TILE_M - 0.5, y])
+    })
+}
+
+/// Tronçons secs d'au moins 16 tuiles sur une rangée (autoroute).
+fn dry_runs(world: &World, y: u32) -> Vec<(u32, u32)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for x in 6..DEMO_MAP_TILES - 6 {
+        match (dry_tile(world, x, y), start) {
+            (true, None) => start = Some(x),
+            (false, Some(s)) => {
+                runs.push((s, x - 1));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        runs.push((s, DEMO_MAP_TILES - 7));
+    }
+    runs.into_iter().filter(|(a, b)| b - a >= 16).map(|(a, b)| (a + 1, b - 1)).collect()
+}
+
+fn dry_tile(world: &World, x: u32, y: u32) -> bool {
+    let max_slope = world.config().max_slope_cm;
+    world.zoning().grid().tile_at(x, y).is_some_and(|tile| world.terrain().is_buildable(tile, max_slope))
+}
+
+/// Plan de la démo : polylignes (mètres) des routes, pour le zonage.
+#[derive(Default)]
+struct DemoPlan {
+    lines: Vec<(Vec<[f32; 2]>, RoadSpec)>,
+    ring: Option<([f32; 2], f32)>,
+}
+
+impl DemoPlan {
+    /// Route lisse par les points `pts` (tuiles) : une cubique par tronçon,
+    /// tangentes de Catmull-Rom (continuité aux nœuds). Un tronçon qui
+    /// passerait sur l'eau est sauté. Renvoie la polyligne (mètres).
+    fn road(&mut self, world: &mut World, pts: &[[f32; 2]], spec: RoadSpec) -> Vec<[f32; 2]> {
+        let p: Vec<[f32; 2]> = pts.iter().map(|q| [tile_m(q[0]), tile_m(q[1])]).collect();
+        let n = p.len();
+        let tangent = |i: usize| {
+            let (a, b) = (p[i.saturating_sub(1)], p[(i + 1).min(n - 1)]);
+            let k = if i == 0 || i == n - 1 { 3.0 } else { 6.0 };
+            [(b[0] - a[0]) / k, (b[1] - a[1]) / k]
+        };
+        let mut line = Vec::new();
+        for i in 0..n - 1 {
+            let (a, b, ta, tb) = (p[i], p[i + 1], tangent(i), tangent(i + 1));
+            let c0 = [a[0] + ta[0], a[1] + ta[1]];
+            let c1 = [b[0] - tb[0], b[1] - tb[1]];
+            let samples: Vec<[f32; 2]> = (0..=16)
+                .map(|k| {
+                    let t = k as f32 / 16.0;
+                    let u = 1.0 - t;
+                    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                    [w[0] * a[0] + w[1] * c0[0] + w[2] * c1[0] + w[3] * b[0], w[0] * a[1] + w[1] * c0[1] + w[2] * c1[1] + w[3] * b[1]]
+                })
+                .collect();
+            let wet = samples.iter().any(|q| !dry_tile(world, (q[0] / TILE_M) as u32, (q[1] / TILE_M) as u32));
+            if wet {
+                continue;
+            }
+            let fixed = |v: f32| Fixed::from_raw((f64::from(v) * 65_536.0).round() as i64);
+            let pt = |q: [f32; 2]| Point::new(fixed(q[0]), fixed(q[1]));
+            world.queue(Command::BuildCurve { from: pt(a), to: pt(b), from_handle: pt(ta), to_handle: pt(tb), spec });
+            line.extend(samples);
+        }
+        self.lines.push((line.clone(), spec));
+        line
+    }
+
+    /// Zonage le long des routes : commerces au bord des grands axes,
+    /// logements derrière, industrie à l'est ; rien sur l'emprise des
+    /// routes ni le long de l'autoroute.
+    fn zone(&self, world: &mut World) {
+        for y in 16..106u32 {
+            let mut run: Option<(u32, ZoneType)> = None;
+            let flush = |world: &mut World, run: &mut Option<(u32, ZoneType)>, end: u32| {
+                if let Some((x0, zone)) = run.take() {
+                    world.queue(Command::ZoneRect { rect: Rect::new(x0, y, end, y), zone });
+                }
+            };
+            for x in 8..116u32 {
+                let zone = self.zone_at([tile_m(x as f32), tile_m(y as f32)], x);
+                match (zone, run) {
+                    (Some(z), Some((_, current))) if z == current => {}
+                    (Some(z), _) => {
+                        flush(world, &mut run, x - 1);
+                        run = Some((x, z));
+                    }
+                    (None, _) => flush(world, &mut run, x - 1),
+                }
+            }
+            flush(world, &mut run, 115);
         }
     }
 
-    // Boulevard courbe entre l'extrémité ouest de deux rangées. Ces nœuds
-    // existent déjà (poignée nulle) et une poignée n'est appliquée qu'à un nœud
-    // *créé* par la commande (invariant 11) : un seul segment serait une
-    // droite. On passe par un nœud intermédiaire neuf, porteur de la tangente :
-    // les deux demi-segments sont courbes et partagent cette tangente (G1).
-    if let (Some(&(ax, ay)), Some(&(bx, by))) = (west_ends.first(), west_ends.get(4)) {
-        let (mx, my) = ((ax + bx) / 2 + 30, (ay + by) / 2);
-        if dry(&world, mx, my) {
-            let middle = at(mx, my);
-            world.queue(Command::BuildCurve {
-                from: at(ax, ay),
-                to: middle,
-                from_handle: Point::default(),
-                to_handle: Point::new(Fixed::ZERO, Fixed::from_int(110)),
-                spec: RoadSpec::TWO_WAY,
-            });
-            world.queue(Command::BuildCurve {
-                from: middle,
-                to: at(bx, by),
-                from_handle: Point::default(),
-                to_handle: Point::default(),
-                spec: RoadSpec::TWO_WAY,
-            });
+    fn zone_at(&self, p: [f32; 2], x: u32) -> Option<ZoneType> {
+        if let Some((c, r)) = self.ring {
+            if ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt() < r + 14.0 {
+                return None;
+            }
         }
+        let mut best: Option<(f32, RoadSpec)> = None;
+        for (line, spec) in &self.lines {
+            let reach = crate::roads::Profile::of(*spec).reach();
+            for w in line.windows(2) {
+                let d = segment_distance(p, w[0], w[1]) - reach;
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, *spec));
+                }
+            }
+        }
+        let (d, spec) = best?;
+        if !(5.0..=28.0).contains(&d) || spec.class == sim_core::RoadClass::Highway {
+            return None;
+        }
+        let major = matches!(spec.class, sim_core::RoadClass::Boulevard | sim_core::RoadClass::Avenue);
+        Some(if x < 26 {
+            ZoneType::Industrial
+        } else if major && d < 13.0 {
+            ZoneType::Commercial
+        } else {
+            ZoneType::Residential
+        })
     }
-    world
+}
+
+fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 < 1e-9 { 0.0 } else { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) };
+    ((p[0] - a[0] - ab[0] * t).powi(2) + (p[1] - a[1] - ab[1] * t).powi(2)).sqrt()
 }
 
 /// Carte vierge d'une nouvelle partie : le relief généré (collines,

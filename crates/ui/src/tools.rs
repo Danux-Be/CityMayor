@@ -89,12 +89,28 @@ pub struct ToolController {
     points: Vec<[f32; 2]>,
     /// Début d'un glisser (zonage, démolition) : position au sol.
     drag_from: Option<[f32; 2]>,
+    /// Route courbe en cours : direction (unitaire) à l'arrivée du tronçon
+    /// précédent. Le tronçon suivant part dans cette direction : un clic
+    /// suffit pour prolonger la route sans cassure.
+    tangent: Option<[f32; 2]>,
 }
 
 impl Default for ToolController {
     fn default() -> Self {
-        Self { tool: Tool::Select, points: Vec::new(), drag_from: None }
+        Self { tool: Tool::Select, points: Vec::new(), drag_from: None, tangent: None }
     }
+}
+
+/// Point de contrôle automatique d'un prolongement lisse : dans l'axe du
+/// tronçon précédent, à mi-distance de la cible.
+fn smooth_control(from: [f32; 2], tangent: [f32; 2], end: [f32; 2]) -> [f32; 2] {
+    let reach = dist(from, end) * 0.5;
+    [from[0] + tangent[0] * reach, from[1] + tangent[1] * reach]
+}
+
+fn unit(a: [f32; 2], b: [f32; 2]) -> Option<[f32; 2]> {
+    let d = dist(a, b);
+    (d > 1e-3).then(|| [(b[0] - a[0]) / d, (b[1] - a[1]) / d])
 }
 
 /// Mètres → point de la simulation (virgule fixe).
@@ -114,12 +130,19 @@ impl ToolController {
         self.tool = tool;
         self.points.clear();
         self.drag_from = None;
+        self.tangent = None;
     }
 
-    /// Étape du geste (nombre de points posés).
+    /// Étape du geste (nombre de points posés ; un prolongement lisse en
+    /// est déjà à l'arrivée).
     #[must_use]
     pub fn step(&self) -> usize {
-        self.points.len()
+        if self.continuing() { 2 } else { self.points.len() }
+    }
+
+    /// Route courbe qui se prolonge dans l'axe du tronçon précédent.
+    fn continuing(&self) -> bool {
+        matches!(self.tool, Tool::Road { curved: true, .. }) && self.points.len() == 1 && self.tangent.is_some()
     }
 
     /// Clic droit / Échap : annule le tracé en cours ; s'il n'y en a pas,
@@ -128,6 +151,7 @@ impl ToolController {
         if !self.points.is_empty() || self.drag_from.is_some() {
             self.points.clear();
             self.drag_from = None;
+            self.tangent = None;
             return true;
         }
         if self.tool != Tool::Select {
@@ -147,7 +171,10 @@ impl ToolController {
                 let end = snap(world, cursor);
                 match (self.points.as_slice(), curved) {
                     ([from], false) => road_ghost(world, *from, end, None, spec),
-                    ([from], true) => Ghost::Control { from: *from, control: cursor },
+                    ([from], true) => match self.tangent {
+                        Some(t) => road_ghost(world, *from, end, Some(smooth_control(*from, t, end)), spec),
+                        None => Ghost::Control { from: *from, control: cursor },
+                    },
                     ([from, control], true) => road_ghost(world, *from, end, Some(*control), spec),
                     _ => Ghost::None,
                 }
@@ -204,6 +231,13 @@ impl ToolController {
                 let target = if curved && self.points.len() == 1 { cursor } else { snap(world, cursor) };
                 match ghost {
                     Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), .. } => {
+                        // Direction d'arrivée, pour prolonger sans cassure.
+                        let control = if curved {
+                            self.points.get(1).copied().or_else(|| self.tangent.map(|t| smooth_control(from, t, to)))
+                        } else {
+                            None
+                        };
+                        self.tangent = control.and_then(|c| unit(c, to)).or_else(|| curved.then(|| unit(from, to)).flatten());
                         commands.push(Command::BuildCurve {
                             from: point(from),
                             to: point(to),
@@ -385,6 +419,26 @@ mod tests {
     fn world() -> World {
         let config = SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() };
         World::new(config, 1, Terrain::flat(64, 64))
+    }
+
+    #[test]
+    fn curved_roads_continue_smoothly_with_one_click() {
+        let w = world();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: true });
+        assert!(tool.release(&w, Some([40.0, 40.0])).is_empty());
+        assert!(tool.release(&w, Some([120.0, 40.0])).is_empty());
+        let first = tool.release(&w, Some([160.0, 120.0]));
+        assert_eq!(first.len(), 1);
+        // Prolongement : un seul clic, départ dans l'axe de l'arrivée.
+        assert_eq!(tool.step(), 2);
+        let second = tool.release(&w, Some([160.0, 260.0]));
+        let (Command::BuildCurve { to_handle: a, .. }, Command::BuildCurve { from_handle: b, .. }) = (&first[0], &second[0]) else {
+            panic!("tronçons courbes attendus");
+        };
+        let (a, b) = ([a.x.to_f32(), a.y.to_f32()], [b.x.to_f32(), b.y.to_f32()]);
+        let cos = (a[0] * b[0] + a[1] * b[1]) / (dist(a, [0.0, 0.0]) * dist(b, [0.0, 0.0]));
+        assert!(cos > 0.999, "cassure entre les tronçons ({cos})");
     }
 
     #[test]
