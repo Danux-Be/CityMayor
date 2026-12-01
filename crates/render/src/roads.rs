@@ -961,6 +961,9 @@ struct Arm {
     /// tous les `track_step` mètres (un bras courbe ne suit pas sa tangente).
     track: [([f32; 2], [f32; 2]); ARM_SAMPLES],
     track_step: f32,
+    /// Hauteur de chaussée du tracé aux mêmes échantillons (le carrefour
+    /// suit la pente de ses bras : pas de marche à leur raccord).
+    heights: [f32; ARM_SAMPLES],
 }
 
 /// Échantillons du tracé d'un bras.
@@ -986,9 +989,11 @@ impl Arm {
         let reach_len = (length * 0.5).min(48.0);
         let track_step = reach_len / (ARM_SAMPLES - 1) as f32;
         let mut track = [([0.0f32; 2], [0.0f32; 2]); ARM_SAMPLES];
+        let mut heights = [0.0f32; ARM_SAMPLES];
         for (k, slot) in track.iter_mut().enumerate() {
             let t = track_step * k as f32;
             let (p, n) = path.at(if start { t } else { length - t });
+            heights[k] = p[1];
             // `r` (vers les angles croissants) = droite du ruban s'il part
             // d'ici, sa gauche sinon.
             let r = if start { n } else { [-n[0], -n[1]] };
@@ -1010,7 +1015,17 @@ impl Arm {
             spec: strip.spec,
             track,
             track_step,
+            heights,
         }
+    }
+
+    /// Hauteur de chaussée du tracé à `t` mètres du nœud.
+    fn height_at(&self, t: f32) -> f32 {
+        let step = self.track_step.max(1e-4);
+        let f = (t.max(0.0) / step).min((ARM_SAMPLES - 1) as f32);
+        let i = (f.floor() as usize).min(ARM_SAMPLES - 2);
+        let k = f - i as f32;
+        self.heights[i] + (self.heights[i + 1] - self.heights[i]) * k
     }
 
     /// Point et normale `r` du tracé à `t` mètres du nœud (au-delà des
@@ -1037,10 +1052,11 @@ impl Arm {
         [-self.dir[1], self.dir[0]]
     }
 
-    /// Point du tracé à `t` mètres du nœud, décalé de `o` le long de `r`.
-    fn at(&self, t: f32, o: f32, y: f32) -> [f32; 3] {
+    /// Point du tracé à `t` mètres du nœud, décalé de `o` le long de `r`,
+    /// à la hauteur de la chaussée en ce point, plus `lift`.
+    fn at(&self, t: f32, o: f32, lift: f32) -> [f32; 3] {
         let (p, r) = self.track_at(t);
-        [p[0] + r[0] * o, y, p[1] + r[1] * o]
+        [p[0] + r[0] * o, self.height_at(t) + lift, p[1] + r[1] * o]
     }
 }
 
@@ -1189,7 +1205,10 @@ type CornerCurve = Box<dyn Fn(f32) -> ([f32; 2], [f32; 2])>;
 /// Points d'un coin, du bord droit de `a` au bord gauche de `b`, décalés de
 /// `inset` vers l'extérieur de la chaussée (0 : la bordure). Renvoie aussi la
 /// normale horizontale vers l'extérieur (côté trottoir) de chaque point.
-fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], y: f32) -> Vec<([f32; 3], [f32; 2])> {
+fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], lift: f32) -> Vec<([f32; 3], [f32; 2])> {
+    // La hauteur passe de celle du bras `a` (au point de tangence) à celle
+    // du bras `b`.
+    let (ya, yb) = (a.height_at(cn.t_a) + lift, b.height_at(cn.t_b) + lift);
     let (steps, pts): (usize, CornerCurve) = match cn.shape {
         CornerShape::Fillet { c, r, r_end, a0, sweep } => {
             let steps = ((sweep.abs().to_degrees() / 9.0).ceil() as usize).max(2);
@@ -1216,8 +1235,9 @@ fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], y: f32) -> Vec<
     };
     (0..=steps)
         .map(|k| {
-            let (p, n) = pts(k as f32 / steps as f32);
-            ([p[0], y, p[1]], n)
+            let f = k as f32 / steps as f32;
+            let (p, n) = pts(f);
+            ([p[0], ya + (yb - ya) * f, p[1]], n)
         })
         .collect()
 }
@@ -1247,17 +1267,17 @@ fn junction(world: &World, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, 
     for (arm, control) in arms.iter().zip(&controls) {
         caps[arm.strip][usize::from(!arm.start)].control = *control;
     }
-    signals(mesh, &arms, &cores, &controls, caps, y);
+    signals(mesh, &arms, &cores, &controls, caps);
 
     // --- chaussée du carrefour : éventail autour du nœud
     let mut ring = Vec::new();
     for (k, arm) in arms.iter().enumerate() {
         let (tl, tr) = (corners[(k + n - 1) % n].t_b, corners[k].t_a);
-        ring.push(arm.at(tl.min(cores[k]), -arm.half, y));
-        ring.push(arm.at(cores[k], -arm.half, y));
-        ring.push(arm.at(cores[k], arm.half, y));
-        ring.push(arm.at(tr.min(cores[k]), arm.half, y));
-        let pts = corner_points(&corners[k], arm, &arms[(k + 1) % n], [0.0, 0.0], y);
+        ring.push(arm.at(tl.min(cores[k]), -arm.half, 0.0));
+        ring.push(arm.at(cores[k], -arm.half, 0.0));
+        ring.push(arm.at(cores[k], arm.half, 0.0));
+        ring.push(arm.at(tr.min(cores[k]), arm.half, 0.0));
+        let pts = corner_points(&corners[k], arm, &arms[(k + 1) % n], [0.0, 0.0], 0.0);
         ring.extend(pts[1..pts.len() - 1].iter().map(|(p, _)| *p));
     }
     let surface = if arms.iter().all(|a| !a.open) {
@@ -1276,15 +1296,15 @@ fn junction(world: &World, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, 
     for k in 0..n {
         let (a, b) = (&arms[k], &arms[(k + 1) % n]);
         let walks = [a.walk[1], b.walk[0]];
-        let curb = corner_points(&corners[k], a, b, [0.0, 0.0], y);
+        let curb = corner_points(&corners[k], a, b, [0.0, 0.0], 0.0);
         if walks[0] <= 0.0 && walks[1] <= 0.0 {
             // Côté îlot d'un anneau : rien (l'îlot est dessiné à part).
             if !(a.ring && b.ring) {
-                arc_skirt(world, mesh, &curb, y, Layer::Gravel, [0.85, 0.85, 0.8]);
+                arc_skirt(world, mesh, &curb, 0.0, Layer::Gravel, [0.85, 0.85, 0.8]);
             }
             continue;
         }
-        let outer = corner_points(&corners[k], a, b, walks, y);
+        let outer = corner_points(&corners[k], a, b, walks, 0.0);
         let lift = |p: [f32; 3]| [p[0], p[1] + CURB_M, p[2]];
         for w in 0..curb.len() - 1 {
             let quad = [lift(curb[w].0), lift(curb[w + 1].0), lift(outer[w + 1].0), lift(outer[w].0)];
@@ -1298,7 +1318,7 @@ fn junction(world: &World, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, 
             let out = curb[w].1;
             mesh.polygon(&face, &uv, Layer::Concrete, [0.95, 0.95, 0.95], [-out[0], 0.0, -out[1]]);
         }
-        arc_skirt(world, mesh, &outer, y + CURB_M, Layer::Concrete, [0.8, 0.8, 0.78]);
+        arc_skirt(world, mesh, &outer, CURB_M, Layer::Concrete, [0.8, 0.8, 0.78]);
     }
 }
 
@@ -1363,7 +1383,7 @@ fn incoming_lanes(arm: &Arm) -> Vec<(f32, f32)> {
 
 /// Panneaux et feux à l'entrée de chaque bras, à droite des conducteurs
 /// qui arrivent, juste avant la ligne d'arrêt.
-fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Control], caps: &[[EndCap; 2]], y: f32) {
+fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Control], caps: &[[EndCap; 2]]) {
     let base = arms[0].dir;
     // Graine du carrefour (décale son cycle de feux) et groupe d'axe.
     let seed = ((arms[0].node[0] * 0.37 + arms[0].node[2] * 0.73).abs() as i32 % 97) as f32;
@@ -1376,8 +1396,7 @@ fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Contro
         let cap = caps[arm.strip][usize::from(!arm.start)];
         let t = cores[k] + if cap.crossing { CROSSING_GAP_M + CROSSING_WIDTH_M + STOP_LINE_GAP_M } else { 0.8 } + 0.4;
         let o = lanes.iter().map(|l| l.0).fold(f32::INFINITY, f32::min).min(-arm.half) - 0.7;
-        let ground = if arm.walk[0] > 0.0 { y + CURB_M } else { y };
-        let foot = arm.at(t, o, ground);
+        let foot = arm.at(t, o, if arm.walk[0] > 0.0 { CURB_M } else { 0.0 });
         match control {
             Control::Stop => sign_post(mesh, arm, foot, &[(SignFace::Stop, 2.2)]),
             Control::GiveWay if arm_ring_entry(arms) => sign_post(mesh, arm, foot, &[(SignFace::GiveWay, 2.0), (SignFace::Roundabout, 2.85)]),
@@ -1497,10 +1516,11 @@ fn signal_head(mesh: &mut UrbanMesh, arm: &Arm, base: [f32; 3], group: f32, seed
 }
 
 /// Talus le long d'une ligne de coin, vers l'extérieur, jusqu'au terrain.
-fn arc_skirt(world: &World, mesh: &mut UrbanMesh, line: &[([f32; 3], [f32; 2])], y: f32, layer: Layer, tint: [f32; 3]) {
+fn arc_skirt(world: &World, mesh: &mut UrbanMesh, line: &[([f32; 3], [f32; 2])], lift: f32, layer: Layer, tint: [f32; 3]) {
     for w in line.windows(2) {
         let ((pa, na), (pb, nb)) = (w[0], w[1]);
-        let (ta, tb) = ([pa[0], y, pa[2]], [pb[0], y, pb[2]]);
+        let (ta, tb) = ([pa[0], pa[1] + lift, pa[2]], [pb[0], pb[1] + lift, pb[2]]);
+        let y = ta[1].min(tb[1]);
         let ga = ground_altitude_m(world, ta[0], ta[2]) - 0.6;
         let gb = ground_altitude_m(world, tb[0], tb[2]) - 0.6;
         if ga >= y && gb >= y {
@@ -1640,6 +1660,7 @@ mod tests {
                     ([angle.cos() * t, angle.sin() * t], [-angle.sin(), angle.cos()])
                 }),
                 track_step: 3.0,
+                heights: [0.0; ARM_SAMPLES],
             }
         };
         use std::f32::consts::{FRAC_PI_2, PI};
@@ -1750,6 +1771,53 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} points de chaussée sous un trottoir, ex. {:?}", bad.len(), &bad[..bad.len().min(6)]);
+    }
+
+    #[test]
+    fn the_ground_never_rises_above_roads_or_sidewalks() {
+        let mut world = scene::demo_city();
+        for _ in 0..300 {
+            world.tick();
+        }
+        let strips = scene::roads(&world);
+        let carve = crate::nature::RoadCarve::new(&strips);
+        let mesh = road_mesh(&world, &strips);
+        let (w, h) = crate::nature::play_size_m(&world);
+        let mut bad = Vec::new();
+        for layer in [Layer::Asphalt, Layer::Sidewalk] {
+            let li = layer.index();
+            for t in mesh.indices.chunks(3) {
+                if (mesh.colors[t[0] as usize][3] * LAYER_ENCODING).round() as usize != li {
+                    continue;
+                }
+                let p = [0, 1, 2].map(|k| mesh.positions[t[k] as usize]);
+                // Surfaces horizontales seulement (pas les bordures).
+                let nrm = {
+                    let (u, v) = ([p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]], [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]]);
+                    let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                    c[1].abs() / (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-9)
+                };
+                if nrm < 0.9 {
+                    continue;
+                }
+                let mix = |a: [f32; 3], b: [f32; 3], c: [f32; 3], wa: f32, wb: f32| {
+                    let wc = 1.0 - wa - wb;
+                    [a[0] * wa + b[0] * wb + c[0] * wc, a[1] * wa + b[1] * wb + c[1] * wc, a[2] * wa + b[2] * wb + c[2] * wc]
+                };
+                for (wa, wb) in [(1.0, 0.0), (0.0, 1.0), (0.0, 0.0), (0.5, 0.5), (0.5, 0.0), (0.0, 0.5), (1.0 / 3.0, 1.0 / 3.0)] {
+                    let q = mix(p[0], p[1], p[2], wa, wb);
+                    if q[0] < 8.0 || q[2] < 8.0 || q[0] > w - 8.0 || q[2] > h - 8.0 {
+                        continue;
+                    }
+                    let g = crate::nature::carved_ground_at(&world, &carve, q[0], q[2]);
+                    if g > q[1] + 0.01 {
+                        bad.push((q, g - q[1]));
+                    }
+                }
+            }
+        }
+        bad.sort_by(|a, b| b.1.total_cmp(&a.1));
+        assert!(bad.is_empty(), "{} points où le sol passe au-dessus, pires : {:?}", bad.len(), &bad[..bad.len().min(6)]);
     }
 
     #[test]

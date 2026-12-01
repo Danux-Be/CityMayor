@@ -179,13 +179,15 @@ pub struct RoadCarve {
     cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
     /// Îlots de rond-point : centre, rayon, altitude de l'anneau. Le sol y
     /// passe sous la pelouse de l'îlot (sinon une pente la recouvre).
-    islands: Vec<([f32; 2], f32, f32)>,
+    islands: Vec<([f32; 2], f32, f32, f32)>,
 }
 
 /// Le sol passe sous la chaussée de cette profondeur (m).
 const CARVE_DEPTH_M: f32 = 0.12;
-/// Bande à plat au-delà du bord des trottoirs, puis pente du déblai.
-const CARVE_MARGIN_M: f32 = 1.5;
+/// Bande à plat au-delà du bord des trottoirs, puis pente du déblai. Une
+/// cellule de terrain entière (8 m) : un triangle du sol à cheval sur la
+/// limite ne remonte pas au-dessus du bord de la route.
+const CARVE_MARGIN_M: f32 = 8.5;
 const CARVE_SLOPE: f32 = 0.8;
 const CARVE_CELL_M: f32 = 32.0;
 
@@ -193,12 +195,27 @@ impl RoadCarve {
     #[must_use]
     pub fn new(strips: &[crate::scene::RoadStrip]) -> Self {
         let mut carve = Self::default();
+        // Carrefours : un disque creusé sous la chaussée et les coins
+        // arrondis (qui débordent de la bande de chaque route).
+        let mut ends: std::collections::HashMap<u32, Vec<&crate::scene::RoadStrip>> = std::collections::HashMap::new();
+        for strip in strips {
+            ends.entry(strip.nodes[0]).or_default().push(strip);
+            ends.entry(strip.nodes[1]).or_default().push(strip);
+        }
+        let mut junctions: Vec<_> = ends.into_iter().filter(|(_, list)| list.len() >= 2).collect();
+        junctions.sort_by_key(|(id, _)| *id);
+        for (id, list) in junctions {
+            let at_node = |s: &crate::scene::RoadStrip| if s.nodes[0] == id { s.points[0] } else { s.points[s.points.len() - 1] };
+            let center = at_node(list[0]);
+            let radius = list.iter().map(|s| crate::roads::Profile::of(s.spec).reach()).fold(0.0, f32::max) + 14.0;
+            carve.islands.push(([center[0], center[2]], radius, center[1], 0.1));
+        }
         for strip in strips {
             if let (Some(c), Some(p)) = (strip.ring_center, strip.points.first()) {
                 let r = ((p[0] - c[0]).powi(2) + (p[2] - c[1]).powi(2)).sqrt();
-                if !carve.islands.iter().any(|(ic, _, _)| ic == &c) {
+                if !carve.islands.iter().any(|(ic, _, _, _)| ic == &c) {
                     let y = strip.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
-                    carve.islands.push((c, r, y));
+                    carve.islands.push((c, r, y, 0.0));
                 }
             }
             let reach = crate::roads::Profile::of(strip.spec).reach();
@@ -228,10 +245,13 @@ impl RoadCarve {
     pub fn cap(&self, x: f32, z: f32) -> Option<f32> {
         let key = ((x / CARVE_CELL_M).floor() as i32, (z / CARVE_CELL_M).floor() as i32);
         let mut best: Option<f32> = None;
-        for (c, r, y) in &self.islands {
+        for (c, r, y, cone) in &self.islands {
             let d = ((x - c[0]).powi(2) + (z - c[1]).powi(2)).sqrt();
-            if d < r + 2.0 {
-                best = Some(best.map_or(y - CARVE_DEPTH_M, |b: f32| b.min(y - CARVE_DEPTH_M)));
+            if d < r + 16.0 {
+                // Cône sous le nœud (les bras descendent de 10 % au plus),
+                // puis talus de déblai au-delà du disque.
+                let cap = y - CARVE_DEPTH_M - cone * d.min(*r) + (d - r).max(0.0) * CARVE_SLOPE;
+                best = Some(best.map_or(cap, |b: f32| b.min(cap)));
             }
         }
         for &i in self.cells.get(&key).map_or(&[][..], Vec::as_slice) {
@@ -247,6 +267,27 @@ impl RoadCarve {
             best = Some(best.map_or(cap, |c: f32| c.min(cap)));
         }
         best
+    }
+}
+
+/// Hauteur du maillage de sol (creusé) en `(x, z)`, dans la zone jouable :
+/// même triangulation que [`ground_chunks`] (sommets aux centres des tuiles).
+#[must_use]
+pub fn carved_ground_at(world: &World, carve: &RoadCarve, x: f32, z: f32) -> f32 {
+    let tile = world.config().tile_size_m as f32;
+    let vertex = |i: f32, j: f32| {
+        let (vx, vz) = ((i + 0.5) * tile, (j + 0.5) * tile);
+        let h = ground_altitude_m(world, vx, vz);
+        carve.cap(vx, vz).map_or(h, |c| h.min(c))
+    };
+    let (fx, fz) = (x / tile - 0.5, z / tile - 0.5);
+    let (i, j) = (fx.floor(), fz.floor());
+    let (u, v) = (fx - i, fz - j);
+    let (a, b, c, d) = (vertex(i, j), vertex(i + 1.0, j), vertex(i, j + 1.0), vertex(i + 1.0, j + 1.0));
+    if u + v <= 1.0 {
+        a + u * (b - a) + v * (c - a)
+    } else {
+        d + (1.0 - u) * (c - d) + (1.0 - v) * (b - d)
     }
 }
 
