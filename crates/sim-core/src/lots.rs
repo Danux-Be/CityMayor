@@ -29,7 +29,7 @@ pub const LOT_DEPTH_M: i32 = 8;
 pub const LOT_ROWS: i32 = 3;
 /// Recul aux bouts d'un segment qui aboutit à un carrefour (m) : l'angle
 /// appartient au bras voisin.
-const JUNCTION_MARGIN_M: i32 = 10;
+const JUNCTION_MARGIN_M: i32 = 3;
 /// Recul au bout d'une impasse (m).
 const DEAD_END_MARGIN_M: i32 = 3;
 
@@ -184,7 +184,8 @@ impl LotLayer {
                 let normal = Point::new(-dir.y, dir.x);
                 for side in [Fixed::ONE, -Fixed::ONE] {
                     for row in 0..LOT_ROWS {
-                        let offset = reach + half + depth.mul(Fixed::from_int(row) + half);
+                        // Au ras du trottoir : les façades le bordent.
+                        let offset = reach + Fixed::from_ratio(1, 20) + depth.mul(Fixed::from_int(row) + half);
                         let n = Point::new(normal.x.mul(side), normal.y.mul(side));
                         let center = Point::new(p.x + n.x.mul(offset), p.y + n.y.mul(offset));
                         if center.x < Fixed::ZERO || center.y < Fixed::ZERO || center.x >= map_w || center.y >= map_h {

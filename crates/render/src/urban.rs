@@ -361,6 +361,8 @@ struct Piece {
     serves: bool,
     /// Demi-largeur du terre-plein planté (boulevards), 0 sinon.
     median: f32,
+    /// Largeur du trottoir.
+    walk: f32,
     /// Abscisses curvilignes des deux bouts du morceau, et longueur de la
     /// route : le terre-plein s'arrête avant les carrefours.
     s: [f32; 2],
@@ -403,7 +405,7 @@ impl RoadIndex {
             for pair in strip.points.windows(2) {
                 let (a, b) = ([pair[0][0], pair[0][2]], [pair[1][0], pair[1][2]]);
                 let step = dist2(a, b);
-                let piece = Piece { a, b, reach, serves, median, s: [walked, walked + step], length };
+                let piece = Piece { a, b, reach, serves, median, walk: profile.sidewalk, s: [walked, walked + step], length };
                 walked += step;
                 let id = index.pieces.len() as u32;
                 index.pieces.push(piece);
@@ -441,6 +443,32 @@ impl RoadIndex {
             }
         }
         best
+    }
+
+    /// `p` est-il dans la bande des fosses d'arbres d'un trottoir (côté
+    /// extérieur, loin des carrefours), et hors de toute chaussée ?
+    #[must_use]
+    pub fn in_tree_pit(&self, p: [f32; 2]) -> bool {
+        let (bx, bz) = ((p[0] / BUCKET_M).floor() as i32, (p[1] / BUCKET_M).floor() as i32);
+        let Some(ids) = self.buckets.get(&(bx, bz)) else { return false };
+        let mut on_pit = false;
+        for &id in ids {
+            let piece = self.pieces[id as usize];
+            let q = closest_on_segment(p, piece.a, piece.b);
+            let d = dist2(p, q);
+            let carriageway = piece.reach - piece.walk;
+            // Jamais sur une chaussée (ni près d'elle).
+            if d < carriageway + 0.8 {
+                return false;
+            }
+            let t = dist2(piece.a, q) / dist2(piece.a, piece.b).max(1e-6);
+            let s = piece.s[0] + (piece.s[1] - piece.s[0]) * t;
+            let interior = s > MEDIAN_END_M && s < piece.length - MEDIAN_END_M;
+            if piece.walk >= 2.0 && interior && d <= piece.reach - 0.5 {
+                on_pit = true;
+            }
+        }
+        on_pit
     }
 
     /// `p` est-il sur le terre-plein planté d'un boulevard, à plus de
@@ -613,7 +641,8 @@ fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], fro
         left -= (margin - c_left).max(0.0);
         right_ext -= (margin - c_right).max(0.0);
         back -= (margin - c_back).max(0.0);
-        ahead -= (margin - c_front).max(0.0);
+        // Façade au ras du trottoir : pas de marge devant.
+        ahead -= (0.02 - c_front).max(0.0);
     }
     if left + right_ext < 3.0 || back + ahead < 3.0 {
         return None;
@@ -950,7 +979,7 @@ fn shell(world: &World, lot: &Lot, arch: Archetype, floors: u32) -> (Footprint, 
         Archetype::House | Archetype::Townhouse => house_plan(lot, arch == Archetype::Townhouse, &mut dice),
         Archetype::Apartments => {
             let depth = 7.2f32.min(lot.depth() - 0.5);
-            let front = lot.ahead - dice.range(0.3, 1.0);
+            let front = lot.ahead - dice.range(0.05, 0.25);
             { let w = 3.7f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
         }
         Archetype::Shop | Archetype::Offices => {
@@ -960,7 +989,7 @@ fn shell(world: &World, lot: &Lot, arch: Archetype, floors: u32) -> (Footprint, 
         }
         Archetype::Factory => {
             let depth = 7.6f32.min(lot.depth() - 0.3);
-            let front = lot.ahead - dice.range(0.2, 0.8);
+            let front = lot.ahead - dice.range(0.05, 0.25);
             { let w = 3.85f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
         }
     };
@@ -1210,7 +1239,7 @@ fn house_plan(lot: &Lot, townhouse: bool, dice: &mut Dice) -> Footprint {
     };
     let depth = depth.min(lot.depth() - 1.0);
     // Recul : un jardin de devant si la parcelle le permet.
-    let front = (lot.ahead - dice.range(HOUSE_SETBACK_M, HOUSE_SETBACK_M + 1.3)).max(-lot.back + depth + 0.3).min(lot.ahead - 0.3);
+    let front = (lot.ahead - dice.range(HOUSE_SETBACK_M, HOUSE_SETBACK_M + 0.8)).max(-lot.back + depth + 0.3).min(lot.ahead - 0.3);
     Footprint { r0: -width * 0.5, r1: width * 0.5, f0: front - depth, f1: front }
 }
 
@@ -1219,7 +1248,7 @@ const STREET_TREE_CLEARANCE: (f32, f32) = (0.6, 1.3);
 
 /// Recul minimal d'une maison derrière le trottoir : laisse la place aux
 /// arbres d'alignement.
-const HOUSE_SETBACK_M: f32 = 2.2;
+const HOUSE_SETBACK_M: f32 = 1.2;
 
 fn building_dice(tile: TileId) -> Dice {
     Dice(hash(u64::from(tile.raw()) ^ 0xC17E_B11D))
@@ -1235,7 +1264,7 @@ fn building_dice(tile: TileId) -> Dice {
 #[must_use]
 pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: TileId) -> bool {
     let grid = world.zoning().grid();
-    if roads.in_median([x, z], 0.8) {
+    if roads.in_median([x, z], 0.8) || roads.in_tree_pit([x, z]) {
         return true;
     }
     let clearance = roads.clearance([x, z], 12.0);
@@ -1389,7 +1418,7 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
 
 fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice: &mut Dice) {
     let depth = 7.2f32.min(lot.depth() - 0.5);
-    let front = lot.ahead - dice.range(0.3, 1.0);
+    let front = lot.ahead - dice.range(0.05, 0.25);
     let fp = { let w = 3.7f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
     let floor = floor_level(world, lot, &fp);
     let top = floor + floors as f32 * FLOOR_M;
@@ -1448,7 +1477,7 @@ fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors:
 
 fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
     let depth = 7.6f32.min(lot.depth() - 0.3);
-    let front = lot.ahead - dice.range(0.2, 0.8);
+    let front = lot.ahead - dice.range(0.05, 0.25);
     let fp = { let w = 3.85f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
     let floor = floor_level(world, lot, &fp);
     let eave = floor + 8.0;
@@ -1550,8 +1579,10 @@ pub fn street_tree_spots(world: &World, strips: &[RoadStrip]) -> Vec<(TreeSpot, 
         let profile = crate::roads::Profile::of(strip.spec);
         // Alignements derrière les trottoirs, et sur le terre-plein planté.
         let mut offsets: Vec<f32> = Vec::new();
-        if profile.sidewalk > 0.0 {
-            offsets.push(profile.reach() + 0.95);
+        // Fosses d'arbres dans le trottoir, côté façades (les bâtiments
+        // bordent le trottoir : plus de bande d'herbe derrière).
+        if profile.sidewalk >= 2.0 {
+            offsets.push(profile.reach() - 0.75);
         }
         let median_trees = profile.planted_median;
         let mut next = STREET_TREE_SPACING_M * 0.5;
@@ -1735,7 +1766,9 @@ mod tests {
                 continue;
             }
             let clearance = roads.clearance([x, z], 12.0);
-            assert!(clearance >= 0.6 || roads.in_median([x, z], 0.8), "arbre sur la route en {x} {z}");
+            // Hors emprise, sur un terre-plein planté, ou dans une fosse du
+            // trottoir (jamais sur une chaussée : `in_tree_pit` le garantit).
+            assert!(clearance >= 0.6 || roads.in_median([x, z], 0.8) || roads.in_tree_pit([x, z]), "arbre sur la route en {x} {z}");
             if clearance < 2.0 {
                 street += 1;
             }

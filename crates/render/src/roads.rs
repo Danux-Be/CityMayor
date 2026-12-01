@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use sim_core::{RoadClass, RoadSpec, World};
 
 use crate::nature::ground_altitude_m;
+use crate::nature::RoadCarve;
 use crate::profile::Structure;
 use crate::scene::RoadStrip;
 use crate::urban::{Layer, UrbanMesh};
@@ -245,7 +246,7 @@ fn wall(mesh: &mut UrbanMesh, path: &Path, o: f32, s0: f32, s1: f32, dy0: f32, d
 
 /// Talus : du bord `o` (à hauteur `dy`) jusqu'au terrain, légèrement enterré.
 #[allow(clippy::too_many_arguments)]
-fn skirt(world: &World, mesh: &mut UrbanMesh, path: &Path, o: f32, s0: f32, s1: f32, dy: f32, side: f32, layer: Layer, tint: [f32; 3]) {
+fn skirt(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, path: &Path, o: f32, s0: f32, s1: f32, dy: f32, side: f32, layer: Layer, tint: [f32; 3]) {
     if s1 - s0 < 0.01 {
         return;
     }
@@ -253,15 +254,17 @@ fn skirt(world: &World, mesh: &mut UrbanMesh, path: &Path, o: f32, s0: f32, s1: 
     for w in st.windows(2) {
         let ((pa, na, _), (pb, nb, _)) = (w[0], w[1]);
         let (ta, tb) = (offset(pa, na, o, dy), offset(pb, nb, o, dy));
-        let ga = ground_altitude_m(world, ta[0], ta[2]) - 0.6;
-        let gb = ground_altitude_m(world, tb[0], tb[2]) - 0.6;
+        // Pied du talus : sur le sol terrassé (petit talus d'herbe, pas de
+        // jour sous le trottoir), sinon sur le terrain naturel.
+        let ground = |p: [f32; 3]| carve.map_or_else(|| ground_altitude_m(world, p[0], p[2]) - 0.6, |c| crate::nature::carved_ground_at(world, c, p[0], p[2]) - 0.05);
+        let (ga, gb) = (ground(ta), ground(tb));
         // Déblai (terrain plus haut que la route) : le sol creusé suffit.
         if ga >= ta[1] && gb >= tb[1] {
             continue;
         }
-        // Petite hauteur : paroi verticale qui s'enfonce dans le sol (pas de
-        // biseau visible). Remblai plus haut : le pied s'écarte en pente.
-        let spread = (ta[1] - ga.min(gb) - 1.2).max(0.0) * 0.9;
+        // Le pied s'écarte en pente douce (1 pour 1,2) ; sans sol terrassé,
+        // petite hauteur en paroi verticale qui s'enfonce dans le sol.
+        let spread = if carve.is_some() { (ta[1] - ga.min(gb)).max(0.0) * 1.2 } else { (ta[1] - ga.min(gb) - 1.2).max(0.0) * 0.9 };
         let (fa, fb) = (offset(pa, na, o + spread * side, 0.0), offset(pb, nb, o + spread * side, 0.0));
         let quad = [ta, tb, [fb[0], gb, fb[2]], [fa[0], ga, fa[2]]];
         mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], layer, tint, [na[0] * side, 0.6, na[1] * side]);
@@ -399,7 +402,7 @@ fn approach_m(cap: &EndCap) -> f32 {
 /// glissières, talus. `caps` : raccords aux carrefours des deux bouts.
 /// `inner_side` : côté de l'îlot pour un anneau de rond-point (pas de
 /// trottoir de ce côté).
-fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2], inner_side: Option<f32>) {
+fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2], inner_side: Option<f32>) {
     if strip.points.len() < 2 {
         return;
     }
@@ -439,8 +442,8 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
             beacons(mesh, &path, paved_to, half);
         }
         for (a, b) in on_ground(s0, s1) {
-            skirt(world, mesh, &path, half, a, b, 0.0, 1.0, Layer::Works, WHITE);
-            skirt(world, mesh, &path, -half, a, b, 0.0, -1.0, Layer::Works, WHITE);
+            skirt(world, carve, mesh, &path, half, a, b, 0.0, 1.0, Layer::Works, WHITE);
+            skirt(world, carve, mesh, &path, -half, a, b, 0.0, -1.0, Layer::Works, WHITE);
         }
         structures(world, mesh, &path, &runs, half, half, false);
         return;
@@ -564,14 +567,14 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
             band(mesh, &path, lo, hi, w0, w1, CURB_M, Layer::Sidewalk, WHITE);
             wall(mesh, &path, edge, w0, w1, 0.0, CURB_M, -side, Layer::Concrete, [0.95, 0.95, 0.95]);
             for (a, b) in on_ground(w0, w1) {
-                skirt(world, mesh, &path, outer, a, b, CURB_M, side, Layer::Concrete, [0.8, 0.8, 0.78]);
+                skirt(world, carve, mesh, &path, outer, a, b, CURB_M, side, Layer::Lawn, [0.62, 0.7, 0.45]);
             }
         } else if inner_side == Some(side) {
             // Côté îlot : bordure seule (l'îlot est dessiné à part).
             wall(mesh, &path, edge, w0, w1, 0.0, CURB_M, -side, Layer::Concrete, [0.95, 0.95, 0.95]);
         } else {
             for (a, b) in on_ground(w0, w1) {
-                skirt(world, mesh, &path, edge, a, b, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
+                skirt(world, carve, mesh, &path, edge, a, b, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
             }
         }
         // Glissières : lisse à 0,45–0,77 m sur poteaux tous les 4 m.
@@ -759,6 +762,9 @@ pub fn road_mesh(world: &World, strips: &[RoadStrip]) -> UrbanMesh {
 
 /// Voirie et raccords de chaque ruban à ses carrefours.
 pub(crate) fn road_mesh_with_caps(world: &World, strips: &[RoadStrip]) -> (UrbanMesh, Vec<RoadStrip>, Vec<[EndCap; 2]>) {
+    // Le sol terrassé (même calcul que le maillage du sol) : les talus de
+    // la voirie descendent jusqu'à lui.
+    let carve = crate::nature::RoadCarve::new(strips);
     let merged = merge_continuations(strips);
     let strips = merged.as_slice();
     let mut mesh = UrbanMesh::default();
@@ -804,11 +810,11 @@ pub(crate) fn road_mesh_with_caps(world: &World, strips: &[RoadStrip]) -> (Urban
             continue;
         }
         let ring_node = arms.iter().any(|a| strips[a.strip].ring_center.is_some());
-        junction(world, &mut mesh, &arms, ring_node, &mut caps);
+        junction(world, &carve, &mut mesh, &arms, ring_node, &mut caps);
     }
 
     for ((strip, cap), inner) in strips.iter().zip(&caps).zip(&inner_sides) {
-        road(world, &mut mesh, strip, *cap, *inner);
+        road(world, Some(&carve), &mut mesh, strip, *cap, *inner);
     }
     // Îlots centraux des ronds-points : pelouse surélevée bordée.
     for roundabout in world.roads().roundabouts() {
@@ -1244,7 +1250,7 @@ fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], lift: f32) -> V
 
 /// Carrefour : polygone de chaussée, coins de trottoir arrondis, raccords
 /// des bras (`caps`).
-fn junction(world: &World, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, caps: &mut [[EndCap; 2]]) {
+fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, caps: &mut [[EndCap; 2]]) {
     let mut arms = arms.to_vec();
     arms.sort_by(|a, b| a.angle.total_cmp(&b.angle));
     let n = arms.len();
@@ -1300,7 +1306,7 @@ fn junction(world: &World, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, 
         if walks[0] <= 0.0 && walks[1] <= 0.0 {
             // Côté îlot d'un anneau : rien (l'îlot est dessiné à part).
             if !(a.ring && b.ring) {
-                arc_skirt(world, mesh, &curb, 0.0, Layer::Gravel, [0.85, 0.85, 0.8]);
+                arc_skirt(world, carve, mesh, &curb, 0.0, Layer::Gravel, [0.85, 0.85, 0.8]);
             }
             continue;
         }
@@ -1318,7 +1324,7 @@ fn junction(world: &World, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, 
             let out = curb[w].1;
             mesh.polygon(&face, &uv, Layer::Concrete, [0.95, 0.95, 0.95], [-out[0], 0.0, -out[1]]);
         }
-        arc_skirt(world, mesh, &outer, CURB_M, Layer::Concrete, [0.8, 0.8, 0.78]);
+        arc_skirt(world, carve, mesh, &outer, CURB_M, Layer::Lawn, [0.62, 0.7, 0.45]);
     }
 }
 
@@ -1516,17 +1522,17 @@ fn signal_head(mesh: &mut UrbanMesh, arm: &Arm, base: [f32; 3], group: f32, seed
 }
 
 /// Talus le long d'une ligne de coin, vers l'extérieur, jusqu'au terrain.
-fn arc_skirt(world: &World, mesh: &mut UrbanMesh, line: &[([f32; 3], [f32; 2])], lift: f32, layer: Layer, tint: [f32; 3]) {
+fn arc_skirt(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, line: &[([f32; 3], [f32; 2])], lift: f32, layer: Layer, tint: [f32; 3]) {
     for w in line.windows(2) {
         let ((pa, na), (pb, nb)) = (w[0], w[1]);
         let (ta, tb) = ([pa[0], pa[1] + lift, pa[2]], [pb[0], pb[1] + lift, pb[2]]);
         let y = ta[1].min(tb[1]);
-        let ga = ground_altitude_m(world, ta[0], ta[2]) - 0.6;
-        let gb = ground_altitude_m(world, tb[0], tb[2]) - 0.6;
+        let ga = crate::nature::carved_ground_at(world, carve, ta[0], ta[2]) - 0.05;
+        let gb = crate::nature::carved_ground_at(world, carve, tb[0], tb[2]) - 0.05;
         if ga >= y && gb >= y {
             continue;
         }
-        let spread = (y - ga.min(gb) - 1.2).max(0.0) * 0.9;
+        let spread = (y - ga.min(gb)).max(0.0) * 1.2;
         let fa = [ta[0] + na[0] * spread, ga, ta[2] + na[1] * spread];
         let fb = [tb[0] + nb[0] * spread, gb, tb[2] + nb[1] * spread];
         let out = [(na[0] + nb[0]) * 0.5, 0.6, (na[1] + nb[1]) * 0.5];
@@ -1613,7 +1619,7 @@ mod tests {
         let world = sim_core::World::new(sim_core::SimConfig::default(), 1, sim_core::Terrain::flat(32, 32));
         let mesh_of = |spec, progress| {
             let mut mesh = UrbanMesh::default();
-            road(&world, &mut mesh, &strip(spec, progress), [EndCap::default(); 2], None);
+            road(&world, None, &mut mesh, &strip(spec, progress), [EndCap::default(); 2], None);
             assert!(mesh.is_sane());
             mesh
         };
@@ -1818,6 +1824,57 @@ mod tests {
         }
         bad.sort_by(|a, b| b.1.total_cmp(&a.1));
         assert!(bad.is_empty(), "{} points où le sol passe au-dessus, pires : {:?}", bad.len(), &bad[..bad.len().min(6)]);
+    }
+
+    #[test]
+    fn sidewalks_never_float_above_the_ground() {
+        let mut world = scene::demo_city();
+        for _ in 0..300 {
+            world.tick();
+        }
+        let strips = scene::roads(&world);
+        let carve = crate::nature::RoadCarve::new(&strips);
+        let (mesh, merged, caps) = road_mesh_with_caps(&world, &strips);
+        let banks = triangles(&mesh, Layer::Lawn);
+        let (w, h) = crate::nature::play_size_m(&world);
+        let mut floating = Vec::new();
+        for (strip, cap) in merged.iter().zip(&caps) {
+            let profile = Profile::of(strip.spec);
+            if profile.sidewalk <= 0.0 || strip.ring_center.is_some() {
+                continue;
+            }
+            let path = Path::new(&strip.points);
+            let total = path.length();
+            let mut s = cap[0].core + 2.0;
+            while s < total - cap[1].core - 2.0 {
+                let i = path.arc.partition_point(|a| *a < s).min(strip.structure.len() - 1);
+                if strip.structure[i] == Structure::Ground {
+                    let (p, n) = path.at(s);
+                    for side in [-1.0f32, 1.0] {
+                        let q = offset(p, n, (profile.reach() + 0.6) * side, 0.0);
+                        if q[0] < 16.0 || q[2] < 16.0 || q[0] > w - 16.0 || q[2] > h - 16.0 {
+                            continue;
+                        }
+                        let natural = ground_altitude_m(&world, q[0], q[2]);
+                        // Ravin plus profond que le remblai autorisé : talus de route.
+                        if natural < p[1] - crate::nature::MAX_FILL_M + 0.2 {
+                            continue;
+                        }
+                        let g = crate::nature::carved_ground_at(&world, &carve, q[0], q[2]);
+                        // Un petit écart est couvert par le talus d'herbe au
+                        // pied du trottoir ; jamais de jour visible.
+                        let foot = offset(p, n, (profile.reach() + 0.15) * side, 0.0);
+                        let banked = covered(&banks, [foot[0], foot[2]]);
+                        if g < p[1] - 0.7 || (g < p[1] - 0.2 && !banked) {
+                            floating.push((q, p[1] - g));
+                        }
+                    }
+                }
+                s += 2.0;
+            }
+        }
+        floating.sort_by(|a, b| b.1.total_cmp(&a.1));
+        assert!(floating.is_empty(), "{} bords de trottoir au-dessus du sol, pires : {:?}", floating.len(), &floating[..floating.len().min(6)]);
     }
 
     #[test]
