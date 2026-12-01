@@ -69,6 +69,8 @@ LAYERS = [
     ("27_villa", 6.0, 6.0),
     ("28_panneaux_beton", 6.0, 6.0),
     ("29_moderne", 6.0, 6.0),
+    ("30_panneaux", 2.0, 2.0),
+    ("31_feux", 1.0, 1.0),
 ]
 
 # Taille réelle (m) des photos Poly Haven : on les répète un nombre entier de
@@ -713,6 +715,89 @@ def layer_modern(scene):
         box("main", 0.3, base + 1.08, 0.28, 3.3, base + 1.12, 0.35, frame)
 
 
+def ngon(name, cx, cy, radius, sides, z, mat, start=0.0):
+    """Polygone régulier plein (panneaux)."""
+    pts = [(cx + radius * math.cos(start + k * 2 * math.pi / sides),
+            cy + radius * math.sin(start + k * 2 * math.pi / sides), z) for k in range(sides)]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(pts, [], [list(range(sides))])
+    obj = bpy.data.objects.new(name, mesh)
+    obj.data.materials.append(mat)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def label(text, cx, cy, size, z, mat):
+    """Texte centré (lettrage des panneaux)."""
+    curve = bpy.data.curves.new(text, "FONT")
+    curve.body = text
+    curve.size = size
+    curve.align_x = "CENTER"
+    curve.align_y = "CENTER"
+    obj = bpy.data.objects.new(text, curve)
+    obj.location = (cx, cy, z)
+    obj.data.materials.append(mat)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def layer_signs(scene):
+    """Atlas des panneaux, quatre cases d'un mètre : stop (haut gauche),
+    cédez-le-passage (haut droite), rond-point (bas gauche), dos en
+    aluminium (bas droite). Le jeu découpe la forme dans la géométrie."""
+    red = flat("rouge_signal", (0.62, 0.03, 0.04), 0.4)
+    white = flat("blanc_signal", (0.92, 0.92, 0.90), 0.4)
+    blue = flat("bleu_signal", (0.03, 0.18, 0.55), 0.4)
+    alu = flat("aluminium", (0.62, 0.63, 0.65), 0.35, 0.8)
+    quad("fond", [(-M, -M, 0), (2 + M, -M, 0), (2 + M, 2 + M, 0), (-M, 2 + M, 0)], alu)
+    # Stop : octogone rouge, liseré blanc, lettrage blanc.
+    ngon("stop_bord", 0.5, 1.5, 0.5, 8, 0.01, white, math.pi / 8)
+    ngon("stop", 0.5, 1.5, 0.46, 8, 0.02, red, math.pi / 8)
+    label("STOP", 0.5, 1.5, 0.3, 0.03, white)
+    # Cédez-le-passage : triangle pointe en bas, bord rouge, fond blanc.
+    ngon("cedez_bord", 1.5, 1.6, 0.56, 3, 0.01, red, -math.pi / 2)
+    ngon("cedez", 1.5, 1.6, 0.38, 3, 0.02, white, -math.pi / 2)
+    # Rond-point : disque bleu, trois flèches blanches qui tournent.
+    ngon("giratoire", 0.5, 0.5, 0.48, 48, 0.01, blue)
+    for k in range(3):
+        a = k * 2 * math.pi / 3 + 0.25
+        sweep, steps, (r0, r1) = 1.35, 12, (0.22, 0.32)
+        pts, faces = [], []
+        for j in range(steps + 1):
+            t = a + sweep * j / steps
+            pts += [(0.5 + r0 * math.cos(t), 0.5 + r0 * math.sin(t), 0.02), (0.5 + r1 * math.cos(t), 0.5 + r1 * math.sin(t), 0.02)]
+            if j:
+                faces.append((2 * j - 2, 2 * j - 1, 2 * j + 1, 2 * j))
+        mesh = bpy.data.meshes.new(f"fleche_{k}")
+        mesh.from_pydata(pts, [], faces)
+        obj = bpy.data.objects.new(f"fleche_{k}", mesh)
+        obj.data.materials.append(white)
+        bpy.context.scene.collection.objects.link(obj)
+        # Pointe : triangle dans le sens de rotation (anti-horaire).
+        t = a + sweep
+        ux, uy = math.cos(t), math.sin(t)
+        tx, ty = -uy, ux
+        rm, w = (r0 + r1) / 2, 0.1
+        tri = [(0.5 + (rm - w) * ux, 0.5 + (rm - w) * uy, 0.02), (0.5 + (rm + w) * ux, 0.5 + (rm + w) * uy, 0.02),
+               (0.5 + rm * ux + 0.13 * tx, 0.5 + rm * uy + 0.13 * ty, 0.02)]
+        mesh = bpy.data.meshes.new(f"pointe_{k}")
+        mesh.from_pydata(tri, [], [(0, 1, 2)])
+        obj = bpy.data.objects.new(f"pointe_{k}", mesh)
+        obj.data.materials.append(white)
+        bpy.context.scene.collection.objects.link(obj)
+
+
+def layer_signal(scene):
+    """Face d'un feu tricolore : caisson noir, trois optiques éteintes
+    (rouge en haut, orange, vert en bas). Le jeu allume l'optique du
+    moment (`urban.wesl`)."""
+    housing = flat("caisson", (0.035, 0.035, 0.04), 0.5)
+    quad("caisson", [(-M, -M, 0), (1 + M, -M, 0), (1 + M, 1 + M, 0), (-M, 1 + M, 0)], housing)
+    for name, y, color in [("rouge", 5 / 6, (0.42, 0.06, 0.04)), ("orange", 0.5, (0.45, 0.28, 0.04)), ("vert", 1 / 6, (0.05, 0.38, 0.18))]:
+        ngon(f"visiere_{name}", 0.5, y, 0.155, 32, 0.01, flat(f"visiere_{name}", (0.01, 0.01, 0.01), 0.6))
+        ngon(f"optique_{name}", 0.5, y, 0.125, 32, 0.02, flat(f"optique_{name}", color, 0.15))
+
+
 def layer_door(scene):
     w, h = 1.6, 2.8
     surround = flat("encadrement", (0.78, 0.76, 0.72), 0.8)
@@ -773,6 +858,8 @@ def main():
         "27_villa": layer_villa,
         "28_panneaux_beton": layer_prefab,
         "29_moderne": layer_modern,
+        "30_panneaux": layer_signs,
+        "31_feux": layer_signal,
     }
     only = set(ARGS[1:])
     for name, w, h in LAYERS:

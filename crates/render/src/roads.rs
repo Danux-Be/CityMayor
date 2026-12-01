@@ -357,8 +357,22 @@ pub(crate) struct EndCap {
     pub side: [f32; 2],
     /// Passage piéton et ligne d'arrêt à l'entrée du carrefour.
     pub crossing: bool,
-    /// Ligne de cédez-le-passage (entrée de rond-point) au lieu d'un arrêt.
-    pub give_way: bool,
+    /// Régime de l'entrée : ligne au sol et signalisation.
+    pub control: Control,
+}
+
+/// Régime d'une entrée de carrefour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Control {
+    /// Axe prioritaire (ou pas de carrefour) : ni ligne ni panneau.
+    #[default]
+    Priority,
+    /// Panneau stop, ligne d'arrêt continue.
+    Stop,
+    /// Cédez-le-passage, ligne en tirets.
+    GiveWay,
+    /// Feux tricolores, ligne d'arrêt continue.
+    Lights,
 }
 
 /// Recul du passage piéton depuis le bord du carrefour, sa largeur, et la
@@ -438,7 +452,7 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
         let lanes = profile.lanes();
         // Passages piétons et lignes d'arrêt (ou de cédez-le-passage).
         for (k, cap) in caps.iter().enumerate() {
-            if !cap.crossing && !cap.give_way {
+            if !cap.crossing && cap.control == Control::Priority {
                 continue;
             }
             let at_start = k == 0;
@@ -454,10 +468,12 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
                 if *forward == at_start {
                     continue;
                 }
-                if cap.give_way {
-                    give_way_line(mesh, &path, *o0, *o1, line_at);
-                } else {
-                    band(mesh, &path, *o0, *o1, line_at - 0.2, line_at + 0.2, PAINT_LIFT_M, Layer::Marking, WHITE);
+                match cap.control {
+                    Control::Priority => {}
+                    Control::GiveWay => give_way_line(mesh, &path, *o0, *o1, line_at),
+                    Control::Stop | Control::Lights => {
+                        band(mesh, &path, *o0, *o1, line_at - 0.2, line_at + 0.2, PAINT_LIFT_M, Layer::Marking, WHITE);
+                    }
                 }
             }
         }
@@ -674,6 +690,7 @@ struct Arm {
     ring: bool,
     class: RoadClass,
     surface: Layer,
+    spec: RoadSpec,
 }
 
 impl Arm {
@@ -706,6 +723,7 @@ impl Arm {
             ring: strip.ring_center.is_some(),
             class: strip.spec.class,
             surface: profile.surface,
+            spec: strip.spec,
         }
     }
 
@@ -856,8 +874,12 @@ fn junction(world: &World, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, 
         // Gauche en s'éloignant = gauche du ruban s'il part d'ici.
         cap.side = if arm.start { [tl, tr] } else { [tr, tl] };
         cap.crossing = n >= 3 && !arm.ring && arm.open && arm.walk.iter().any(|w| *w > 0.0) && arm.class != RoadClass::Highway;
-        cap.give_way = ring_node && !arm.ring && arm.open;
     }
+    let controls = controls(&arms, ring_node);
+    for (arm, control) in arms.iter().zip(&controls) {
+        caps[arm.strip][usize::from(!arm.start)].control = *control;
+    }
+    signals(mesh, &arms, &cores, &controls, caps, y);
 
     // --- chaussée du carrefour : éventail autour du nœud
     let mut ring = Vec::new();
@@ -906,6 +928,200 @@ fn junction(world: &World, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, 
             mesh.polygon(&face, &uv, Layer::Concrete, [0.95, 0.95, 0.95], [-out[0], 0.0, -out[1]]);
         }
         arc_skirt(world, mesh, &outer, y + CURB_M, Layer::Concrete, [0.8, 0.8, 0.78]);
+    }
+}
+
+/// Régime de chaque bras d'un carrefour.
+///
+/// - Entrées de rond-point : cédez-le-passage.
+/// - Carrefour d'une avenue ou d'un boulevard : feux sur toutes les entrées.
+/// - Carrefour de rues : l'axe le plus droit est prioritaire ; les autres
+///   bras ont un stop (croisement) ou un cédez-le-passage (T).
+fn controls(arms: &[Arm], ring_node: bool) -> Vec<Control> {
+    let n = arms.len();
+    let mut out = vec![Control::Priority; n];
+    let usable = |a: &Arm| a.open && a.class != RoadClass::Highway && !a.ring;
+    if ring_node {
+        for (k, arm) in arms.iter().enumerate() {
+            if usable(arm) {
+                out[k] = Control::GiveWay;
+            }
+        }
+        return out;
+    }
+    if n < 3 {
+        return out;
+    }
+    if arms.iter().any(|a| matches!(a.class, RoadClass::Avenue | RoadClass::Boulevard)) {
+        for (k, arm) in arms.iter().enumerate() {
+            if usable(arm) {
+                out[k] = Control::Lights;
+            }
+        }
+        return out;
+    }
+    // Axe prioritaire : la paire de bras la plus alignée.
+    let mut best = (0, 1, f32::INFINITY);
+    for i in 0..n {
+        for j in i + 1..n {
+            let d = arms[i].dir[0] * arms[j].dir[0] + arms[i].dir[1] * arms[j].dir[1];
+            if d < best.2 {
+                best = (i, j, d);
+            }
+        }
+    }
+    for (k, arm) in arms.iter().enumerate() {
+        if k != best.0 && k != best.1 && usable(arm) {
+            out[k] = if n >= 4 { Control::Stop } else { Control::GiveWay };
+        }
+    }
+    out
+}
+
+/// Voies entrantes d'un bras : bords `(o0, o1)` le long de `r` (le côté
+/// droit du conducteur qui arrive est `-r`).
+fn incoming_lanes(arm: &Arm) -> Vec<(f32, f32)> {
+    Profile::of(arm.spec)
+        .lanes()
+        .into_iter()
+        // Vers le nœud : vers `a` si le bras part du début du ruban.
+        .filter(|(_, _, forward)| *forward != arm.start)
+        .map(|(o0, o1, _)| if arm.start { (o0, o1) } else { (-o1, -o0) })
+        .collect()
+}
+
+/// Panneaux et feux à l'entrée de chaque bras, à droite des conducteurs
+/// qui arrivent, juste avant la ligne d'arrêt.
+fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Control], caps: &[[EndCap; 2]], y: f32) {
+    let base = arms[0].dir;
+    // Graine du carrefour (décale son cycle de feux) et groupe d'axe.
+    let seed = ((arms[0].node[0] * 0.37 + arms[0].node[2] * 0.73).abs() as i32 % 97) as f32;
+    for (k, arm) in arms.iter().enumerate() {
+        let control = controls[k];
+        let lanes = incoming_lanes(arm);
+        if control == Control::Priority || lanes.is_empty() {
+            continue;
+        }
+        let cap = caps[arm.strip][usize::from(!arm.start)];
+        let t = cores[k] + if cap.crossing { CROSSING_GAP_M + CROSSING_WIDTH_M + STOP_LINE_GAP_M } else { 0.8 } + 0.4;
+        let o = lanes.iter().map(|l| l.0).fold(f32::INFINITY, f32::min).min(-arm.half) - 0.7;
+        let ground = if arm.walk[0] > 0.0 { y + CURB_M } else { y };
+        let foot = arm.at(t, o, ground);
+        match control {
+            Control::Stop => sign_post(mesh, arm, foot, &[(SignFace::Stop, 2.2)]),
+            Control::GiveWay if arm_ring_entry(arms) => sign_post(mesh, arm, foot, &[(SignFace::GiveWay, 2.0), (SignFace::Roundabout, 2.85)]),
+            Control::GiveWay => sign_post(mesh, arm, foot, &[(SignFace::GiveWay, 2.2)]),
+            Control::Lights => {
+                let along = (arm.dir[0] * base[0] + arm.dir[1] * base[1]).abs() > 0.7;
+                let group = if along { 0.0 } else { 1.0 };
+                let mast = lanes.len() >= 2;
+                let over = lanes.iter().map(|l| (l.0 + l.1) * 0.5).sum::<f32>() / lanes.len() as f32;
+                traffic_light(mesh, arm, foot, o, over, mast, group, seed);
+            }
+            Control::Priority => {}
+        }
+    }
+}
+
+/// Un carrefour de rond-point a au moins un bras d'anneau.
+fn arm_ring_entry(arms: &[Arm]) -> bool {
+    arms.iter().any(|a| a.ring)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignFace {
+    Stop,
+    GiveWay,
+    Roundabout,
+}
+
+/// Poteau et panneaux (forme découpée, face vers les conducteurs qui
+/// arrivent, dos en aluminium).
+fn sign_post(mesh: &mut UrbanMesh, arm: &Arm, foot: [f32; 3], faces: &[(SignFace, f32)]) {
+    let top = faces.iter().map(|(_, h)| *h).fold(0.0, f32::max) + 0.45;
+    crate::urban::tube(mesh, foot, [foot[0], foot[1] + top, foot[2]], 0.035, Layer::Concrete, [0.6, 0.61, 0.63]);
+    let r = arm.normal();
+    // Face tournée vers +d ; la droite du conducteur qui la regarde est -r.
+    let lateral = [-r[0], -r[1]];
+    for (face, height) in faces {
+        let (cell, shape): ([f32; 2], Vec<[f32; 2]>) = match face {
+            SignFace::Stop => ([0.0, 0.0], regular(8, 0.4, std::f32::consts::PI / 8.0)),
+            SignFace::GiveWay => ([0.5, 0.0], regular(3, 0.5, -std::f32::consts::FRAC_PI_2)),
+            SignFace::Roundabout => ([0.0, 0.5], regular(24, 0.33, 0.0)),
+        };
+        // Rayon de la forme dans sa case de 1 m (texture : rayon 0,5).
+        let extent = match face {
+            SignFace::Stop => 0.4 / 0.5,
+            SignFace::GiveWay => 0.5 / 0.56,
+            SignFace::Roundabout => 0.33 / 0.48,
+        };
+        let ty = if *face == SignFace::GiveWay { 0.1 } else { 0.0 };
+        let c = [foot[0] + arm.dir[0] * 0.06, foot[1] + height, foot[2] + arm.dir[1] * 0.06];
+        let pts: Vec<[f32; 3]> = shape.iter().map(|p| [c[0] + lateral[0] * p[0], c[1] + p[1], c[2] + lateral[1] * p[0]]).collect();
+        let uvs: Vec<[f32; 2]> = shape
+            .iter()
+            .map(|p| {
+                // Case d'un mètre = 0,5 en UV ; v vers le bas de l'image.
+                let (u, v) = (p[0] / extent, p[1] / extent + ty);
+                [cell[0] + 0.25 + u * 0.5, cell[1] + 0.25 - v * 0.5]
+            })
+            .collect();
+        mesh.polygon(&pts, &uvs, Layer::Signs, WHITE, [arm.dir[0], 0.0, arm.dir[1]]);
+        let back: Vec<[f32; 3]> = pts.iter().rev().map(|p| [p[0] - arm.dir[0] * 0.02, p[1], p[2] - arm.dir[1] * 0.02]).collect();
+        let back_uv = vec![[0.75, 0.75]; back.len()];
+        mesh.polygon(&back, &back_uv, Layer::Signs, WHITE, [-arm.dir[0], 0.0, -arm.dir[1]]);
+    }
+}
+
+fn regular(sides: usize, radius: f32, start: f32) -> Vec<[f32; 2]> {
+    (0..sides)
+        .map(|k| {
+            let a = start + k as f32 * std::f32::consts::TAU / sides as f32;
+            [radius * a.cos(), radius * a.sin()]
+        })
+        .collect()
+}
+
+/// Feu tricolore : mât (avec potence au-dessus des voies s'il y en a
+/// plusieurs), caisson à trois optiques face aux conducteurs.
+#[allow(clippy::too_many_arguments)]
+fn traffic_light(mesh: &mut UrbanMesh, arm: &Arm, foot: [f32; 3], o_pole: f32, o_over: f32, mast: bool, group: f32, seed: f32) {
+    let steel = [0.2, 0.21, 0.23];
+    let height = if mast { 6.4 } else { 3.9 };
+    crate::urban::tube(mesh, foot, [foot[0], foot[1] + height, foot[2]], 0.09, Layer::Concrete, steel);
+    signal_head(mesh, arm, [foot[0] + arm.dir[0] * 0.25, foot[1] + 2.5, foot[2] + arm.dir[1] * 0.25], group, seed);
+    if mast {
+        let r = arm.normal();
+        let reach = o_over - o_pole;
+        let top = foot[1] + height - 0.35;
+        let tip = [foot[0] + r[0] * reach, top, foot[2] + r[1] * reach];
+        crate::urban::tube(mesh, [foot[0], top, foot[2]], tip, 0.07, Layer::Concrete, steel);
+        signal_head(mesh, arm, [tip[0] + arm.dir[0] * 0.2, top - 1.25, tip[2] + arm.dir[1] * 0.2], group, seed);
+    }
+}
+
+/// Caisson de feu : bas en `base`, face avant (couche `Signal`) vers +d.
+fn signal_head(mesh: &mut UrbanMesh, arm: &Arm, base: [f32; 3], group: f32, seed: f32) {
+    let (w, h, d) = (0.36, 1.0, 0.26);
+    let r = arm.normal();
+    let lateral = [-r[0], -r[1]];
+    let p = |x: f32, yy: f32, z: f32| [base[0] + lateral[0] * x + arm.dir[0] * z, base[1] + yy, base[2] + lateral[1] * x + arm.dir[1] * z];
+    let front = [p(-w / 2.0, 0.0, d / 2.0), p(w / 2.0, 0.0, d / 2.0), p(w / 2.0, h, d / 2.0), p(-w / 2.0, h, d / 2.0)];
+    // u : groupe + bande centrale de la texture (optiques rondes) ;
+    // v : graine + position (v = 0 en haut de l'image).
+    let (u0, u1) = (group + 0.5 - 0.18, group + 0.5 + 0.18);
+    let uv = [[u0, seed + 1.0], [u1, seed + 1.0], [u1, seed], [u0, seed]];
+    mesh.polygon(&front, &uv, Layer::Signal, WHITE, [arm.dir[0], 0.0, arm.dir[1]]);
+    let dark = [0.12, 0.12, 0.13];
+    let corners = |z: f32| [p(-w / 2.0, 0.0, z), p(w / 2.0, 0.0, z), p(w / 2.0, h, z), p(-w / 2.0, h, z)];
+    let (f, b) = (corners(d / 2.0), corners(-d / 2.0));
+    let plain = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    mesh.polygon(&[b[1], b[0], b[3], b[2]], &plain, Layer::Concrete, dark, [-arm.dir[0], 0.0, -arm.dir[1]]);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let quad = [f[i], f[j], b[j], b[i]];
+        let mid = [(f[i][0] + f[j][0]) * 0.5 - (base[0] + arm.dir[0] * d / 2.0), (f[i][1] + f[j][1]) * 0.5 - (base[1] + h / 2.0), (f[i][2] + f[j][2]) * 0.5 - (base[2] + arm.dir[1] * d / 2.0)];
+        mesh.polygon(&quad, &plain, Layer::Concrete, dark, mid);
     }
 }
 
@@ -1027,6 +1243,46 @@ mod tests {
     }
 
     #[test]
+    fn junction_controls_follow_the_roads() {
+        let arm = |angle: f32, class: RoadClass, ring: bool| {
+            let spec = match class {
+                RoadClass::Avenue => RoadSpec::AVENUE,
+                _ => RoadSpec::TWO_WAY,
+            };
+            Arm {
+                strip: 0,
+                start: true,
+                node: [0.0, 0.0, 0.0],
+                dir: [angle.cos(), angle.sin()],
+                angle,
+                half: 3.25,
+                walk: [2.0, 2.0],
+                length: 80.0,
+                open: true,
+                ring,
+                class,
+                surface: Layer::Asphalt,
+                spec,
+            }
+        };
+        use std::f32::consts::{FRAC_PI_2, PI};
+        // Croisement de rues : l'axe le plus droit passe, les autres s'arrêtent.
+        let cross = [arm(0.0, RoadClass::Street, false), arm(FRAC_PI_2, RoadClass::Street, false), arm(PI, RoadClass::Street, false), arm(-FRAC_PI_2, RoadClass::Street, false)];
+        let c = controls(&cross, false);
+        assert_eq!(c.iter().filter(|c| **c == Control::Priority).count(), 2);
+        assert_eq!(c.iter().filter(|c| **c == Control::Stop).count(), 2);
+        // T de rues : la branche cède le passage.
+        let tee = [arm(0.0, RoadClass::Street, false), arm(FRAC_PI_2, RoadClass::Street, false), arm(PI, RoadClass::Street, false)];
+        assert_eq!(controls(&tee, false), vec![Control::Priority, Control::GiveWay, Control::Priority]);
+        // Avec une avenue : des feux partout.
+        let big = [arm(0.0, RoadClass::Avenue, false), arm(FRAC_PI_2, RoadClass::Street, false), arm(PI, RoadClass::Avenue, false)];
+        assert!(controls(&big, false).iter().all(|c| *c == Control::Lights));
+        // Rond-point : l'anneau garde la priorité, l'entrée cède.
+        let ring = [arm(0.0, RoadClass::Street, true), arm(FRAC_PI_2, RoadClass::Street, false), arm(PI, RoadClass::Street, true)];
+        assert_eq!(controls(&ring, true), vec![Control::Priority, Control::GiveWay, Control::Priority]);
+    }
+
+    #[test]
     fn demo_network_renders_with_roundabout_island() {
         let mut world = scene::demo_city();
         for _ in 0..3000 {
@@ -1037,7 +1293,7 @@ mod tests {
         let mesh = road_mesh(&world, &strips);
         assert!(mesh.is_sane());
         let used = layers(&mesh);
-        for layer in [Layer::Asphalt, Layer::Marking, Layer::Sidewalk, Layer::Lawn, Layer::Guardrail, Layer::Gravel] {
+        for layer in [Layer::Asphalt, Layer::Marking, Layer::Sidewalk, Layer::Lawn, Layer::Guardrail, Layer::Gravel, Layer::Signs, Layer::Signal] {
             assert!(used.contains(&layer.index()), "{layer:?} absent de la démo");
         }
     }

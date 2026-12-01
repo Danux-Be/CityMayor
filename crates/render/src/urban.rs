@@ -34,7 +34,7 @@ use crate::nature::{ground_altitude_m, Species, TreeSpot};
 use crate::scene::RoadStrip;
 
 /// Nombre de couches du tableau de textures urbaines.
-pub const LAYER_COUNT: usize = 30;
+pub const LAYER_COUNT: usize = 32;
 
 /// Fichiers des couches (`assets/urban/<nom>.jpg`), dans l'ordre du tableau.
 pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
@@ -68,6 +68,8 @@ pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
     "27_villa",
     "28_panneaux_beton",
     "29_moderne",
+    "30_panneaux",
+    "31_feux",
 ];
 
 /// Taille d'une répétition de chaque couche (largeur, hauteur) en mètres :
@@ -103,6 +105,8 @@ pub const LAYER_SIZE_M: [[f32; 2]; LAYER_COUNT] = [
     [6.0, 6.0],
     [6.0, 6.0],
     [6.0, 6.0],
+    [2.0, 2.0],
+    [1.0, 1.0],
 ];
 
 /// L'indice de couche est codé dans l'alpha de la couleur : `a = couche / 32`.
@@ -145,6 +149,10 @@ pub enum Layer {
     Prefab,
     /// Bois sombre et grandes baies : immeubles aisés.
     Modern,
+    /// Atlas des panneaux (stop, cédez-le-passage, rond-point, dos).
+    Signs,
+    /// Face de feu tricolore : l'optique du moment s'allume (`urban.wesl`).
+    Signal,
 }
 
 impl Layer {
@@ -1574,7 +1582,7 @@ mod tests {
             let entry = format!("(\"{name}\", {w:?}, {h:?})");
             assert!(script.contains(&entry), "couche {name} absente ou de taille différente : {entry}");
         }
-        assert_eq!(Layer::Modern.index(), LAYER_COUNT - 1);
+        assert_eq!(Layer::Signal.index(), LAYER_COUNT - 1);
     }
 
     #[test]
