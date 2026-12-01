@@ -1612,6 +1612,16 @@ impl Tour {
                 ((*name).to_owned(), Vec3::new(w * (0.5 + fx), 0.0, h * (0.5 + fz)), *yaw, *pitch, *distance)
             })
             .collect();
+        // Inspection des carrefours : deux vues par nœud, et rien d'autre.
+        if std::env::var_os("CITYMAYOR_NODES").is_some() {
+            let views = scene::junction_nodes(world)
+                .into_iter()
+                .flat_map(|(name, p)| {
+                    [(format!("{name}-dessus"), Vec3::from(p), 0.3, 1.25, 38.0), (format!("{name}-biais"), Vec3::from(p), 2.0, 0.45, 32.0)]
+                })
+                .collect();
+            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views };
+        }
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {
             let key = match name {

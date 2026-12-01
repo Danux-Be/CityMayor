@@ -433,6 +433,37 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     marks
 }
 
+/// Nœuds de carrefour à inspecter (`CITYMAYOR_NODES`) : tous les nœuds
+/// de trois bras ou plus, et les coudes, avec leur description.
+#[must_use]
+pub fn junction_nodes(world: &World) -> Vec<(String, [f32; 3])> {
+    let roads = world.roads();
+    let mut out = Vec::new();
+    for (id, node) in roads.nodes() {
+        let segs: Vec<_> = roads.segments().filter(|(_, s)| s.a == id || s.b == id).map(|(_, s)| s).collect();
+        if segs.len() < 2 {
+            continue;
+        }
+        if segs.len() == 2 && segs[0].spec == segs[1].spec {
+            // Continuité sans changement de type : seulement si coude.
+            let dir = |s: &sim_core::RoadSegment| {
+                let d = if s.a == id { s.curve.derivative(Fixed::ZERO) } else { let d = s.curve.derivative(Fixed::ONE); sim_core::Point::new(-d.x, -d.y) };
+                let l = (d.x.to_f32().powi(2) + d.y.to_f32().powi(2)).sqrt().max(1e-4);
+                [d.x.to_f32() / l, d.y.to_f32() / l]
+            };
+            let (a, b) = (dir(segs[0]), dir(segs[1]));
+            if a[0] * b[0] + a[1] * b[1] < -0.94 {
+                continue;
+            }
+        }
+        let mut kinds: Vec<String> = segs.iter().map(|s| format!("{:?}", s.spec.class).to_lowercase()).collect();
+        kinds.sort();
+        let (x, z) = (node.pos.x.to_f32(), node.pos.y.to_f32());
+        out.push((format!("n{}-{}", id.raw(), kinds.join("-")), [x, altitude_at(world, x, z), z]));
+    }
+    out
+}
+
 /// Bloc de bâtiment prêt à être instancié (boîte alignée sur les axes).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuildingBlock {

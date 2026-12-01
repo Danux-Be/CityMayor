@@ -30,6 +30,7 @@ use crate::land_value::{LandValueLayer, LandValueParams};
 use crate::metrics::{Overlay, Snapshot};
 use crate::population::Census;
 use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
+use crate::spline::BezierCubic;
 use crate::rng::Pcg32;
 use crate::terrain::Terrain;
 use crate::time::{Calendar, Tick};
@@ -651,7 +652,12 @@ impl World {
             self.events.push(SimEvent::CommandRejected { error: CommandError::Road(RoadError::SelfLoop) });
             return;
         }
-        let Some(curve) = self.roads.curve_between(a, b) else { return };
+        // La route suit les tangentes de *la commande* : un nœud existant
+        // garde sa poignée pour ses routes, mais une branche qui s'y raccorde
+        // n'en hérite pas (sinon elle arriverait le long de la route courbe
+        // au lieu de la croiser).
+        let (Some(na), Some(nb)) = (self.roads.node(a).copied(), self.roads.node(b).copied()) else { return };
+        let curve = BezierCubic::from_handles(na.pos, from_handle, nb.pos, to_handle);
         // Croisements : chaque route croisée est coupée et la nouvelle route
         // passe par le nœud commun (vrai carrefour). Les autoroutes ne
         // croisent rien à niveau (ponts à venir).
@@ -670,7 +676,14 @@ impl World {
                 let Some((seg, t_seg, t_new)) = next else { break };
                 let p = curve.eval(t_new);
                 let Some(s) = self.roads.segment(seg).copied() else { break };
-                let near = [s.a, s.b].into_iter().find(|n| pos(*n, &self.roads).is_some_and(|q| q.distance(p) <= attach));
+                // Un carrefour existant tout proche sur la route croisée : on
+                // s'y rattache (deux carrefours à quelques mètres l'un de
+                // l'autre n'ont pas la place de leurs arrondis).
+                let merge = Self::JUNCTION_MERGE_M;
+                let near = [s.a, s.b]
+                    .into_iter()
+                    .filter(|n| pos(*n, &self.roads).is_some_and(|q| q.distance(p) <= merge))
+                    .min_by_key(|n| pos(*n, &self.roads).map_or(Fixed::from_int(i32::MAX / 2), |q| q.distance(p)).raw());
                 let node = match near {
                     Some(n) => n,
                     None => match self.roads.split_segment(seg, t_seg) {
@@ -701,7 +714,23 @@ impl World {
                 done = t1;
                 head
             };
-            let result = if straight || chain.len() == 2 { self.roads.connect(n0, n1, spec) } else { self.roads.connect_curve(n0, n1, spec, piece) };
+            // Le morceau commence et finit exactement sur ses nœuds (un
+            // carrefour rattaché peut être à quelques mètres du croisement).
+            let piece = match (self.roads.node(n0).map(|n| n.pos), self.roads.node(n1).map(|n| n.pos)) {
+                (Some(q0), Some(q1)) => {
+                    let (d0, d1) = (Point::new(q0.x - piece.p0.x, q0.y - piece.p0.y), Point::new(q1.x - piece.p1.x, q1.y - piece.p1.y));
+                    BezierCubic {
+                        p0: q0,
+                        c0: Point::new(piece.c0.x + d0.x, piece.c0.y + d0.y),
+                        c1: Point::new(piece.c1.x + d1.x, piece.c1.y + d1.y),
+                        p1: q1,
+                    }
+                }
+                _ => piece,
+            };
+            // Géométrie imposée (celle de la commande), même droite : le
+            // nœud d'arrivée peut porter la poignée d'une autre route.
+            let result = self.roads.connect_curve(n0, n1, spec, if straight { BezierCubic::straight(piece.p0, piece.p1) } else { piece });
             match result {
                 Ok(segment) => built.push(segment),
                 Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Road(error) }),
@@ -719,6 +748,10 @@ impl World {
         self.roads.ensure_topology();
         self.road_access_dirty = true;
     }
+
+    /// Un croisement à moins de cette distance d'un carrefour existant de la
+    /// route croisée s'y rattache (m).
+    const JUNCTION_MERGE_M: Fixed = Fixed::from_int(12);
 
     /// Distance d'accroche d'un bout de route sur une route existante (m).
     const ATTACH_RADIUS_M: Fixed = Fixed::from_int(2);

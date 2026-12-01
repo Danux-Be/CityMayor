@@ -177,6 +177,9 @@ pub struct RoadCarve {
     /// largeur totale (trottoirs compris).
     pieces: Vec<([f32; 3], [f32; 3], f32)>,
     cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
+    /// Îlots de rond-point : centre, rayon, altitude de l'anneau. Le sol y
+    /// passe sous la pelouse de l'îlot (sinon une pente la recouvre).
+    islands: Vec<([f32; 2], f32, f32)>,
 }
 
 /// Le sol passe sous la chaussée de cette profondeur (m).
@@ -191,6 +194,13 @@ impl RoadCarve {
     pub fn new(strips: &[crate::scene::RoadStrip]) -> Self {
         let mut carve = Self::default();
         for strip in strips {
+            if let (Some(c), Some(p)) = (strip.ring_center, strip.points.first()) {
+                let r = ((p[0] - c[0]).powi(2) + (p[2] - c[1]).powi(2)).sqrt();
+                if !carve.islands.iter().any(|(ic, _, _)| ic == &c) {
+                    let y = strip.points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+                    carve.islands.push((c, r, y));
+                }
+            }
             let reach = crate::roads::Profile::of(strip.spec).reach();
             for (k, w) in strip.points.windows(2).enumerate() {
                 // Ponts et tunnels ne creusent pas le sol.
@@ -218,7 +228,13 @@ impl RoadCarve {
     pub fn cap(&self, x: f32, z: f32) -> Option<f32> {
         let key = ((x / CARVE_CELL_M).floor() as i32, (z / CARVE_CELL_M).floor() as i32);
         let mut best: Option<f32> = None;
-        for &i in self.cells.get(&key)? {
+        for (c, r, y) in &self.islands {
+            let d = ((x - c[0]).powi(2) + (z - c[1]).powi(2)).sqrt();
+            if d < r + 2.0 {
+                best = Some(best.map_or(y - CARVE_DEPTH_M, |b: f32| b.min(y - CARVE_DEPTH_M)));
+            }
+        }
+        for &i in self.cells.get(&key).map_or(&[][..], Vec::as_slice) {
             let (a, b, reach) = self.pieces[i as usize];
             let (abx, abz) = (b[0] - a[0], b[2] - a[2]);
             let len2 = abx * abx + abz * abz;
