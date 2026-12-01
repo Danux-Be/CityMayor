@@ -52,6 +52,7 @@ const LAYER_OFFICE: i32 = 8;
 const LAYER_INDUSTRIAL: i32 = 9;
 const LAYER_DOOR: i32 = 19;
 const LAYER_LAMP: i32 = 26;
+const LAYER_SIGNAL: i32 = 31;
 
 fn hash(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
@@ -109,6 +110,30 @@ fn fragment(
             emissive = tint * glassy * lit * strength;
         }
         emissive *= night * params.lighting.z;
+    }
+    if (layer == LAYER_SIGNAL) {
+        // Feux : u = groupe (axe du carrefour) + position sur la face,
+        // v = graine du carrefour + position. Cycle de 40 s, les deux axes
+        // décalés d'un demi-cycle : vert 17 s, orange 3 s, rouge 20 s.
+        let group = floor(in.uv.x);
+        let seed = floor(in.uv.y);
+        let v = fract(in.uv.y);
+        let phase = (params.lighting.y + fract(seed * 0.618) * 40.0 + group * 20.0) % 40.0;
+        var slot = 0.0; // 0 rouge (en haut), 1 orange, 2 vert (en bas)
+        if (phase < 17.0) {
+            slot = 2.0;
+        } else if (phase < 20.0) {
+            slot = 1.0;
+        }
+        let here = step(abs(floor(v * 3.0) - slot), 0.5);
+        let lens = smoothstep(0.08, 0.2, max(texel.r, max(texel.g, texel.b)));
+        var color = vec3<f32>(1.0, 0.06, 0.03);
+        if (slot == 1.0) {
+            color = vec3<f32>(1.0, 0.5, 0.04);
+        } else if (slot == 2.0) {
+            color = vec3<f32>(0.1, 1.0, 0.45);
+        }
+        emissive = color * here * lens * mix(6.0, 20.0, night) * params.lighting.z;
     }
     pbr_input.material.emissive = vec4<f32>(emissive, 1.0);
 

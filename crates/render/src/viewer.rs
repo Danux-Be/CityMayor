@@ -786,6 +786,7 @@ fn urban_layers() -> Image {
         "14_asphalte", "15_marquage", "16_trottoir", "17_beton", "18_pelouse",
         "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
         "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
+        "30_panneaux", "31_feux",
     );
     texture_array("urban_layers", &SOURCES, &urban::LAYER_NAMES)
 }
@@ -806,6 +807,7 @@ fn urban_detail_layers() -> Image {
         "14_asphalte", "15_marquage", "16_trottoir", "17_beton", "18_pelouse",
         "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
         "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
+        "30_panneaux", "31_feux",
     );
     texture_array("urban_detail", &SOURCES, &urban::LAYER_NAMES)
 }
@@ -1582,7 +1584,9 @@ pub(crate) struct Tour {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 8] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 10] = [
+    ("feux", 1.57, 0.32, 30.0),
+    ("stop", 4.71, 0.32, 30.0),
     ("carrefour", 0.6, 0.55, 45.0),
     ("carrefour-artere", 0.9, 0.5, 60.0),
     ("carrefour-rasant", 0.0, 0.28, 30.0),
@@ -1608,7 +1612,11 @@ impl Tour {
             .collect();
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {
-            let key = if name == "carrefour-rasant" { "carrefour" } else { name };
+            let key = match name {
+                "carrefour-rasant" | "stop" => "carrefour",
+                "feux" => "carrefour-artere",
+                _ => name,
+            };
             if let Some((_, p)) = marks.iter().find(|(n, _)| *n == key) {
                 views.push((name.to_owned(), Vec3::from(*p), yaw, pitch, distance));
             }
