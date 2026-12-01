@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use sim_core::{RoadClass, RoadSpec, World};
 
 use crate::nature::ground_altitude_m;
+use crate::profile::Structure;
 use crate::scene::RoadStrip;
 use crate::urban::{Layer, UrbanMesh};
 
@@ -404,6 +405,11 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
     let profile = Profile::of(strip.spec);
     let half = profile.half_width();
     let open = strip.progress >= 1.0;
+    let runs = structure_runs(&path, &strip.structure);
+    // Talus seulement là où la route est au sol.
+    let on_ground = |a: f32, b: f32| -> Vec<(f32, f32)> {
+        runs.iter().filter(|r| r.0 == Structure::Ground).map(|r| (r.1.max(a), r.2.min(b))).filter(|(x, y)| y > x).collect()
+    };
     // Chaussée propre entre les deux carrefours ; marquages et terre-plein
     // s'arrêtent avant les passages piétons.
     let (s0, s1) = (caps[0].core.min(total * 0.5), (total - caps[1].core).max(total * 0.5));
@@ -423,8 +429,11 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
         if paved_to > 1.0 && paved_to < total - 1.0 {
             beacons(mesh, &path, paved_to, half);
         }
-        skirt(world, mesh, &path, half, s0, s1, 0.0, 1.0, Layer::Works, WHITE);
-        skirt(world, mesh, &path, -half, s0, s1, 0.0, -1.0, Layer::Works, WHITE);
+        for (a, b) in on_ground(s0, s1) {
+            skirt(world, mesh, &path, half, a, b, 0.0, 1.0, Layer::Works, WHITE);
+            skirt(world, mesh, &path, -half, a, b, 0.0, -1.0, Layer::Works, WHITE);
+        }
+        structures(world, mesh, &path, &runs, half, half, false);
         return;
     }
 
@@ -525,7 +534,10 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
         let mut s = s0 + 8.0;
         let mut side = 1.0f32;
         while s < s1 - 4.0 {
-            street_lamp(mesh, &path, s, (half + 0.45) * side, side);
+            let in_tunnel = runs.iter().any(|r| r.0 == Structure::Tunnel && s >= r.1 - 2.0 && s <= r.2 + 2.0);
+            if !in_tunnel {
+                street_lamp(mesh, &path, s, (half + 0.45) * side, side);
+            }
             s += spacing;
             side = -side;
         }
@@ -542,12 +554,16 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
             let (lo, hi) = if side > 0.0 { (edge, outer) } else { (outer, edge) };
             band(mesh, &path, lo, hi, w0, w1, CURB_M, Layer::Sidewalk, WHITE);
             wall(mesh, &path, edge, w0, w1, 0.0, CURB_M, -side, Layer::Concrete, [0.95, 0.95, 0.95]);
-            skirt(world, mesh, &path, outer, w0, w1, CURB_M, side, Layer::Concrete, [0.8, 0.8, 0.78]);
+            for (a, b) in on_ground(w0, w1) {
+                skirt(world, mesh, &path, outer, a, b, CURB_M, side, Layer::Concrete, [0.8, 0.8, 0.78]);
+            }
         } else if inner_side == Some(side) {
             // Côté îlot : bordure seule (l'îlot est dessiné à part).
             wall(mesh, &path, edge, w0, w1, 0.0, CURB_M, -side, Layer::Concrete, [0.95, 0.95, 0.95]);
         } else {
-            skirt(world, mesh, &path, edge, w0, w1, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
+            for (a, b) in on_ground(w0, w1) {
+                skirt(world, mesh, &path, edge, a, b, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
+            }
         }
         // Glissières : lisse à 0,45–0,77 m sur poteaux tous les 4 m.
         if profile.guardrails {
@@ -574,6 +590,123 @@ fn road(world: &World, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2
                 s += 4.0;
             }
         }
+    }
+    let reach = if profile.sidewalk > 0.0 { half + profile.sidewalk } else { half };
+    structures(world, mesh, &path, &runs, half, reach, profile.sidewalk > 0.0);
+}
+
+/// Tronçons d'une route par nature : `(nature, abscisse de début, de fin)`.
+fn structure_runs(path: &Path, kinds: &[Structure]) -> Vec<(Structure, f32, f32)> {
+    let mut runs: Vec<(Structure, f32, f32)> = Vec::new();
+    for (i, &s) in path.arc.iter().enumerate() {
+        let kind = kinds.get(i).copied().unwrap_or_default();
+        match runs.last_mut() {
+            Some(last) if last.0 == kind => last.2 = s,
+            Some(last) => {
+                // La limite est au milieu entre deux points de nature différente.
+                let mid = (last.2 + s) * 0.5;
+                last.2 = mid;
+                runs.push((kind, mid, s));
+            }
+            None => runs.push((kind, 0.0, s)),
+        }
+    }
+    runs
+}
+
+/// Épaisseur du tablier d'un pont sous la chaussée (m).
+const DECK_M: f32 = 1.4;
+/// Hauteur libre d'un tunnel au-dessus de la chaussée (m).
+const TUNNEL_HEIGHT_M: f32 = 5.6;
+
+/// Ponts (tablier, garde-corps, piles) et tunnels (parois, voûte,
+/// portails) d'une route. `half` : demi-chaussée ; `reach` : bord extérieur
+/// (trottoir compris).
+fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structure, f32, f32)], half: f32, reach: f32, walk: bool) {
+    let concrete = [0.78, 0.77, 0.74];
+    let top = if walk { CURB_M } else { 0.0 };
+    for (k, &(kind, a, b)) in runs.iter().enumerate() {
+        if b - a < 0.5 {
+            continue;
+        }
+        match kind {
+            Structure::Ground => {}
+            Structure::Bridge => {
+                // Bandeau du tablier et sous-face.
+                for side in [-1.0f32, 1.0] {
+                    wall(mesh, path, reach * side, a, b, -DECK_M, top, side, Layer::Concrete, concrete);
+                    // Garde-corps en béton.
+                    let o = (reach - 0.12) * side;
+                    wall(mesh, path, o + 0.12 * side, a, b, top, top + 1.0, side, Layer::Concrete, concrete);
+                    wall(mesh, path, o - 0.12 * side, a, b, top, top + 1.0, -side, Layer::Concrete, concrete);
+                    band(mesh, path, o - 0.12, o + 0.12, a, b, top + 1.0, Layer::Concrete, concrete);
+                }
+                for st in path.stations(a, b).windows(2) {
+                    let ((pa, na, _), (pb, nb, _)) = (st[0], st[1]);
+                    let quad = [offset(pa, na, -reach, -DECK_M), offset(pb, nb, -reach, -DECK_M), offset(pb, nb, reach, -DECK_M), offset(pa, na, reach, -DECK_M)];
+                    mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, [0.6, 0.6, 0.58], [0.0, -1.0, 0.0]);
+                }
+                // Piles tous les 30 m, avec chevêtre sous le tablier.
+                let span = b - a;
+                let count = (span / 30.0).floor() as i32;
+                for p in 1..=count.max(0) {
+                    let s = a + span * p as f32 / (count + 1) as f32;
+                    let (c, n) = path.at(s);
+                    let under = c[1] - DECK_M;
+                    let columns: Vec<f32> = if half > 6.0 { vec![-half * 0.55, half * 0.55] } else { vec![0.0] };
+                    for o in columns {
+                        let foot = offset(c, n, o, 0.0);
+                        let ground = ground_altitude_m(world, foot[0], foot[2]) - 1.5;
+                        if under - ground > 0.5 {
+                            crate::urban::tube(mesh, [foot[0], ground, foot[2]], [foot[0], under, foot[2]], 0.6, Layer::Concrete, concrete);
+                        }
+                    }
+                    let (l, r) = (offset(c, n, -reach * 0.85, -DECK_M - 0.5), offset(c, n, reach * 0.85, -DECK_M - 0.5));
+                    crate::urban::tube(mesh, l, r, 0.5, Layer::Concrete, concrete);
+                }
+            }
+            Structure::Tunnel => {
+                let wall_o = half + if walk { reach - half } else { 0.5 };
+                let dark = [0.32, 0.32, 0.33];
+                for side in [-1.0f32, 1.0] {
+                    wall(mesh, path, wall_o * side, a, b, 0.0, TUNNEL_HEIGHT_M, -side, Layer::Concrete, dark);
+                }
+                for st in path.stations(a, b).windows(2) {
+                    let ((pa, na, _), (pb, nb, _)) = (st[0], st[1]);
+                    let quad = [offset(pa, na, -wall_o, TUNNEL_HEIGHT_M), offset(pb, nb, -wall_o, TUNNEL_HEIGHT_M), offset(pb, nb, wall_o, TUNNEL_HEIGHT_M), offset(pa, na, wall_o, TUNNEL_HEIGHT_M)];
+                    mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, [0.18, 0.18, 0.19], [0.0, -1.0, 0.0]);
+                }
+                // Portails aux bouts qui donnent à l'air libre.
+                if k > 0 {
+                    portal(mesh, path, a, wall_o, -1.0);
+                }
+                if k + 1 < runs.len() {
+                    portal(mesh, path, b, wall_o, 1.0);
+                }
+            }
+        }
+    }
+}
+
+/// Portail de tunnel à l'abscisse `s` : tête en béton autour de
+/// l'ouverture, tournée vers l'extérieur (`outward` = +1 : vers les `s`
+/// croissants).
+fn portal(mesh: &mut UrbanMesh, path: &Path, s: f32, opening: f32, outward: f32) {
+    let (c, n) = path.at(s.clamp(0.0, path.length()));
+    let d = [n[1] * outward, -n[0] * outward];
+    let width = opening + 5.0;
+    let height = TUNNEL_HEIGHT_M + 3.5;
+    let concrete = [0.72, 0.71, 0.68];
+    let p = |o: f32, y: f32, depth: f32| [c[0] + n[0] * o + d[0] * depth, c[1] + y, c[2] + n[1] * o + d[1] * depth];
+    // Trois pans : gauche, droite, linteau ; face avant et arrière.
+    let pieces = [(-width, -opening, 0.0, height), (opening, width, 0.0, height), (-opening, opening, TUNNEL_HEIGHT_M, height)];
+    for (o0, o1, y0, y1) in pieces {
+        for (depth, facing) in [(0.3, 1.0f32), (-0.3, -1.0)] {
+            let quad = [p(o0, y0, depth), p(o1, y0, depth), p(o1, y1, depth), p(o0, y1, depth)];
+            mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Layer::Concrete, concrete, [d[0] * facing, 0.0, d[1] * facing]);
+        }
+        let cap = [p(o0, y1, -0.3), p(o1, y1, -0.3), p(o1, y1, 0.3), p(o0, y1, 0.3)];
+        mesh.surface(&cap, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, concrete, UP);
     }
 }
 
@@ -1213,6 +1346,7 @@ mod tests {
             nodes: [0, 1],
             progress,
             ring_center: None,
+            structure: vec![crate::profile::Structure::Ground; 21],
         }
     }
 

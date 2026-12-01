@@ -30,6 +30,7 @@
 
 pub mod daylight;
 pub mod nature;
+pub mod profile;
 pub mod roads;
 pub mod scene;
 pub mod session;

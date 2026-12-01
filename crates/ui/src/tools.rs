@@ -370,7 +370,9 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
         Err("tool-error-too-short")
     } else if samples.iter().any(|p| !in_bounds(world, *p)) {
         Err("error-out-of-bounds")
-    } else if samples.iter().any(|p| under_water(world, *p)) {
+    } else if under_water(world, from) || under_water(world, to) {
+        // Les extrémités sur la terre ferme ; entre les deux, un pont
+        // franchit l'eau.
         Err("tool-error-water")
     } else {
         Ok(())

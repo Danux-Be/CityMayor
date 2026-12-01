@@ -1551,10 +1551,19 @@ pub fn street_tree_spots(world: &World, strips: &[RoadStrip]) -> Vec<(TreeSpot, 
         let median_trees = profile.planted_median;
         let mut next = STREET_TREE_SPACING_M * 0.5;
         let mut walked = 0.0;
-        for pair in strip.points.windows(2) {
+        for (k, pair) in strip.points.windows(2).enumerate() {
             let (a, b) = ([pair[0][0], pair[0][2]], [pair[1][0], pair[1][2]]);
             let len = dist2(a, b);
             if len < 1e-4 {
+                continue;
+            }
+            // Pas d'arbre le long d'un pont ou au-dessus d'un tunnel.
+            let off_ground = |i: usize| strip.structure.get(i).is_some_and(|s| *s != crate::profile::Structure::Ground);
+            if off_ground(k) || off_ground(k + 1) {
+                walked += len;
+                while next <= walked {
+                    next += STREET_TREE_SPACING_M;
+                }
                 continue;
             }
             let dir = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];

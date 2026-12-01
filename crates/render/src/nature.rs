@@ -192,7 +192,12 @@ impl RoadCarve {
         let mut carve = Self::default();
         for strip in strips {
             let reach = crate::roads::Profile::of(strip.spec).reach();
-            for w in strip.points.windows(2) {
+            for (k, w) in strip.points.windows(2).enumerate() {
+                // Ponts et tunnels ne creusent pas le sol.
+                let off_ground = |i: usize| strip.structure.get(i).is_some_and(|s| *s != crate::profile::Structure::Ground);
+                if off_ground(k) || off_ground(k + 1) {
+                    continue;
+                }
                 let index = carve.pieces.len() as u32;
                 carve.pieces.push((w[0], w[1], reach));
                 let pad = reach + CARVE_MARGIN_M + 16.0;
