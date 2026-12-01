@@ -346,7 +346,8 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     if let Some((_, node)) = world.roads().nodes().find(|(id, _)| degree(*id, false) >= 4) {
         marks.push(("carrefour", at_node(node.pos)));
     }
-    if let Some((_, node)) = world.roads().nodes().find(|(id, _)| degree(*id, true) >= 1 && degree(*id, false) >= 3) {
+    let ring_node = |id: sim_core::NodeId| world.roads().roundabouts().iter().any(|r| r.nodes.contains(&id));
+    if let Some((_, node)) = world.roads().nodes().find(|(id, _)| !ring_node(*id) && degree(*id, true) >= 2 && degree(*id, false) >= 3) {
         marks.push(("carrefour-artere", at_node(node.pos)));
     }
     marks
@@ -620,8 +621,10 @@ mod tests {
         world.tick();
         let roads = world.roads();
         assert!(roads.live_segments() >= 20, "{} segments", roads.live_segments());
-        let curved = roads.segments().filter(|(_, seg)| !seg.curve.is_straight() && !seg.fixed_curve).count();
-        assert_eq!(curved, 2, "le boulevard doit être courbe");
+        // Le boulevard courbe croise des rangées : il est coupé aux carrefours,
+        // chaque morceau gardant sa portion de courbe.
+        let curved = roads.segments().filter(|(id, seg)| !seg.curve.is_straight() && !roads.is_ring_segment(*id)).count();
+        assert!(curved >= 2, "le boulevard doit être courbe ({curved} morceaux)");
         // Tout le catalogue de la démo est présent.
         for spec in [RoadSpec::AVENUE, RoadSpec::TWO_WAY, RoadSpec::BOULEVARD, RoadSpec::ONE_WAY_SINGLE, RoadSpec::HIGHWAY, RoadSpec::GRAVEL] {
             assert!(roads.segments().any(|(_, s)| s.spec == spec), "{spec:?} absent de la démo");

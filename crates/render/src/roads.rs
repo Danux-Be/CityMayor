@@ -801,11 +801,14 @@ fn corner(a: &Arm, b: &Arm) -> Corner {
     }
 }
 
+/// Point (et normale extérieure) d'un coin à la fraction `f` de son arc.
+type CornerCurve = Box<dyn Fn(f32) -> ([f32; 2], [f32; 2])>;
+
 /// Points d'un coin, du bord droit de `a` au bord gauche de `b`, décalés de
 /// `inset` vers l'extérieur de la chaussée (0 : la bordure). Renvoie aussi la
 /// normale horizontale vers l'extérieur (côté trottoir) de chaque point.
 fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], y: f32) -> Vec<([f32; 3], [f32; 2])> {
-    let (steps, pts): (usize, Box<dyn Fn(f32) -> ([f32; 2], [f32; 2])>) = match cn.shape {
+    let (steps, pts): (usize, CornerCurve) = match cn.shape {
         CornerShape::Fillet { c, r, a0, sweep } => {
             let steps = ((sweep.abs().to_degrees() / 9.0).ceil() as usize).max(2);
             (steps, Box::new(move |f: f32| {
