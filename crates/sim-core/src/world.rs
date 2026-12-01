@@ -257,6 +257,8 @@ pub struct World {
     /// seulement quand le zonage, une démolition ou la desserte changent.
     growth_candidates: [Vec<u32>; 3],
     growth_candidates_dirty: bool,
+    /// Parcelles alignées sur les routes (reconstruites avec la desserte).
+    lots: crate::lots::LotLayer,
     growth_cursor: [usize; 3],
     population_cursor: usize,
     events: Vec<SimEvent>,
@@ -321,6 +323,7 @@ impl World {
             commands: VecDeque::new(),
             growth_candidates: [Vec::new(), Vec::new(), Vec::new()],
             growth_candidates_dirty: false,
+            lots: crate::lots::LotLayer::default(),
             growth_cursor: [0; 3],
             population_cursor: 0,
             events: Vec::new(),
@@ -388,6 +391,12 @@ impl World {
     #[must_use]
     pub const fn buildings(&self) -> &Buildings {
         &self.buildings
+    }
+
+    /// Parcelles alignées sur les routes.
+    #[must_use]
+    pub const fn lots(&self) -> &crate::lots::LotLayer {
+        &self.lots
     }
 
     #[must_use]
@@ -770,6 +779,7 @@ impl World {
             self.config.tile_size_m,
             self.tick,
         );
+        self.lots = crate::lots::LotLayer::build(&self.roads, width, height, self.config.tile_size_m);
         self.road_access_dirty = false;
         self.growth_candidates_dirty = true;
     }
@@ -885,8 +895,12 @@ impl World {
                 continue;
             };
             let tile = TileId::new(index as u32);
+            // On ne bâtit que sur une tuile qui porte une parcelle (alignée
+            // sur sa route).
+            // Desservie par sa propre route, une fois celle-ci ouverte.
+            let served = self.lots.at(tile).is_some_and(|lot| self.roads.segment(lot.segment).is_some_and(|s| s.is_open(self.tick)));
             if self.buildings.at(tile).is_none()
-                && self.road_access.get(index).copied().unwrap_or(false)
+                && served
                 && self.terrain.is_buildable(tile, self.config.max_slope_cm)
             {
                 self.growth_candidates[zone_index].push(index as u32);
@@ -934,15 +948,13 @@ impl World {
                 };
                 self.growth_cursor[zone_index] = position + 1;
                 let tile = TileId::new(raw);
-                let cursor = raw as usize;
-
                 if self.zoning.get(tile) != Some(zone) {
                     continue;
                 }
                 if self.buildings.at(tile).is_some() {
                     continue;
                 }
-                if !self.road_access.get(cursor).copied().unwrap_or(false) {
+                if !self.lots.at(tile).is_some_and(|lot| self.roads.segment(lot.segment).is_some_and(|s| s.is_open(self.tick))) {
                     continue;
                 }
                 if !self.terrain.is_buildable(tile, self.config.max_slope_cm) {

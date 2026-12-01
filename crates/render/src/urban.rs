@@ -533,6 +533,13 @@ impl Lot {
 /// limite avant au trottoir.
 #[must_use]
 pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
+    // Parcelle de la simulation, alignée sur sa route (cas normal).
+    if let Some(lot) = world.lots().at(tile) {
+        let center = [lot.center.x.to_f32(), lot.center.y.to_f32()];
+        let front = [lot.front.x.to_f32(), lot.front.y.to_f32()];
+        let (half_w, half_d) = (lot.width.to_f32() * 0.5 - 0.15, lot.depth.to_f32() * 0.5 - 0.1);
+        return fit_lot(world, roads, tile, center, front, half_w, half_d, half_d);
+    }
     let grid = world.zoning().grid();
     let (x, y) = grid.xy(tile)?;
     let size = world.config().tile_size_m as f32;
@@ -555,7 +562,6 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
         }
         None => [0.0, 1.0],
     };
-    let right = [-front[1], front[0]];
     // Une parcelle tournée doit tenir dans sa tuile (pas de chevauchement
     // avec les voisines) : carré inscrit.
     let half = half / (front[0].abs() + front[1].abs());
@@ -578,12 +584,18 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
         let along = (road.point[0] - center[0]) * front[0] + (road.point[1] - center[1]) * front[1];
         ahead = ahead.min(along - road.reach - 0.2);
     }
-    let mut ahead = ahead.max(-half + 3.0);
+    let ahead = ahead.max(-half + 3.0);
+    fit_lot(world, roads, tile, center, front, half - 0.1, half - 0.1, ahead)
+}
 
-    // Les autres bords reculent devant toute route qui les longe (boulevard
-    // en biais, carrefour) : on échantillonne chaque bord et on le rentre
-    // jusqu'à dégager le trottoir. Le centre glisse si un seul côté recule.
-    let (mut left, mut right_ext, mut back) = (half - 0.1, half - 0.1, half - 0.1);
+/// Rentre les bords d'une parcelle devant toute route qui les longe
+/// (boulevard en biais, carrefour) : chaque bord est échantillonné et
+/// reculé jusqu'à dégager le trottoir. Le centre glisse si un seul côté
+/// recule.
+#[allow(clippy::too_many_arguments)]
+fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], front: [f32; 2], half_w: f32, back: f32, ahead: f32) -> Option<Lot> {
+    let right = [-front[1], front[0]];
+    let (mut left, mut right_ext, mut back, mut ahead) = (half_w, half_w, back, ahead);
     let point = |r: f32, f: f32| {
         [center[0] + right[0] * r + front[0] * f, center[1] + right[1] * r + front[1] * f]
     };
@@ -1234,40 +1246,33 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
         if grid.get(tile) != Some(&ZoneType::Unzoned) {
             return false;
         }
-        // Voisines bâties : pas d'arbre à moins de 2,5 m de leur limite ; et
+        // Bâtiments des huit tuiles voisines (une parcelle alignée sur sa
+        // route peut déborder de sa tuile) : pas d'arbre contre leur emprise ;
         // pas d'alignement devant un commerce ou une usine (ils avancent
         // jusqu'au trottoir).
         let Some((tx, ty)) = grid.xy(tile) else { return false };
-        let size = world.config().tile_size_m as f32;
-        let (cx, cz) = ((tx as f32 + 0.5) * size, (ty as f32 + 0.5) * size);
         let mut beside_shop = false;
-        for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+        for (dx, dy) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
             let (nx, ny) = (tx as i64 + dx, ty as i64 + dy);
             let Some(n) = u32::try_from(nx).ok().zip(u32::try_from(ny).ok()).and_then(|(nx, ny)| grid.tile_at(nx, ny)) else {
                 continue;
             };
             let Some(b) = world.buildings().at(n).and_then(|id| world.buildings().get(id)) else { continue };
-            let house = matches!(archetype(b.kind, b.capacity).0, Archetype::House | Archetype::Townhouse);
-            beside_shop |= !house;
-            // Une maison qui regarde cette tuile en a fait son jardin de
-            // devant : son recul (`HOUSE_SETBACK_M`) laisse la place à
-            // l'alignement. Sinon, distance à la limite commune.
-            if house {
-                // Maison voisine : distance à son emprise réelle (son recul
-                // peut laisser la place d'un arbre, ou non).
-                let Some(lot) = lot_for(world, roads, n) else { continue };
-                let (arch, _) = archetype(b.kind, b.capacity);
+            let Some(lot) = lot_for(world, roads, n) else { continue };
+            let (arch, _) = archetype(b.kind, b.capacity);
+            let house = matches!(arch, Archetype::House | Archetype::Townhouse);
+            beside_shop |= !house && dx.abs() + dy.abs() == 1;
+            let d = [x - lot.center[0], z - lot.center[1]];
+            let f = d[0] * lot.front[0] + d[1] * lot.front[1];
+            let r = d[0] * lot.right[0] + d[1] * lot.right[1];
+            let blocked = if house {
+                // Maison : son recul peut laisser la place d'un arbre devant.
                 let fp = house_plan(&lot, arch == Archetype::Townhouse, &mut building_dice(n));
-                let d = [x - lot.center[0], z - lot.center[1]];
-                let f = d[0] * lot.front[0] + d[1] * lot.front[1];
-                let r = d[0] * lot.right[0] + d[1] * lot.right[1];
-                if f > fp.f0 - 2.5 && f < fp.f1 + 2.0 && r > fp.r0 - 2.5 && r < fp.r1 + 2.5 {
-                    return false;
-                }
-                continue;
-            }
-            let to_edge = size * 0.5 - ((x - cx) * dx as f32 + (z - cz) * dy as f32);
-            if to_edge < 2.5 {
+                f > fp.f0 - 2.5 && f < fp.f1 + 2.0 && r > fp.r0 - 2.5 && r < fp.r1 + 2.5
+            } else {
+                f > -lot.back - 2.5 && f < lot.ahead + 2.5 && r.abs() < lot.half_width + 2.5
+            };
+            if blocked {
                 return false;
             }
         }
@@ -1683,12 +1688,24 @@ mod tests {
     fn facades_face_the_road() {
         let world = city();
         let roads = RoadIndex::new(&scene::roads(&world));
+        let mut checked = 0;
         for (_, building) in world.buildings().iter().take(300) {
             let Some(lot) = lot_for(&world, &roads, building.tile) else { continue };
-            let road = roads.nearest(lot.center, 40.0).expect("route proche");
-            let to_road = [road.point[0] - lot.center[0], road.point[1] - lot.center[1]];
+            // Chaque parcelle regarde *sa* route (celle qui la dessert).
+            let Some(own) = world.lots().at(building.tile) else { continue };
+            let seg = world.roads().segment(own.segment).expect("route de la parcelle");
+            let mut pts = Vec::new();
+            seg.curve.sample_into(64, &mut pts);
+            let nearest = pts
+                .iter()
+                .map(|p| [p.x.to_f32(), p.y.to_f32()])
+                .min_by(|a, b| dist2(*a, lot.center).total_cmp(&dist2(*b, lot.center)))
+                .unwrap();
+            let to_road = [nearest[0] - lot.center[0], nearest[1] - lot.center[1]];
             assert!(to_road[0] * lot.front[0] + to_road[1] * lot.front[1] > 0.0);
+            checked += 1;
         }
+        assert!(checked > 100);
     }
 
     #[test]
