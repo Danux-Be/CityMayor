@@ -28,6 +28,9 @@ use sim_core::Terrain;
 /// Taille de la carte de démonstration (tuiles de 8 m → 2 048 m de côté,
 /// l'ordre de grandeur d'une case de *Cities: Skylines*).
 pub const DEMO_MAP_TILES: u32 = 256;
+/// Ville de démo allégée : nombre de rangées et limite est (tuiles).
+const DEMO_ROWS: u32 = 8;
+const DEMO_EAST_TILE: u32 = 170;
 /// Espacement des rues transversales nord-sud de la démo (tuiles).
 const DEMO_CROSS_STREET_TILES: u32 = 40;
 
@@ -54,7 +57,7 @@ pub fn demo_city() -> World {
     let dry_runs = |world: &World, y: u32| -> Vec<(u32, u32)> {
         let mut runs = Vec::new();
         let mut start = None;
-        for x in 6..DEMO_MAP_TILES - 6 {
+        for x in 6..DEMO_EAST_TILE {
             match (dry(world, x, y), start) {
                 (true, None) => start = Some(x),
                 (false, Some(s)) => {
@@ -65,7 +68,7 @@ pub fn demo_city() -> World {
             }
         }
         if let Some(s) = start {
-            runs.push((s, DEMO_MAP_TILES - 7));
+            runs.push((s, DEMO_EAST_TILE - 1));
         }
         runs.into_iter().filter(|(a, b)| b - a >= 16).map(|(a, b)| (a + 1, b - 1)).collect()
     };
@@ -110,7 +113,7 @@ pub fn demo_city() -> World {
     let mut ring: Option<(u32, u32)> = None;
     let mut last_east = None;
     let mut row_runs: Vec<(u32, Vec<(u32, u32)>)> = Vec::new();
-    for row in 0..21u32 {
+    for row in 0..DEMO_ROWS {
         let y = 24 + row * 10;
         let spec = row_spec(row);
         row_runs.push((y, dry_runs(&world, y)));
