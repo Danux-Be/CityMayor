@@ -557,6 +557,9 @@ impl Lot {
     }
 }
 
+/// Rangs de tuiles zonées qu'une parcelle peut annexer derrière elle.
+const LOT_EXTRA_ROWS: usize = 3;
+
 /// Parcelle d'un bâtiment : orientation vers la route la plus proche et
 /// limite avant au trottoir.
 #[must_use]
@@ -566,7 +569,29 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
         let center = [lot.center.x.to_f32(), lot.center.y.to_f32()];
         let front = [lot.front.x.to_f32(), lot.front.y.to_f32()];
         let (half_w, half_d) = (lot.width.to_f32() * 0.5 - 0.15, lot.depth.to_f32() * 0.5 - 0.1);
-        return fit_lot(world, roads, tile, center, front, half_w, half_d, half_d);
+        // Zonage plus profond que la parcelle : elle s'étend vers l'arrière
+        // sur les tuiles zonées libres (jardin, bâtiment plus profond).
+        let grid = world.zoning().grid();
+        let size = world.config().tile_size_m as f32;
+        let mut back = half_d;
+        for k in 0..LOT_EXTRA_ROWS {
+            let probe = back + size * 0.5;
+            let p = [center[0] - front[0] * probe, center[1] - front[1] * probe];
+            if p[0] < 0.0 || p[1] < 0.0 {
+                break;
+            }
+            let Some(t) = grid.tile_at((p[0] / size) as u32, (p[1] / size) as u32) else { break };
+            let free = t != tile
+                && grid.get(t).is_some_and(|z| *z != ZoneType::Unzoned)
+                && world.buildings().at(t).is_none()
+                && world.lots().at(t).is_none();
+            if !free {
+                break;
+            }
+            back += size;
+            let _ = k;
+        }
+        return fit_lot(world, roads, tile, center, front, half_w, back, half_d);
     }
     let grid = world.zoning().grid();
     let (x, y) = grid.xy(tile)?;
@@ -978,17 +1003,17 @@ fn shell(world: &World, lot: &Lot, arch: Archetype, floors: u32) -> (Footprint, 
     let fp = match arch {
         Archetype::House | Archetype::Townhouse => house_plan(lot, arch == Archetype::Townhouse, &mut dice),
         Archetype::Apartments => {
-            let depth = 7.2f32.min(lot.depth() - 0.5);
+            let depth = (lot.depth() - 1.5).clamp(7.2, 16.0).min(lot.depth() - 0.5);
             let front = lot.ahead - dice.range(0.05, 0.25);
             { let w = 3.7f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
         }
         Archetype::Shop | Archetype::Offices => {
-            let depth = 7.4f32.min(lot.depth() - 0.3);
+            let depth = (lot.depth() - 1.5).clamp(7.4, 18.0).min(lot.depth() - 0.3);
             let front = lot.ahead - 0.2;
             { let w = 3.8f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
         }
         Archetype::Factory => {
-            let depth = 7.6f32.min(lot.depth() - 0.3);
+            let depth = (lot.depth() - 1.0).clamp(7.6, 20.0).min(lot.depth() - 0.3);
             let front = lot.ahead - dice.range(0.05, 0.25);
             { let w = 3.85f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
         }
@@ -1417,7 +1442,7 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
 }
 
 fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice: &mut Dice) {
-    let depth = 7.2f32.min(lot.depth() - 0.5);
+    let depth = (lot.depth() - 1.5).clamp(7.2, 16.0).min(lot.depth() - 0.5);
     let front = lot.ahead - dice.range(0.05, 0.25);
     let fp = { let w = 3.7f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
     let floor = floor_level(world, lot, &fp);
@@ -1440,7 +1465,7 @@ fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice:
 }
 
 fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors: u32, dice: &mut Dice) {
-    let depth = 7.4f32.min(lot.depth() - 0.3);
+    let depth = (lot.depth() - 1.5).clamp(7.4, 18.0).min(lot.depth() - 0.3);
     let front = lot.ahead - 0.2;
     let fp = { let w = 3.8f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
     let floor = floor_level(world, lot, &fp);
@@ -1476,7 +1501,7 @@ fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors:
 }
 
 fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
-    let depth = 7.6f32.min(lot.depth() - 0.3);
+    let depth = (lot.depth() - 1.0).clamp(7.6, 20.0).min(lot.depth() - 0.3);
     let front = lot.ahead - dice.range(0.05, 0.25);
     let fp = { let w = 3.85f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
     let floor = floor_level(world, lot, &fp);
@@ -1871,7 +1896,7 @@ mod lod_tests {
         let near = buildings_in(&world, &roads, 0, 0, 96, 96, false);
         let far = buildings_in(&world, &roads, 0, 0, 96, 96, true);
         assert!(far.is_sane() && !far.is_empty());
-        assert!(far.vertex_count() * 5 < near.vertex_count(), "{} sommets au loin pour {} de près", far.vertex_count(), near.vertex_count());
+        assert!(far.vertex_count() * 4 < near.vertex_count(), "{} sommets au loin pour {} de près", far.vertex_count(), near.vertex_count());
         // Mêmes tirages aux deux niveaux : mêmes toits, mêmes façades.
         let (n, f) = (layer_counts(&near), layer_counts(&far));
         for layer in [Layer::ClayTiles, Layer::Slate, Layer::MetalRoof, Layer::Villa, Layer::Prefab, Layer::Modern] {

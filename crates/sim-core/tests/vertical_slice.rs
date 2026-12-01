@@ -477,14 +477,15 @@ fn growth_scales_to_a_million_inhabitant_map() {
         // Mixte : 2 rangs de logements, 1 de commerces, 1 d'industrie. Un
         // zonage 100 % résidentiel stagne par construction (pas d'emplois →
         // pas de demande R) : c'est la règle RCI, pas un bug.
-        for (band, zone) in [
-            (y + 2, ZoneType::Residential),
-            (y + 3, ZoneType::Residential),
-            (y - 2, ZoneType::Commercial),
-            (y - 3, ZoneType::Industrial),
+        // Un seul rang de parcelles de chaque côté : logements au nord,
+        // commerces et industrie côte à côte au sud.
+        for (x0, x1, band, zone) in [
+            (4, 252, y + 2, ZoneType::Residential),
+            (4, 140, y - 2, ZoneType::Commercial),
+            (141, 252, y - 2, ZoneType::Industrial),
         ] {
             world.queue(Command::ZoneRect {
-                rect: Rect::new(4, band, 252, band),
+                rect: Rect::new(x0, band, x1, band),
                 zone,
             });
         }

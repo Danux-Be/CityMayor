@@ -25,8 +25,10 @@ use crate::road::{Point, RoadClass, RoadNetwork};
 pub const LOT_FRONTAGE_M: i32 = 8;
 /// Profondeur d'un rang de parcelles (m).
 pub const LOT_DEPTH_M: i32 = 8;
-/// Rangs de parcelles de chaque côté d'une route.
-pub const LOT_ROWS: i32 = 3;
+/// Rangs de parcelles de chaque côté d'une route : un seul, en bord de
+/// route. Un zonage plus profond agrandit la parcelle (jardin, bâtiment
+/// plus profond), il ne crée pas de rang sans accès à la rue.
+pub const LOT_ROWS: i32 = 1;
 /// Recul aux bouts d'un segment qui aboutit à un carrefour (m) : l'angle
 /// appartient au bras voisin.
 const JUNCTION_MARGIN_M: i32 = 3;
@@ -277,7 +279,7 @@ mod tests {
     fn lots_line_up_along_a_curved_road_without_overlap() {
         let net = curved_network();
         let layer = LotLayer::build(&net, 100, 100, 8);
-        assert!(layer.len() > 150, "{} parcelles", layer.len());
+        assert!(layer.len() > 60, "{} parcelles", layer.len());
         assert_eq!(layer, LotLayer::build(&net, 100, 100, 8), "déterministe");
         let reach = RoadSpec::TWO_WAY.reach_m();
         let mut tiles = std::collections::HashSet::new();

@@ -113,8 +113,10 @@ impl Default for SimConfig {
     fn default() -> Self {
         Self {
             tick_hz: 20,
-            ticks_per_day: 1200,
-            days_per_month: 30,
+            // Une journée = 6 min à vitesse 1× (cycle jour/nuit lisible) ;
+            // mois de 5 jours = 30 min : le budget garde son rythme.
+            ticks_per_day: 7_200,
+            days_per_month: 5,
             tile_size_m: crate::TILE_SIZE_M,
             max_slope_cm: 400,
             road_access_radius_tiles: 2,
@@ -1183,13 +1185,15 @@ mod tests {
             to: Point::new(m(22), m(10)),
             spec: crate::road::RoadSpec::TWO_WAY,
         });
-        for (rows, zone) in [
-            ((11, 12), ZoneType::Residential),
-            ((9, 9), ZoneType::Commercial),
-            ((8, 8), ZoneType::Industrial),
+        // Un seul rang de parcelles de chaque côté : logements au nord,
+        // commerces et industrie côte à côte au sud.
+        for (x0, x1, rows, zone) in [
+            (2, 21, (11, 12), ZoneType::Residential),
+            (2, 11, (9, 9), ZoneType::Commercial),
+            (12, 21, (9, 9), ZoneType::Industrial),
         ] {
             world.queue(Command::ZoneRect {
-                rect: Rect::new(2, rows.0, 21, rows.1),
+                rect: Rect::new(x0, rows.0, x1, rows.1),
                 zone,
             });
         }
