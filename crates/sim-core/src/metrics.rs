@@ -89,7 +89,7 @@ impl Overlay {
     /// Overlays dont la donnée existe réellement dans cette itération.
     #[must_use]
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess)
+        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic)
     }
 
     /// Clé du nom affiché dans les fichiers de langue.
@@ -122,7 +122,7 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            vec![Overlay::Zone, Overlay::LandValue, Overlay::RoadAccess]
+            vec![Overlay::Zone, Overlay::LandValue, Overlay::RoadAccess, Overlay::Traffic]
         );
     }
 

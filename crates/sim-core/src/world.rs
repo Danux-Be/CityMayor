@@ -262,6 +262,10 @@ pub struct World {
     growth_candidates_dirty: bool,
     /// Parcelles alignées sur les routes (reconstruites avec la desserte).
     lots: crate::lots::LotLayer,
+    /// Trajets domicile → travail et charge des routes.
+    traffic: crate::traffic::Traffic,
+    /// Saturation des routes par tuile (vue « Trafic »).
+    traffic_tiles: Grid<Fixed>,
     growth_cursor: [usize; 3],
     population_cursor: usize,
     events: Vec<SimEvent>,
@@ -327,6 +331,8 @@ impl World {
             growth_candidates: [Vec::new(), Vec::new(), Vec::new()],
             growth_candidates_dirty: false,
             lots: crate::lots::LotLayer::default(),
+            traffic: crate::traffic::Traffic::default(),
+            traffic_tiles: Grid::new_filled(width, height, Fixed::ZERO),
             growth_cursor: [0; 3],
             population_cursor: 0,
             events: Vec::new(),
@@ -394,6 +400,12 @@ impl World {
     #[must_use]
     pub const fn buildings(&self) -> &Buildings {
         &self.buildings
+    }
+
+    /// Trajets et charge des routes.
+    #[must_use]
+    pub const fn traffic(&self) -> &crate::traffic::Traffic {
+        &self.traffic
     }
 
     /// Parcelles alignées sur les routes.
@@ -477,6 +489,11 @@ impl World {
 
         self.move_population();
         self.grow();
+        let generation = self.traffic.generation();
+        self.traffic.step(&self.roads, &self.buildings, &self.lots, self.tick);
+        if self.traffic.generation() != generation {
+            self.traffic_tiles = self.traffic.tile_saturation(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
+        }
 
         self.census = Census::recompute(
             &self.buildings,
@@ -1070,6 +1087,7 @@ impl World {
                 ZoneType::Industrial => Fixed::ONE,
             }),
             Overlay::LandValue => Some(self.land_value.get(tile)),
+            Overlay::Traffic => self.traffic_tiles.get(tile).copied(),
             Overlay::RoadAccess => Some(if self.road_access.get(tile.index()).copied().unwrap_or(false) {
                 Fixed::ONE
             } else {

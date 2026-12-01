@@ -45,7 +45,17 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Tools>().init_resource::<Feed>().init_resource::<PointerOverHud>();
+        app.init_resource::<Feed>().init_resource::<PointerOverHud>();
+        // `CITYMAYOR_OVERLAY=traffic` (ou `land-value`, `zone`, `access`) :
+        // vue d'information ouverte d'emblée (captures de vérification).
+        let overlay = std::env::var("CITYMAYOR_OVERLAY").ok().and_then(|name| match name.as_str() {
+            "traffic" => Some(Overlay::Traffic),
+            "land-value" => Some(Overlay::LandValue),
+            "zone" => Some(Overlay::Zone),
+            "access" => Some(Overlay::RoadAccess),
+            _ => None,
+        });
+        app.insert_resource(Tools { overlay, ..Tools::default() });
         app.insert_resource(ToolTest::from_env());
         // Diagnostic de performance (`CITYMAYOR_DISABLE=hud`).
         if std::env::var("CITYMAYOR_DISABLE").is_ok_and(|list| list.split(',').any(|f| f.trim() == "hud")) {
@@ -1010,6 +1020,14 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
             [1.0, 0.78, 0.2, 0.5],
             [0.0, 0.0, 0.0, 0.0],
         ],
+        // Trafic : fluide (vert) → saturé (rouge), seulement sur les routes.
+        Overlay::Traffic => [
+            [0.2, 0.8, 0.35, 0.6],
+            [0.6, 0.85, 0.25, 0.6],
+            [0.98, 0.85, 0.2, 0.65],
+            [0.98, 0.5, 0.15, 0.7],
+            [0.9, 0.15, 0.12, 0.75],
+        ],
         Overlay::RoadAccess => [
             [0.95, 0.3, 0.25, 0.35],
             [0.95, 0.3, 0.25, 0.35],
@@ -1033,6 +1051,8 @@ fn overlay_color(overlay: Overlay, value: f32) -> [f32; 4] {
     match overlay {
         Overlay::Zone => ramp[((value * 3.0).round() as usize).min(3)],
         Overlay::RoadAccess => if value > 0.5 { ramp[4] } else { ramp[0] },
+        // Hors des routes (charge nulle) : rien.
+        Overlay::Traffic if value <= 0.0 => [0.0, 0.0, 0.0, 0.0],
         _ => {
             let t = value.clamp(0.0, 1.0) * 4.0;
             let (i, f) = ((t.floor() as usize).min(3), t - t.floor().min(3.0));
@@ -1120,6 +1140,7 @@ fn update_panels(
     let (low, high) = match overlay {
         Overlay::RoadAccess => ("legend-not-served", "legend-served"),
         Overlay::Zone => ("legend-zones", "legend-empty"),
+        Overlay::Traffic => ("legend-traffic-free", "legend-traffic-jammed"),
         _ => ("legend-low", "legend-high"),
     };
     for (lt, mut text) in &mut legend_texts {
@@ -1468,6 +1489,7 @@ fn tool_test_panels(step: usize) -> TestPanels {
         6 => TestPanels { budget: true, ..default() },
         7 => TestPanels { overlay: Some(Overlay::LandValue), ..default() },
         8 => TestPanels { overlay: Some(Overlay::Zone), inspect: Some([TEST_X + 4.0, 180.0]), ..default() },
+        9 => TestPanels { overlay: Some(Overlay::Traffic), ..default() },
         _ => TestPanels::default(),
     }
 }
@@ -1486,6 +1508,7 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("7-budget", Tool::Select, vec![]),
         ("8-vue-valeur-fonciere", Tool::Select, vec![]),
         ("9-infos-batiment", Tool::Select, vec![]),
+        ("10-vue-trafic", Tool::Select, vec![]),
     ]
 }
 

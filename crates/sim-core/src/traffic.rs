@@ -1,0 +1,353 @@
+//! Trafic, lot 1 : itinéraires domicile → travail et charge des routes.
+//!
+//! - **Trajets** : chaque logement habité envoie ses actifs vers un lieu
+//!   d'emploi (commerce ou industrie livré). Le choix est déterministe :
+//!   quelques candidats tirés au sort selon les emplois, le plus proche
+//!   l'emporte (on travaille plutôt près de chez soi).
+//! - **Itinéraires** : A* sur le graphe orienté du réseau (sens uniques
+//!   respectés, routes ouvertes seulement). Coût = temps de parcours
+//!   (longueur / vitesse) + une pénalité par carrefour, en millisecondes
+//!   entières : même monde → mêmes trajets, sur toutes les machines.
+//! - **Charge** : chaque route cumule les véhicules qui l'empruntent à
+//!   l'heure de pointe, rapportés à sa capacité (voies × débit).
+//!
+//! Le travail est étalé : un balayage traite au plus [`ROUTES_PER_TICK`]
+//! trajets par tick ; la charge publiée est celle du dernier balayage complet.
+//! Un balayage repart de zéro quand le réseau change.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+
+use crate::building::{BuildingKind, Buildings};
+use crate::fixed::Fixed;
+use crate::grid::Grid;
+use crate::ids::{BuildingId, NodeId, SegmentId, TileId};
+use crate::lots::LotLayer;
+use crate::road::{Point, RoadNetwork};
+use crate::time::Tick;
+
+/// Trajets calculés par tick au plus.
+pub const ROUTES_PER_TICK: usize = 64;
+/// Pénalité de carrefour (ms).
+const JUNCTION_PENALTY_MS: u64 = 4_000;
+/// Part des actifs qui prennent la voiture à l'heure de pointe (‰).
+const CAR_SHARE_PERMILLE: u64 = 600;
+/// Débit d'une voie (véhicules / heure).
+pub const LANE_CAPACITY_PER_HOUR: u32 = 900;
+/// Candidats d'emploi tirés au sort par logement.
+const JOB_CANDIDATES: usize = 6;
+
+/// Un trajet domicile → travail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trip {
+    pub home: BuildingId,
+    pub work: BuildingId,
+    /// Véhicules à l'heure de pointe.
+    pub vehicles: u32,
+    /// Segments parcourus, dans l'ordre, avec le sens (`true` : de `a` vers `b`).
+    pub route: Vec<(SegmentId, bool)>,
+}
+
+/// État du trafic.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Traffic {
+    /// Empreinte du réseau et du bâti pour laquelle le balayage en cours vaut.
+    signature: (u32, u32, u32),
+    /// Trajets à calculer (logement, véhicules), dans l'ordre des logements.
+    pending: Vec<(BuildingId, u32)>,
+    cursor: usize,
+    /// Charge du balayage en cours, par indice de segment.
+    building_load: Vec<u32>,
+    building_trips: Vec<Trip>,
+    /// Résultat publié (dernier balayage complet).
+    load: Vec<u32>,
+    trips: Vec<Trip>,
+    /// Trajets sans itinéraire (réseau coupé) au dernier balayage.
+    unreachable: u32,
+    /// Nombre de balayages publiés (change à chaque nouvelle charge).
+    generation: u32,
+    /// Prochain balayage (hors changement du réseau) : les trajets évoluent
+    /// lentement, inutile de les recalculer en continu.
+    next_sweep: u64,
+}
+
+/// Délai entre deux balayages complets (ticks, 10 s à 20 Hz).
+const SWEEP_INTERVAL_TICKS: u64 = 200;
+
+impl Traffic {
+    /// Véhicules à l'heure de pointe sur un segment.
+    #[must_use]
+    pub fn load(&self, segment: SegmentId) -> u32 {
+        self.load.get(segment.index()).copied().unwrap_or(0)
+    }
+
+    /// Charge rapportée à la capacité (1 = saturé), 0 si inconnue.
+    #[must_use]
+    pub fn saturation(&self, network: &RoadNetwork, segment: SegmentId) -> Fixed {
+        let Some(seg) = network.segment(segment) else { return Fixed::ZERO };
+        let capacity = u32::from(seg.spec.total_lanes().max(1)) * LANE_CAPACITY_PER_HOUR;
+        Fixed::from_ratio(self.load(segment).min(i32::MAX as u32) as i32, capacity as i32)
+    }
+
+    /// Trajets du dernier balayage complet.
+    #[must_use]
+    pub fn trips(&self) -> &[Trip] {
+        &self.trips
+    }
+
+    /// Nombre de balayages publiés.
+    #[must_use]
+    pub const fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// Trajets sans itinéraire au dernier balayage.
+    #[must_use]
+    pub const fn unreachable(&self) -> u32 {
+        self.unreachable
+    }
+
+    /// Avance d'un pas : recommence si le réseau ou le bâti a changé, calcule
+    /// au plus [`ROUTES_PER_TICK`] trajets, publie la charge en fin de
+    /// balayage.
+    pub fn step(&mut self, network: &RoadNetwork, buildings: &Buildings, lots: &LotLayer, now: Tick) {
+        let open = network.segments().filter(|(_, s)| s.is_open(now)).count() as u32;
+        let signature = (network.live_segments(), open, buildings.live_count());
+        let idle = self.pending.is_empty() && self.cursor == 0;
+        if signature != self.signature || (idle && now.raw() >= self.next_sweep) {
+            self.restart(signature, network, buildings);
+            self.next_sweep = now.raw() + SWEEP_INTERVAL_TICKS;
+        }
+        if self.pending.is_empty() {
+            return;
+        }
+        let jobs = JobIndex::new(buildings, lots);
+        let mut done = 0;
+        while done < ROUTES_PER_TICK && self.cursor < self.pending.len() {
+            let (home, vehicles) = self.pending[self.cursor];
+            self.cursor += 1;
+            done += 1;
+            let Some(work) = jobs.pick(buildings, lots, home) else { continue };
+            match route(network, lots, buildings, home, work, now) {
+                Some(path) => {
+                    for (segment, _) in &path {
+                        if let Some(slot) = self.building_load.get_mut(segment.index()) {
+                            *slot = slot.saturating_add(vehicles);
+                        }
+                    }
+                    self.building_trips.push(Trip { home, work, vehicles, route: path });
+                }
+                None => self.unreachable += 1,
+            }
+        }
+        if self.cursor >= self.pending.len() && !self.pending.is_empty() {
+            // Balayage complet : on publie, et on recommence au prochain pas
+            // (les occupants évoluent).
+            self.load = std::mem::take(&mut self.building_load);
+            self.trips = std::mem::take(&mut self.building_trips);
+            self.generation = self.generation.wrapping_add(1);
+            self.pending.clear();
+            self.cursor = 0;
+        }
+    }
+
+    fn restart(&mut self, signature: (u32, u32, u32), network: &RoadNetwork, buildings: &Buildings) {
+        self.signature = signature;
+        self.pending = buildings
+            .iter()
+            .filter(|(_, b)| b.is_household() && b.complete && b.occupants > 0)
+            .map(|(id, b)| (id, ((u64::from(b.occupants) * CAR_SHARE_PERMILLE).div_ceil(1000)) as u32))
+            .collect();
+        self.cursor = 0;
+        self.building_load = vec![0; network.segment_slots()];
+        self.building_trips.clear();
+        self.unreachable = 0;
+    }
+
+    /// Charge par tuile (vue d'information) : saturation maximale des routes
+    /// qui la traversent.
+    #[must_use]
+    pub fn tile_saturation(&self, network: &RoadNetwork, width: u32, height: u32, tile_size_m: i32) -> Grid<Fixed> {
+        let mut grid = Grid::new_filled(width, height, Fixed::ZERO);
+        let mut samples = Vec::new();
+        for (id, seg) in network.segments() {
+            let value = self.saturation(network, id);
+            if value.is_zero() {
+                continue;
+            }
+            seg.curve.sample_into((seg.length_m.ceil_to_int().max(1) as u32 / 4).max(2), &mut samples);
+            for p in &samples {
+                let (x, y) = (p.x.floor_to_int() / tile_size_m, p.y.floor_to_int() / tile_size_m);
+                if x < 0 || y < 0 {
+                    continue;
+                }
+                if let Some(tile) = grid.tile_at(x as u32, y as u32) {
+                    if let Some(cell) = grid.get_mut(tile) {
+                        if *cell < value {
+                            *cell = value;
+                        }
+                    }
+                }
+            }
+        }
+        grid
+    }
+}
+
+/// Lieux d'emploi livrés, avec leurs places, pour le tirage des trajets.
+struct JobIndex {
+    /// (bâtiment, emplois cumulés).
+    cumulative: Vec<(BuildingId, u64)>,
+    total: u64,
+}
+
+impl JobIndex {
+    fn new(buildings: &Buildings, lots: &LotLayer) -> Self {
+        let mut cumulative = Vec::new();
+        let mut total = 0u64;
+        for (id, b) in buildings.iter() {
+            if b.complete && !b.is_household() && matches!(b.kind, BuildingKind::Shop | BuildingKind::Factory) && lots.at(b.tile).is_some() {
+                total += u64::from(b.capacity.max(1));
+                cumulative.push((id, total));
+            }
+        }
+        Self { cumulative, total }
+    }
+
+    /// Lieu de travail d'un logement : quelques candidats tirés selon les
+    /// emplois, le plus proche l'emporte.
+    fn pick(&self, buildings: &Buildings, lots: &LotLayer, home: BuildingId) -> Option<BuildingId> {
+        if self.total == 0 {
+            return None;
+        }
+        let from = lot_center(buildings, lots, home)?;
+        let mut best: Option<(Fixed, BuildingId)> = None;
+        for k in 0..JOB_CANDIDATES {
+            let roll = mix(u64::from(home.raw()) << 8 | k as u64) % self.total;
+            let i = self.cumulative.partition_point(|(_, c)| *c <= roll);
+            let Some(&(id, _)) = self.cumulative.get(i) else { continue };
+            let Some(to) = lot_center(buildings, lots, id) else { continue };
+            let d = from.distance(to);
+            if best.is_none_or(|(bd, bid)| d < bd || (d == bd && id.raw() < bid.raw())) {
+                best = Some((d, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+}
+
+fn lot_center(buildings: &Buildings, lots: &LotLayer, id: BuildingId) -> Option<Point> {
+    let tile: TileId = buildings.get(id)?.tile;
+    lots.at(tile).map(|l| l.center)
+}
+
+/// Mélange entier (SplitMix64) : tirages déterministes.
+fn mix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// Temps de parcours d'un segment (ms).
+fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
+    let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
+    // t (ms) = 3,6 × longueur (mm) / vitesse (km/h).
+    let millimeters = (seg.length_m.raw().max(0) as u64 * 1000) >> crate::fixed::FRAC_BITS;
+    millimeters * 36 / (10 * u64::from(seg.spec.speed_kph.max(1))) + JUNCTION_PENALTY_MS
+}
+
+/// Itinéraire d'un logement à un lieu de travail : on quitte la parcelle
+/// par sa route (vers l'un ou l'autre bout, selon les sens permis) et on
+/// arrive par la route de la parcelle d'arrivée.
+pub fn route(
+    network: &RoadNetwork,
+    lots: &LotLayer,
+    buildings: &Buildings,
+    home: BuildingId,
+    work: BuildingId,
+    now: Tick,
+) -> Option<Vec<(SegmentId, bool)>> {
+    let from_lot = lots.at(buildings.get(home)?.tile)?;
+    let to_lot = lots.at(buildings.get(work)?.tile)?;
+    let (from_seg, to_seg) = (network.segment(from_lot.segment)?, network.segment(to_lot.segment)?);
+    if !from_seg.is_open(now) || !to_seg.is_open(now) {
+        return None;
+    }
+    if from_lot.segment == to_lot.segment {
+        return Some(vec![(from_lot.segment, from_seg.spec.forward_lanes > 0)]);
+    }
+    // Départs : les bouts du segment de départ atteignables depuis la parcelle.
+    let half = travel_ms(network, from_lot.segment) / 2;
+    let mut starts: Vec<(NodeId, bool)> = Vec::new();
+    if from_seg.spec.forward_lanes > 0 {
+        starts.push((from_seg.b, true));
+    }
+    if from_seg.spec.backward_lanes > 0 {
+        starts.push((from_seg.a, false));
+    }
+    // Arrivées : bouts d'où l'on peut entrer sur le segment d'arrivée.
+    let mut goals: HashMap<u32, bool> = HashMap::new();
+    if to_seg.spec.forward_lanes > 0 {
+        goals.insert(to_seg.a.raw(), true);
+    }
+    if to_seg.spec.backward_lanes > 0 {
+        goals.insert(to_seg.b.raw(), false);
+    }
+    let target = to_lot.center;
+    // Borne inférieure admissible : la distance à vol d'oiseau à 120 km/h
+    // (30 ms par mètre).
+    let heuristic = |n: NodeId| -> u64 {
+        network.node(n).map_or(0, |node| {
+            let d = node.pos.distance(target);
+            (d.raw().max(0) as u64 * 30) >> crate::fixed::FRAC_BITS
+        })
+    };
+    let mut best: HashMap<u32, u64> = HashMap::new();
+    let mut came: HashMap<u32, (NodeId, SegmentId, bool)> = HashMap::new();
+    let mut open: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::new();
+    for (node, _) in &starts {
+        best.insert(node.raw(), half);
+        open.push(Reverse((half + heuristic(*node), node.raw())));
+    }
+    let mut reached: Option<NodeId> = None;
+    let mut expanded = 0u32;
+    while let Some(Reverse((f, raw))) = open.pop() {
+        let node = NodeId::new(raw);
+        let g = best.get(&raw).copied().unwrap_or(u64::MAX);
+        if f > g + heuristic(node) {
+            continue; // entrée périmée
+        }
+        if goals.contains_key(&raw) {
+            reached = Some(node);
+            break;
+        }
+        expanded += 1;
+        if expanded > 50_000 {
+            return None;
+        }
+        for edge in network.neighbors(node) {
+            let Some(seg) = network.segment(edge.segment) else { continue };
+            if !seg.is_open(now) || edge.segment == to_lot.segment {
+                continue;
+            }
+            let cost = g + travel_ms(network, edge.segment);
+            let next = edge.to.raw();
+            if best.get(&next).is_none_or(|b| cost < *b) {
+                best.insert(next, cost);
+                came.insert(next, (node, edge.segment, edge.from == seg.a));
+                open.push(Reverse((cost + heuristic(edge.to), next)));
+            }
+        }
+    }
+    let end = reached?;
+    let mut path = vec![(to_lot.segment, goals[&end.raw()])];
+    let mut cur = end;
+    while let Some(&(prev, seg, forward)) = came.get(&cur.raw()) {
+        path.push((seg, forward));
+        cur = prev;
+    }
+    path.push((from_lot.segment, starts.iter().find(|(n, _)| *n == cur).is_none_or(|(_, f)| *f)));
+    path.reverse();
+    Some(path)
+}

@@ -62,6 +62,7 @@ pub mod rng;
 pub mod spline;
 pub mod terrain;
 pub mod time;
+pub mod traffic;
 pub mod world;
 pub mod worldgen;
 pub mod zoning;
@@ -82,6 +83,7 @@ pub use road::{EdgeRef, Point, RoadClass, RoadError, RoadNetwork, RoadSegment, R
 pub use spline::BezierCubic;
 pub use rng::Pcg32;
 pub use terrain::Terrain;
+pub use traffic::{Traffic, Trip};
 pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use world::{SimConfig, SimEvent, TickReport, World};
 pub use worldgen::{RiverParams, WorldGen, WorldGenParams};
