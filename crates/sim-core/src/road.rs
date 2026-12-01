@@ -172,6 +172,29 @@ impl RoadSpec {
         base + per_m * lanes.div_ceil(2) * length_m.ceil_to_int().max(0) as u64
     }
 
+    /// Demi-largeur de l'emprise (chaussée, terre-plein, bandes, trottoir),
+    /// en mètres : là où commencent les parcelles. Même profil que le rendu
+    /// (`roads::Profile`).
+    #[must_use]
+    pub fn reach_m(self) -> Fixed {
+        // (voie, terre-plein, bande intérieure, bande extérieure, trottoir) en mm.
+        let two_way = self.forward_lanes > 0 && self.backward_lanes > 0;
+        let (lane, median, inner, outer, walk) = match self.class {
+            RoadClass::Gravel => (2_750, 0, 0, 400, 0),
+            RoadClass::Street => (3_250, 0, 0, 0, 2_000),
+            RoadClass::Avenue => (3_500, 0, 0, 0, 2_500),
+            RoadClass::Boulevard => (3_500, 4_000, 300, 0, 3_000),
+            RoadClass::Highway => (3_750, if two_way { 1_200 } else { 0 }, if two_way { 750 } else { 1_000 }, 2_500, 0),
+        };
+        let half_mm = if two_way {
+            let side = i64::from(self.forward_lanes.max(self.backward_lanes));
+            median / 2 + inner + side * lane + outer
+        } else {
+            i64::from(self.total_lanes()) * lane / 2 + inner.max(outer)
+        };
+        Fixed::from_raw((half_mm + walk) * crate::fixed::ONE_RAW / 1_000)
+    }
+
     #[must_use]
     pub const fn total_lanes(self) -> u8 {
         self.forward_lanes + self.backward_lanes

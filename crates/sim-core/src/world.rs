@@ -30,6 +30,7 @@ use crate::land_value::{LandValueLayer, LandValueParams};
 use crate::metrics::{Overlay, Snapshot};
 use crate::population::Census;
 use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
+use crate::spline::BezierCubic;
 use crate::rng::Pcg32;
 use crate::terrain::Terrain;
 use crate::time::{Calendar, Tick};
@@ -112,8 +113,10 @@ impl Default for SimConfig {
     fn default() -> Self {
         Self {
             tick_hz: 20,
-            ticks_per_day: 1200,
-            days_per_month: 30,
+            // Une journée = 6 min à vitesse 1× (cycle jour/nuit lisible) ;
+            // mois de 5 jours = 30 min : le budget garde son rythme.
+            ticks_per_day: 7_200,
+            days_per_month: 5,
             tile_size_m: crate::TILE_SIZE_M,
             max_slope_cm: 400,
             road_access_radius_tiles: 2,
@@ -257,6 +260,8 @@ pub struct World {
     /// seulement quand le zonage, une démolition ou la desserte changent.
     growth_candidates: [Vec<u32>; 3],
     growth_candidates_dirty: bool,
+    /// Parcelles alignées sur les routes (reconstruites avec la desserte).
+    lots: crate::lots::LotLayer,
     growth_cursor: [usize; 3],
     population_cursor: usize,
     events: Vec<SimEvent>,
@@ -321,6 +326,7 @@ impl World {
             commands: VecDeque::new(),
             growth_candidates: [Vec::new(), Vec::new(), Vec::new()],
             growth_candidates_dirty: false,
+            lots: crate::lots::LotLayer::default(),
             growth_cursor: [0; 3],
             population_cursor: 0,
             events: Vec::new(),
@@ -388,6 +394,12 @@ impl World {
     #[must_use]
     pub const fn buildings(&self) -> &Buildings {
         &self.buildings
+    }
+
+    /// Parcelles alignées sur les routes.
+    #[must_use]
+    pub const fn lots(&self) -> &crate::lots::LotLayer {
+        &self.lots
     }
 
     #[must_use]
@@ -642,7 +654,12 @@ impl World {
             self.events.push(SimEvent::CommandRejected { error: CommandError::Road(RoadError::SelfLoop) });
             return;
         }
-        let Some(curve) = self.roads.curve_between(a, b) else { return };
+        // La route suit les tangentes de *la commande* : un nœud existant
+        // garde sa poignée pour ses routes, mais une branche qui s'y raccorde
+        // n'en hérite pas (sinon elle arriverait le long de la route courbe
+        // au lieu de la croiser).
+        let (Some(na), Some(nb)) = (self.roads.node(a).copied(), self.roads.node(b).copied()) else { return };
+        let curve = BezierCubic::from_handles(na.pos, from_handle, nb.pos, to_handle);
         // Croisements : chaque route croisée est coupée et la nouvelle route
         // passe par le nœud commun (vrai carrefour). Les autoroutes ne
         // croisent rien à niveau (ponts à venir).
@@ -661,7 +678,14 @@ impl World {
                 let Some((seg, t_seg, t_new)) = next else { break };
                 let p = curve.eval(t_new);
                 let Some(s) = self.roads.segment(seg).copied() else { break };
-                let near = [s.a, s.b].into_iter().find(|n| pos(*n, &self.roads).is_some_and(|q| q.distance(p) <= attach));
+                // Un carrefour existant tout proche sur la route croisée : on
+                // s'y rattache (deux carrefours à quelques mètres l'un de
+                // l'autre n'ont pas la place de leurs arrondis).
+                let merge = Self::JUNCTION_MERGE_M;
+                let near = [s.a, s.b]
+                    .into_iter()
+                    .filter(|n| pos(*n, &self.roads).is_some_and(|q| q.distance(p) <= merge))
+                    .min_by_key(|n| pos(*n, &self.roads).map_or(Fixed::from_int(i32::MAX / 2), |q| q.distance(p)).raw());
                 let node = match near {
                     Some(n) => n,
                     None => match self.roads.split_segment(seg, t_seg) {
@@ -692,7 +716,23 @@ impl World {
                 done = t1;
                 head
             };
-            let result = if straight || chain.len() == 2 { self.roads.connect(n0, n1, spec) } else { self.roads.connect_curve(n0, n1, spec, piece) };
+            // Le morceau commence et finit exactement sur ses nœuds (un
+            // carrefour rattaché peut être à quelques mètres du croisement).
+            let piece = match (self.roads.node(n0).map(|n| n.pos), self.roads.node(n1).map(|n| n.pos)) {
+                (Some(q0), Some(q1)) => {
+                    let (d0, d1) = (Point::new(q0.x - piece.p0.x, q0.y - piece.p0.y), Point::new(q1.x - piece.p1.x, q1.y - piece.p1.y));
+                    BezierCubic {
+                        p0: q0,
+                        c0: Point::new(piece.c0.x + d0.x, piece.c0.y + d0.y),
+                        c1: Point::new(piece.c1.x + d1.x, piece.c1.y + d1.y),
+                        p1: q1,
+                    }
+                }
+                _ => piece,
+            };
+            // Géométrie imposée (celle de la commande), même droite : le
+            // nœud d'arrivée peut porter la poignée d'une autre route.
+            let result = self.roads.connect_curve(n0, n1, spec, if straight { BezierCubic::straight(piece.p0, piece.p1) } else { piece });
             match result {
                 Ok(segment) => built.push(segment),
                 Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Road(error) }),
@@ -710,6 +750,10 @@ impl World {
         self.roads.ensure_topology();
         self.road_access_dirty = true;
     }
+
+    /// Un croisement à moins de cette distance d'un carrefour existant de la
+    /// route croisée s'y rattache (m).
+    const JUNCTION_MERGE_M: Fixed = Fixed::from_int(12);
 
     /// Distance d'accroche d'un bout de route sur une route existante (m).
     const ATTACH_RADIUS_M: Fixed = Fixed::from_int(2);
@@ -770,6 +814,7 @@ impl World {
             self.config.tile_size_m,
             self.tick,
         );
+        self.lots = crate::lots::LotLayer::build(&self.roads, width, height, self.config.tile_size_m);
         self.road_access_dirty = false;
         self.growth_candidates_dirty = true;
     }
@@ -885,8 +930,12 @@ impl World {
                 continue;
             };
             let tile = TileId::new(index as u32);
+            // On ne bâtit que sur une tuile qui porte une parcelle (alignée
+            // sur sa route).
+            // Desservie par sa propre route, une fois celle-ci ouverte.
+            let served = self.lots.at(tile).is_some_and(|lot| self.roads.segment(lot.segment).is_some_and(|s| s.is_open(self.tick)));
             if self.buildings.at(tile).is_none()
-                && self.road_access.get(index).copied().unwrap_or(false)
+                && served
                 && self.terrain.is_buildable(tile, self.config.max_slope_cm)
             {
                 self.growth_candidates[zone_index].push(index as u32);
@@ -934,15 +983,13 @@ impl World {
                 };
                 self.growth_cursor[zone_index] = position + 1;
                 let tile = TileId::new(raw);
-                let cursor = raw as usize;
-
                 if self.zoning.get(tile) != Some(zone) {
                     continue;
                 }
                 if self.buildings.at(tile).is_some() {
                     continue;
                 }
-                if !self.road_access.get(cursor).copied().unwrap_or(false) {
+                if !self.lots.at(tile).is_some_and(|lot| self.roads.segment(lot.segment).is_some_and(|s| s.is_open(self.tick))) {
                     continue;
                 }
                 if !self.terrain.is_buildable(tile, self.config.max_slope_cm) {
@@ -1138,13 +1185,15 @@ mod tests {
             to: Point::new(m(22), m(10)),
             spec: crate::road::RoadSpec::TWO_WAY,
         });
-        for (rows, zone) in [
-            ((11, 12), ZoneType::Residential),
-            ((9, 9), ZoneType::Commercial),
-            ((8, 8), ZoneType::Industrial),
+        // Un seul rang de parcelles de chaque côté : logements au nord,
+        // commerces et industrie côte à côte au sud.
+        for (x0, x1, rows, zone) in [
+            (2, 21, (11, 12), ZoneType::Residential),
+            (2, 11, (9, 9), ZoneType::Commercial),
+            (12, 21, (9, 9), ZoneType::Industrial),
         ] {
             world.queue(Command::ZoneRect {
-                rect: Rect::new(2, rows.0, 21, rows.1),
+                rect: Rect::new(x0, rows.0, x1, rows.1),
                 zone,
             });
         }

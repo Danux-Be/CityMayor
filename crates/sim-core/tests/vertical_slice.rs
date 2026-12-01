@@ -462,13 +462,13 @@ fn long_run_keeps_every_invariant() {
 
 #[test]
 fn growth_scales_to_a_million_inhabitant_map() {
-    // Échelle cible : 256×256 tuiles (4,1 km²), routes tous les 6 rangs, deux
-    // rangs zonés de chaque côté. On vérifie que la loi de croissance composée
+    // Échelle cible : 256×256 tuiles (4,1 km²), avenues tous les 8 rangs,
+    // deux rangs zonés de chaque côté, au-delà de l'emprise (trottoirs). On vérifie que la loi de croissance composée
     // peuple réellement une carte de cette taille, et que les budgets de tick
     // tiennent (aucune assertion de temps : le CI n'est pas une machine de jeu).
     let mut world = World::new(instant_roads(), 11, Terrain::flat(256, 256));
-    for row in 0..42u32 {
-        let y = 6 + row * 6;
+    for row in 0..31u32 {
+        let y = 6 + row * 8;
         world.queue(Command::BuildRoad {
             from: p(4, y as i32),
             to: p(252, y as i32),
@@ -477,14 +477,15 @@ fn growth_scales_to_a_million_inhabitant_map() {
         // Mixte : 2 rangs de logements, 1 de commerces, 1 d'industrie. Un
         // zonage 100 % résidentiel stagne par construction (pas d'emplois →
         // pas de demande R) : c'est la règle RCI, pas un bug.
-        for (band, zone) in [
-            (y + 1, ZoneType::Residential),
-            (y + 2, ZoneType::Residential),
-            (y - 1, ZoneType::Commercial),
-            (y - 2, ZoneType::Industrial),
+        // Un seul rang de parcelles de chaque côté : logements au nord,
+        // commerces et industrie côte à côte au sud.
+        for (x0, x1, band, zone) in [
+            (4, 252, y + 2, ZoneType::Residential),
+            (4, 140, y - 2, ZoneType::Commercial),
+            (141, 252, y - 2, ZoneType::Industrial),
         ] {
             world.queue(Command::ZoneRect {
-                rect: Rect::new(4, band, 252, band),
+                rect: Rect::new(x0, band, x1, band),
                 zone,
             });
         }
@@ -502,7 +503,7 @@ fn growth_scales_to_a_million_inhabitant_map() {
         s.population
     );
     assert!(s.buildings > 9_000, "bâtiments: {}", s.buildings);
-    assert_eq!(s.road_segments, 42);
+    assert_eq!(s.road_segments, 31);
     assert!(s.population <= s.housing_capacity, "occupants > capacité");
     assert!(s.jobs > 10_000, "emplois: {}", s.jobs);
     assert!(s.vacancy < Fixed::from_permille(100), "vacance: {}", s.vacancy);

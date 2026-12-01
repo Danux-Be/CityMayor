@@ -77,6 +77,13 @@ pub fn densify(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
 /// passage supérieur `(abscisse, hauteur minimale de chaussée)`.
 #[must_use]
 pub fn profile(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f32, above: &[(f32, f32)]) -> (Vec<[f32; 3]>, Vec<Structure>) {
+    profile_pinned(world, plan, spec, lift, above, [None, None])
+}
+
+/// Comme [`profile`], avec la hauteur imposée aux bouts (`Some`) : une
+/// route qui entre dans un rond-point arrive à son niveau.
+#[must_use]
+pub fn profile_pinned(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f32, above: &[(f32, f32)], ends: [Option<f32>; 2]) -> (Vec<[f32; 3]>, Vec<Structure>) {
     let n = plan.len();
     let mut s = Vec::with_capacity(n);
     let mut acc = 0.0;
@@ -89,7 +96,13 @@ pub fn profile(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f32, abov
     let ground: Vec<f32> = plan.iter().map(|p| ground_altitude_m(world, p[0], p[1])).collect();
     let water_level = sim_core::terrain::WATER_LEVEL_CM as f32 / 100.0;
     let wet: Vec<bool> = ground.iter().map(|g| *g < water_level + 0.3).collect();
-    let h: Vec<f32> = ground.iter().map(|g| g.max(water_level) + lift).collect();
+    let mut h: Vec<f32> = ground.iter().map(|g| g.max(water_level) + lift).collect();
+    if let Some(y) = ends[0] {
+        h[0] = y;
+    }
+    if let (Some(y), Some(last)) = (ends[1], h.last_mut()) {
+        *last = y;
+    }
     let g = max_grade(spec);
 
     // Contraintes dures : tirant d'air et passages supérieurs.

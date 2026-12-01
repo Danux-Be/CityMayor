@@ -18,6 +18,8 @@
 //! - Le rendu est en **mètres, Y vers le haut**. La simulation est en 2D
 //!   (`Point { x, y }` = plan du sol) : la conversion se fait ici, une fois.
 
+use std::collections::HashMap;
+
 use sim_core::{
     tile_center_m, BuildingKind, Command, Fixed, Point, Rect, RoadSpec, SimConfig, World,
     WorldGenParams, ZoneType,
@@ -260,7 +262,7 @@ impl DemoPlan {
             }
         }
         let (d, spec) = best?;
-        if !(5.0..=28.0).contains(&d) || spec.class == sim_core::RoadClass::Highway {
+        if !(0.0..=28.0).contains(&d) || spec.class == sim_core::RoadClass::Highway {
             return None;
         }
         let major = matches!(spec.class, sim_core::RoadClass::Boulevard | sim_core::RoadClass::Avenue);
@@ -433,6 +435,37 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     marks
 }
 
+/// Nœuds de carrefour à inspecter (`CITYMAYOR_NODES`) : tous les nœuds
+/// de trois bras ou plus, et les coudes, avec leur description.
+#[must_use]
+pub fn junction_nodes(world: &World) -> Vec<(String, [f32; 3])> {
+    let roads = world.roads();
+    let mut out = Vec::new();
+    for (id, node) in roads.nodes() {
+        let segs: Vec<_> = roads.segments().filter(|(_, s)| s.a == id || s.b == id).map(|(_, s)| s).collect();
+        if segs.len() < 2 {
+            continue;
+        }
+        if segs.len() == 2 && segs[0].spec == segs[1].spec {
+            // Continuité sans changement de type : seulement si coude.
+            let dir = |s: &sim_core::RoadSegment| {
+                let d = if s.a == id { s.curve.derivative(Fixed::ZERO) } else { let d = s.curve.derivative(Fixed::ONE); sim_core::Point::new(-d.x, -d.y) };
+                let l = (d.x.to_f32().powi(2) + d.y.to_f32().powi(2)).sqrt().max(1e-4);
+                [d.x.to_f32() / l, d.y.to_f32() / l]
+            };
+            let (a, b) = (dir(segs[0]), dir(segs[1]));
+            if a[0] * b[0] + a[1] * b[1] < -0.94 {
+                continue;
+            }
+        }
+        let mut kinds: Vec<String> = segs.iter().map(|s| format!("{:?}", s.spec.class).to_lowercase()).collect();
+        kinds.sort();
+        let (x, z) = (node.pos.x.to_f32(), node.pos.y.to_f32());
+        out.push((format!("n{}-{}", id.raw(), kinds.join("-")), [x, altitude_at(world, x, z), z]));
+    }
+    out
+}
+
 /// Bloc de bâtiment prêt à être instancié (boîte alignée sur les axes).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuildingBlock {
@@ -535,7 +568,7 @@ pub fn buildings(world: &World) -> Vec<BuildingBlock> {
 /// Rubans de chaussée, un par segment routier.
 #[must_use]
 pub fn roads(world: &World) -> Vec<RoadStrip> {
-    use crate::profile::{cross, densify, profile, OVERPASS_CLEARANCE_M};
+    use crate::profile::{cross, densify, OVERPASS_CLEARANCE_M};
     // Plans (axe au sol, densifié) de chaque segment.
     let mut plans = Vec::with_capacity(world.roads().live_segments() as usize);
     for (id, segment) in world.roads().segments() {
@@ -551,6 +584,21 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
     let mut order: Vec<usize> = (0..plans.len()).collect();
     order.sort_by_key(|&k| plans[k].0.spec.class == sim_core::RoadClass::Highway);
     let mut done: Vec<Option<RoadStrip>> = vec![None; plans.len()];
+    // Ronds-points plats : un niveau par anneau (moyenne du sol sous ses
+    // nœuds), imposé à l'anneau et aux bouts des routes qui y entrent.
+    let mut ring_level: HashMap<u32, f32> = HashMap::new();
+    for ring in world.roads().roundabouts() {
+        let heights: Vec<f32> = ring
+            .nodes
+            .iter()
+            .filter_map(|n| world.roads().node(*n))
+            .map(|n| altitude_at(world, n.pos.x.to_f32(), n.pos.y.to_f32()).max(0.0) + ROAD_LIFT_M)
+            .collect();
+        let level = heights.iter().sum::<f32>() / heights.len().max(1) as f32;
+        for n in &ring.nodes {
+            ring_level.insert(n.raw(), level);
+        }
+    }
     for k in order {
         let (segment, plan) = &plans[k];
         let mut above = Vec::new();
@@ -572,7 +620,14 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
                 s += len;
             }
         }
-        let (points, structure) = profile(world, plan, segment.spec, ROAD_LIFT_M, &above);
+        let ends = [ring_level.get(&segment.a.raw()).copied(), ring_level.get(&segment.b.raw()).copied()];
+        let (points, structure) = if let (Some(ya), Some(yb)) = (ends[0], ends[1]) {
+            // Tronçon d'anneau : plat.
+            let _ = yb;
+            (plan.iter().map(|p| [p[0], ya, p[1]]).collect(), vec![crate::profile::Structure::Ground; plan.len()])
+        } else {
+            crate::profile::profile_pinned(world, plan, segment.spec, ROAD_LIFT_M, &above, ends)
+        };
         let ring_center = world
             .roads()
             .roundabouts()
