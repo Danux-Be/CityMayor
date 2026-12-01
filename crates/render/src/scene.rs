@@ -35,7 +35,8 @@ pub const DEMO_MAP_TILES: u32 = 256;
 /// traversent les avenues (vrais carrefours) ; une autoroute au nord reliée
 /// au rond-point ; un chemin vers la campagne. Le zonage suit les routes :
 /// commerces le long des grands axes, logements derrière, industrie à
-/// l'ouest. La ville tient sur la rive ouest du fleuve (pas encore de ponts).
+/// l'ouest. Le boulevard, une rue et l'autoroute franchissent le fleuve
+/// en pont vers un quartier de la rive est.
 /// Le réseau initial est livré ouvert ; [`demo_road_works`] ouvre ensuite un
 /// chantier. Vit ici (sans Bevy) pour être testé.
 #[must_use]
@@ -53,7 +54,8 @@ pub fn demo_city() -> World {
     world.queue(Command::BuildRoundabout { center: ring, radius_m: Fixed::from_int(DEMO_ROUNDABOUT_RADIUS_M), spec: RoadSpec::ONE_WAY });
     plan.ring = Some(([tile_m(cx), tile_m(cy)], DEMO_ROUNDABOUT_RADIUS_M as f32));
     plan.road(&mut world, &[[14.0, 55.0], [32.0, 61.0], [52.0, 56.0], [cx - r_tiles, cy]], RoadSpec::BOULEVARD);
-    plan.road(&mut world, &[[cx + r_tiles, cy], [90.0, 62.0], [108.0, 57.0]], RoadSpec::BOULEVARD);
+    // Le boulevard franchit le fleuve (pont) vers le quartier de la rive est.
+    plan.road(&mut world, &[[cx + r_tiles, cy], [90.0, 62.0], [108.0, 57.0], [150.0, 60.0], [172.0, 55.0]], RoadSpec::BOULEVARD);
 
     // --- avenues et rues en biais, du nord au sud, coupant le boulevard.
     let west = plan.road(&mut world, &[[20.0, 24.0], [25.0, 58.0], [19.0, 96.0]], RoadSpec::TWO_WAY);
@@ -71,6 +73,18 @@ pub fn demo_city() -> World {
         plan.road(&mut world, &[a, [38.0, y + wave], [60.0, y - wave], [86.0, y + wave], b], spec);
     }
 
+    // --- rive est : une rue nord-sud, deux rues en travers, et un second
+    // pont plus au sud.
+    let far = plan.road(&mut world, &[[148.0, 30.0], [152.0, 58.0], [147.0, 96.0]], RoadSpec::TWO_WAY);
+    for y in [42.0f32, 76.0] {
+        if let Some(a) = at_row(&far, y) {
+            plan.road(&mut world, &[a, [160.0, y + 2.0], [174.0, y - 1.0]], RoadSpec::TWO_WAY);
+        }
+    }
+    if let (Some(a), Some(b)) = (at_row(&east, 88.0), at_row(&far, 88.0)) {
+        plan.road(&mut world, &[a, [128.0, 90.0], b], RoadSpec::TWO_WAY);
+    }
+
     // --- chemin vers la campagne, au sud-est.
     plan.road(&mut world, &[[19.0, 96.0], [11.0, 106.0], [14.0, 118.0]], RoadSpec::GRAVEL);
 
@@ -79,7 +93,13 @@ pub fn demo_city() -> World {
     let hy = DEMO_HIGHWAY_ROW;
     let at = |x: u32, y: u32| Point::new(tile_center_m(x as i32), tile_center_m(y as i32));
     let ring_x = cx as u32;
-    for (x0, x1) in dry_runs(&world, hy) {
+    let runs = dry_runs(&world, hy);
+    // Une seule autoroute d'ouest en est : elle franchit le fleuve en pont.
+    let whole: Vec<(u32, u32)> = match (runs.first(), runs.last()) {
+        (Some(first), Some(last)) => vec![(first.0, last.1)],
+        _ => Vec::new(),
+    };
+    for (x0, x1) in whole {
         let east_end = x1.saturating_sub(DEMO_HIGHWAY_WORKS_TILES).max(x0 + 8);
         if ring_x > x0 && ring_x < east_end {
             world.queue(Command::BuildRoad { from: at(x0, hy), to: at(ring_x, hy), spec: RoadSpec::HIGHWAY });
@@ -181,8 +201,9 @@ impl DemoPlan {
                     [w[0] * a[0] + w[1] * c0[0] + w[2] * c1[0] + w[3] * b[0], w[0] * a[1] + w[1] * c0[1] + w[2] * c1[1] + w[3] * b[1]]
                 })
                 .collect();
-            let wet = samples.iter().any(|q| !dry_tile(world, (q[0] / TILE_M) as u32, (q[1] / TILE_M) as u32));
-            if wet {
+            // Les bouts sur la terre ferme ; entre les deux, un pont.
+            let wet = |q: [f32; 2]| !dry_tile(world, (q[0] / TILE_M) as u32, (q[1] / TILE_M) as u32);
+            if wet(a) || wet(b) {
                 continue;
             }
             let fixed = |v: f32| Fixed::from_raw((f64::from(v) * 65_536.0).round() as i64);
@@ -205,8 +226,10 @@ impl DemoPlan {
                     world.queue(Command::ZoneRect { rect: Rect::new(x0, y, end, y), zone });
                 }
             };
-            for x in 8..116u32 {
-                let zone = self.zone_at([tile_m(x as f32), tile_m(y as f32)], x);
+            for x in 8..186u32 {
+                // Pas de bâti sur la berge (sous les rampes des ponts).
+                let bank = (x.saturating_sub(4)..=x + 4).any(|bx| (y.saturating_sub(4)..=y + 4).any(|by| !dry_tile(world, bx, by)));
+                let zone = if bank { None } else { self.zone_at([tile_m(x as f32), tile_m(y as f32)], x) };
                 match (zone, run) {
                     (Some(z), Some((_, current))) if z == current => {}
                     (Some(z), _) => {
@@ -216,7 +239,7 @@ impl DemoPlan {
                     (None, _) => flush(world, &mut run, x - 1),
                 }
             }
-            flush(world, &mut run, 115);
+            flush(world, &mut run, 185);
         }
     }
 
@@ -381,6 +404,12 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     if let Some((_, s)) = world.roads().segments().find(|(_, s)| s.spec == RoadSpec::ONE_WAY_SINGLE) {
         marks.push(("sens-unique", mid(s)));
     }
+    // Pont : le premier point de boulevard au-dessus de l'eau.
+    if let Some(p) = roads(world).iter().filter(|s| s.spec == RoadSpec::BOULEVARD).find_map(|s| {
+        s.points.iter().zip(&s.structure).find(|(p, k)| **k == crate::profile::Structure::Bridge && altitude_at(world, p[0], p[2]) < 0.0).map(|(p, _)| *p)
+    }) {
+        marks.push(("pont", p));
+    }
     // Carrefours : un croisement de rues, un carrefour de grande artère.
     let degree = |node: sim_core::NodeId, big: bool| {
         world
@@ -437,6 +466,8 @@ pub struct RoadStrip {
     pub progress: f32,
     /// Centre du rond-point si ce segment appartient à un anneau.
     pub ring_center: Option<[f32; 2]>,
+    /// Nature de chaque point : au sol, pont ou tunnel (`profile`).
+    pub structure: Vec<crate::profile::Structure>,
 }
 
 /// Maillage de terrain prêt à téléverser.
@@ -504,35 +535,61 @@ pub fn buildings(world: &World) -> Vec<BuildingBlock> {
 /// Rubans de chaussée, un par segment routier.
 #[must_use]
 pub fn roads(world: &World) -> Vec<RoadStrip> {
-    let mut strips = Vec::with_capacity(world.roads().live_segments() as usize);
+    use crate::profile::{cross, densify, profile, OVERPASS_CLEARANCE_M};
+    // Plans (axe au sol, densifié) de chaque segment.
+    let mut plans = Vec::with_capacity(world.roads().live_segments() as usize);
     for (id, segment) in world.roads().segments() {
-        let Some(polyline) = world.roads().segment_polyline(id, segment.curve.suggested_steps())
-        else {
+        let Some(polyline) = world.roads().segment_polyline(id, segment.curve.suggested_steps()) else {
             continue;
         };
-        let points = polyline
-            .iter()
-            .map(|p| {
-                let x = p.x.to_f32();
-                let z = p.y.to_f32();
-                [x, altitude_at(world, x, z) + ROAD_LIFT_M, z]
-            })
-            .collect();
+        let flat: Vec<[f32; 2]> = polyline.iter().map(|p| [p.x.to_f32(), p.y.to_f32()]).collect();
+        plans.push((segment, densify(&flat)));
+    }
+    // Routes ordinaires d'abord, puis les autoroutes : elles passent
+    // au-dessus des routes qu'elles croisent sans carrefour.
+    let mut strips: Vec<RoadStrip> = Vec::with_capacity(plans.len());
+    let mut order: Vec<usize> = (0..plans.len()).collect();
+    order.sort_by_key(|&k| plans[k].0.spec.class == sim_core::RoadClass::Highway);
+    let mut done: Vec<Option<RoadStrip>> = vec![None; plans.len()];
+    for k in order {
+        let (segment, plan) = &plans[k];
+        let mut above = Vec::new();
+        if segment.spec.class == sim_core::RoadClass::Highway {
+            let mut s = 0.0;
+            for w in plan.windows(2) {
+                let len = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
+                for other in done.iter().flatten().filter(|o| o.spec.class != sim_core::RoadClass::Highway) {
+                    if other.nodes.contains(&segment.a.raw()) || other.nodes.contains(&segment.b.raw()) {
+                        continue;
+                    }
+                    for v in other.points.windows(2) {
+                        if let Some((t, u)) = cross(w[0], w[1], [v[0][0], v[0][2]], [v[1][0], v[1][2]]) {
+                            let y = v[0][1] + (v[1][1] - v[0][1]) * u;
+                            above.push((s + len * t, y + OVERPASS_CLEARANCE_M));
+                        }
+                    }
+                }
+                s += len;
+            }
+        }
+        let (points, structure) = profile(world, plan, segment.spec, ROAD_LIFT_M, &above);
         let ring_center = world
             .roads()
             .roundabouts()
             .iter()
             .find(|r| r.nodes.contains(&segment.a) && r.nodes.contains(&segment.b))
             .map(|r| [r.center.x.to_f32(), r.center.y.to_f32()]);
-        strips.push(RoadStrip {
+        done[k] = Some(RoadStrip {
             points,
             half_width_m: crate::roads::Profile::of(segment.spec).half_width(),
             spec: segment.spec,
             nodes: [segment.a.raw(), segment.b.raw()],
             progress: segment.construction_progress(world.current_tick()).to_f32(),
             ring_center,
+            structure,
         });
     }
+    strips.extend(done.into_iter().flatten());
     strips
 }
 

@@ -1205,16 +1205,16 @@ fn update_overlay(
 fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f32; 2], spec: RoadSpec) -> RoadStrip {
     let c0 = [from[0] + fh[0], from[1] + fh[1]];
     let c1 = [to[0] - th[0], to[1] - th[1]];
-    let points = (0..=24)
+    let plan: Vec<[f32; 2]> = (0..=24)
         .map(|k| {
             let t = k as f32 / 24.0;
             let u = 1.0 - t;
             let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-            let x = w[0] * from[0] + w[1] * c0[0] + w[2] * c1[0] + w[3] * to[0];
-            let z = w[0] * from[1] + w[1] * c0[1] + w[2] * c1[1] + w[3] * to[1];
-            [x, ground_altitude_m(world, x, z) + 0.9, z]
+            [w[0] * from[0] + w[1] * c0[0] + w[2] * c1[0] + w[3] * to[0], w[0] * from[1] + w[1] * c0[1] + w[2] * c1[1] + w[3] * to[1]]
         })
         .collect();
+    // Même profil que la route construite : le fantôme montre le pont.
+    let (points, structure) = crate::profile::profile(world, &crate::profile::densify(&plan), spec, 0.9, &[]);
     RoadStrip {
         points,
         half_width_m: roads::Profile::of(spec).half_width(),
@@ -1222,6 +1222,7 @@ fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f
         nodes: [u32::MAX - 1, u32::MAX],
         progress: 1.0,
         ring_center: None,
+        structure,
     }
 }
 
@@ -1256,13 +1257,14 @@ fn update_ghost(
             if let Ok(segments) = network.add_roundabout(point, Fixed::from_int(*radius_m as i32), *spec) {
                 for id in segments {
                     let Some(polyline) = network.segment_polyline(id, 8) else { continue };
-                    let points = polyline
+                    let points: Vec<[f32; 3]> = polyline
                         .iter()
                         .map(|p| {
                             let (x, z) = (p.x.to_f32(), p.y.to_f32());
                             [x, ground_altitude_m(world, x, z) + 0.9, z]
                         })
                         .collect();
+                    let n = points.len();
                     strips.push(RoadStrip {
                         points,
                         half_width_m: roads::Profile::of(*spec).half_width(),
@@ -1270,6 +1272,7 @@ fn update_ghost(
                         nodes: [u32::MAX - 1 - id.raw(), u32::MAX - 2 - id.raw()],
                         progress: 1.0,
                         ring_center: None,
+                        structure: vec![crate::profile::Structure::Ground; n],
                     });
                 }
             }

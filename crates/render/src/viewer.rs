@@ -1584,7 +1584,9 @@ pub(crate) struct Tour {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 10] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 12] = [
+    ("pont", 0.6, 0.22, 110.0),
+    ("pont-dessous", 2.2, 0.08, 70.0),
     ("feux", 1.57, 0.32, 30.0),
     ("stop", 4.71, 0.32, 30.0),
     ("carrefour", 0.6, 0.55, 45.0),
@@ -1615,6 +1617,7 @@ impl Tour {
             let key = match name {
                 "carrefour-rasant" | "stop" => "carrefour",
                 "feux" => "carrefour-artere",
+                "pont-dessous" => "pont",
                 _ => name,
             };
             if let Some((_, p)) = marks.iter().find(|(n, _)| *n == key) {
