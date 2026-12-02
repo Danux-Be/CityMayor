@@ -11,3 +11,4 @@ tools/blender/sources/urban/
 
 # packs de véhicules d'origine (75 Mo, voir tools/blender/sources/vehicles/README.md)
 tools/blender/sources/vehicles/packs.blend
+__pycache__/

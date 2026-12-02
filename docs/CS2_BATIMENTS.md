@@ -57,14 +57,24 @@ de 8 m n'est confirmée que pour le premier jeu ; c'est celle de CityMayor.
 | Principe | Dans CityMayor |
 |---|---|
 | Peu de familles, beaucoup de déclinaisons | 12 familles, 153 bâtiments (`make_catalog.py`) |
+| Coins de rue gauche et droit | 62 bâtiments d'angle (`make_corners.py`) à deux façades, retournés pour l'autre côté ; la parcelle du coin réunit ses voisines des deux rues et va jusqu'aux deux trottoirs (`corners.rs`). Pas d'angle industriel |
 | Parcelles de 1 à 6 cases | 1 à 4 cases, parcelles voisines réunies au rendu |
 | Trois paliers visuels | trois richesses (0, 1, 2) |
 | Masque de couleur | teinte par bâtiment (enduits, bardages) |
 | Niveau lointain très léger | de près environ 1 230 sommets, au loin environ 120 |
 | Fenêtres à part | vitres repérées par leur rugosité, allumées la nuit |
 
-Non repris : coins de rue, thèmes au choix, profondeurs déclinées, véritable zone
+Non repris : thèmes au choix, profondeurs déclinées, véritable zone
 de bureaux (les bureaux naissent dans les zones commerciales de forte valeur).
+
+## Bâtiments de services
+
+Comme dans Cities: Skylines II, le joueur les pose au bord d'une route ; ils ont
+une grande parcelle aménagée (cour, stationnement, véhicules, clôture, arbres) et
+un pictogramme propre à leur métier. `make_services.py` en modèle 55, de 2 × 2
+cases (château d'eau) à 14 × 12 (centrale nucléaire), formes originales. Le nom
+`service.<genre>.<largeur>.<profondeur>.<sol>` les relie à `ServiceKind`. Non
+repris : agrandissements, bâtiments emblématiques, couverture et capacités.
 
 Sources : [zones et bâtiments](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/zones-signature-buildings),
 [pack Beach Properties](https://www.paradoxinteractive.com/games/cities-skylines-ii/news/beach-properties-creating-an-asset-pack).

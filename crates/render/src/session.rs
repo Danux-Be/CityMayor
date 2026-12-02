@@ -27,6 +27,8 @@ pub fn scenario(name: &str) -> Option<World> {
         "valley" => Some(scene::valley_map()),
         "demo" => Some(scene::demo_city()),
         "block" => Some(scene::small_block()),
+        "services" => Some(scene::service_parade()),
+        "corners" => Some(scene::corner_district()),
         _ => {
             let mut parts = name.split(':');
             let map = MapType::from_name(parts.next()?)?;

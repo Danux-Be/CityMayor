@@ -34,7 +34,7 @@ use crate::nature::{ground_altitude_m, Species, TreeSpot};
 use crate::scene::RoadStrip;
 
 /// Nombre de couches du tableau de textures urbaines.
-pub const LAYER_COUNT: usize = 51;
+pub const LAYER_COUNT: usize = 52;
 
 /// Fichiers des couches (`assets/urban/<nom>.jpg`), dans l'ordre du tableau.
 pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
@@ -89,6 +89,7 @@ pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
     "48_bardeaux",
     "49_cedre",
     "50_pierre",
+    "51_pictos_services",
 ];
 
 /// Taille d'une répétition de chaque couche (largeur, hauteur) en mètres :
@@ -141,6 +142,7 @@ pub const LAYER_SIZE_M: [[f32; 2]; LAYER_COUNT] = [
     [6.0, 6.0],
     [4.0, 4.0],
     [2.0, 3.2],
+    [4.0, 4.0],
     [4.0, 4.0],
     [4.0, 4.0],
     [4.0, 4.0],
@@ -212,6 +214,8 @@ pub enum Layer {
     Shingles,
     Cedar,
     Stone,
+    /// Pictogrammes des services : s'allument la nuit (`urban.wesl`).
+    ServiceSigns,
 }
 
 impl Layer {
@@ -433,6 +437,8 @@ struct Piece {
 pub struct RoadIndex {
     pieces: Vec<Piece>,
     buckets: HashMap<(i32, i32), Vec<u32>>,
+    /// Coins de rue, calculés à la première demande.
+    corners: std::sync::OnceLock<crate::corners::CornerLayer>,
 }
 
 const BUCKET_M: f32 = 32.0;
@@ -478,6 +484,11 @@ impl RoadIndex {
             }
         }
         index
+    }
+
+    /// Coins de rue. L'index et les parcelles changent ensemble, avec les routes.
+    pub(crate) fn corners(&self, world: &World) -> &crate::corners::CornerLayer {
+        self.corners.get_or_init(|| crate::corners::CornerLayer::build(world, self))
     }
 
     /// Route la plus proche de `p` à moins de `radius` mètres.
@@ -600,6 +611,10 @@ pub struct Lot {
     pub far: bool,
     /// Parcelles de la simulation réunies sous ce bâtiment.
     pub cells: u32,
+    /// Cases en profondeur d'un bâtiment d'angle (0 : pas un angle).
+    pub rows: u32,
+    /// Côté de la rue latérale d'un angle : +1 à droite, −1 à gauche, 0 sinon.
+    pub corner: f32,
     /// Graine commune à un tronçon de rue : son caractère.
     pub street: u64,
 }
@@ -645,6 +660,7 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
             }
             let Some(t) = grid.tile_at((p[0] / size) as u32, (p[1] / size) as u32) else { break };
             let free = t != tile
+                && !roads.corners(world).is_court(t)
                 && grid.get(t).is_some_and(|z| *z != ZoneType::Unzoned)
                 && world.buildings().at(t).is_none()
                 && world.lots().at(t).is_none();
@@ -742,7 +758,7 @@ fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], fro
     let shift = (right_ext - left) * 0.5;
     let center = point(shift, 0.0);
     let wealth = world.buildings().at(tile).and_then(|id| world.buildings().get(id)).map_or(1, |b| b.wealth);
-    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5, wealth, far: false, cells: 1, street: street_seed(world, tile) })
+    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5, wealth, far: false, cells: 1, rows: 0, corner: 0.0, street: street_seed(world, tile) })
 }
 
 // ------------------------------------------------- parcelles réunies
@@ -771,6 +787,23 @@ fn street_seed(world: &World, tile: TileId) -> u64 {
     hash(hash(u64::from(lot.segment.raw())) ^ street_slot(lot).0 as u64)
 }
 
+/// Parcelle à `k` cases vers la droite de `from`, si elle prolonge la rue.
+pub(crate) fn neighbour_lot(world: &World, from: &sim_core::Lot, k: i64) -> Option<TileId> {
+    let size = world.config().tile_size_m as f32;
+    let (fx, fz) = (from.front.x.to_f32(), from.front.y.to_f32());
+    let reach = from.width.to_f32() * k as f32;
+    let (x, z) = (from.center.x.to_f32() - fz * reach, from.center.y.to_f32() + fx * reach);
+    if x < 0.0 || z < 0.0 {
+        return None;
+    }
+    let t = world.zoning().grid().tile_at((x / size) as u32, (z / size) as u32)?;
+    let lot = world.lots().at(t)?;
+    let off = dist2([lot.center.x.to_f32(), lot.center.y.to_f32()], [x, z]);
+    let facing = lot.front.x.to_f32() * fx + lot.front.y.to_f32() * fz;
+    let aligned = lot.segment == from.segment && off < 0.8 && facing > 0.994;
+    (aligned && i64::from(lot.slot) == i64::from(from.slot) + k).then_some(t)
+}
+
 /// Tuiles réunies sous le même bâtiment que `tile`, de gauche à droite (la
 /// première est la meneuse) ; `tile` seule si elle n'est pas réunie.
 ///
@@ -780,7 +813,6 @@ fn street_seed(world: &World, tile: TileId) -> u64 {
 fn group_tiles(world: &World, tile: TileId) -> Vec<TileId> {
     let alone = vec![tile];
     let grid = world.zoning().grid();
-    let size = world.config().tile_size_m as f32;
     let building = |t: TileId| world.buildings().at(t).and_then(|id| world.buildings().get(id));
     let (Some(own), Some(kind)) = (world.lots().at(tile), building(tile).map(|b| b.kind)) else { return alone };
     let (_, pos) = street_slot(own);
@@ -799,21 +831,7 @@ fn group_tiles(world: &World, tile: TileId) -> Vec<TileId> {
     if run == 1 {
         return alone;
     }
-    // Voisine à `k` cases vers la droite de `from`, si elle prolonge la rue.
-    let neighbour = |from: &sim_core::Lot, k: i64| -> Option<TileId> {
-        let (fx, fz) = (from.front.x.to_f32(), from.front.y.to_f32());
-        let reach = from.width.to_f32() * k as f32;
-        let (x, z) = (from.center.x.to_f32() - fz * reach, from.center.y.to_f32() + fx * reach);
-        if x < 0.0 || z < 0.0 {
-            return None;
-        }
-        let t = grid.tile_at((x / size) as u32, (z / size) as u32)?;
-        let lot = world.lots().at(t)?;
-        let off = dist2([lot.center.x.to_f32(), lot.center.y.to_f32()], [x, z]);
-        let facing = lot.front.x.to_f32() * fx + lot.front.y.to_f32() * fz;
-        let aligned = lot.segment == from.segment && off < 0.8 && facing > 0.994;
-        (aligned && i64::from(lot.slot) == i64::from(from.slot) + k).then_some(t)
-    };
+    let neighbour = |from: &sim_core::Lot, k: i64| neighbour_lot(world, from, k);
     // Tout se décide du point de vue de la meneuse : chaque membre arrive au
     // même résultat.
     let Some(leader) = (if pos == start { Some(tile) } else { neighbour(own, start - pos) }) else { return alone };
@@ -846,7 +864,17 @@ pub struct Site {
 /// Bâtiment qui couvre `tile`.
 #[must_use]
 pub fn site_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Site> {
+    if let Some(site) = crate::corners::corner_site(world, roads, tile) {
+        return Some(site);
+    }
+    // Un bâtiment d'angle a pu prendre des parcelles du groupe : ce qui reste
+    // de part et d'autre se réunit à son tour.
     let tiles = group_tiles(world, tile);
+    let free: Vec<bool> = tiles.iter().map(|t| crate::corners::corner_site(world, roads, *t).is_none()).collect();
+    let at = tiles.iter().position(|t| *t == tile).unwrap_or(0);
+    let start = free[..at].iter().rposition(|f| !f).map_or(0, |i| i + 1);
+    let end = free[at..].iter().position(|f| !f).map_or(tiles.len(), |i| at + i);
+    let tiles = tiles[start..end].to_vec();
     if tiles.len() > 1 {
         if let Some(site) = joined_site(world, roads, tiles) {
             return Some(site);
@@ -1198,9 +1226,10 @@ pub fn push_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
 
 /// Emprise bâtie d'un bâtiment du catalogue sur sa parcelle.
 fn design_footprint(lot: &Lot, design: &crate::catalog::Design) -> Footprint {
-    let stretch = lot.half_width * 2.0 / (crate::catalog::CELL_M * design.cells as f32);
+    let place = crate::catalog::Placement::of(lot, design);
     let [r0, r1, f0, f1] = design.body;
-    Footprint { r0: r0 * stretch, r1: r1 * stretch, f0: lot.ahead + f0, f1: lot.ahead + f1 }
+    let (a, b) = (place.right(r0), place.right(r1));
+    Footprint { r0: a.min(b), r1: a.max(b), f0: lot.ahead + f0 * place.deep, f1: lot.ahead + f1 * place.deep }
 }
 
 /// Pelouse des parcelles du catalogue, proche de l'herbe du terrain.
@@ -1217,7 +1246,7 @@ fn catalog_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, design: &cra
     };
     // Le sol épouse le terrain : un carreau par case et par 8 m de fond ; le
     // fond de parcelle inoccupé reste en herbe.
-    let used = lot.ahead - design.depth - 1.0;
+    let used = lot.ahead - design.depth * crate::catalog::Placement::of(lot, design).deep - 1.0;
     let rear = if lot.back + used > 1.0 { used } else { -lot.back };
     for (f0, f1, layer, tint) in [(rear, lot.ahead, design.ground, tint), (-lot.back, rear, Layer::Lawn, LAWN_TINT)] {
         if f1 - f0 < 0.1 {
@@ -1548,7 +1577,7 @@ fn garden_house(site: &Site) -> Option<Footprint> {
         // Avec ses annexes (abri, piscine, haies), jusqu'au fond du modèle.
         return design.family.has_garden().then(|| {
             let fp = design_footprint(&site.lot, design);
-            Footprint { f0: fp.f0.min(site.lot.ahead - design.depth), ..fp }
+            Footprint { f0: fp.f0.min(site.lot.ahead - design.depth * crate::catalog::Placement::of(&site.lot, design).deep), ..fp }
         });
     }
     let (arch, _) = archetype(site.kind, site.capacity);
@@ -1568,6 +1597,12 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
     let grid = world.zoning().grid();
     if roads.in_median([x, z], 0.8) || roads.in_tree_pit([x, z]) {
         return true;
+    }
+    // Services : leurs arbres sont dans leur plan (`service_tree_spots`).
+    let m = |v: f32| sim_core::Fixed::from_ratio((v * 10.0) as i32, 10);
+    let here = sim_core::Point::new(m(x), m(z));
+    if world.services().iter().any(|s| s.plot.contains(here, sim_core::Fixed::from_int(2))) {
+        return false;
     }
     let clearance = roads.clearance([x, z], 12.0);
     if clearance < STREET_TREE_CLEARANCE.0 {
@@ -1796,6 +1831,92 @@ fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
     }
 }
 
+/// Parcelle d'un service, au format des parcelles bâties.
+#[must_use]
+pub fn service_lot(plot: &sim_core::Plot, far: bool) -> Lot {
+    let p = |q: sim_core::Point| [q.x.to_f32(), q.y.to_f32()];
+    let half_depth = plot.half_depth.to_f32();
+    let half_width = plot.half_width.to_f32();
+    Lot {
+        tile: TileId::new(0),
+        center: p(plot.center),
+        front: p(plot.front),
+        right: p(plot.right()),
+        back: half_depth,
+        ahead: half_depth,
+        half_width,
+        wealth: 0,
+        far,
+        cells: ((half_width * 2.0 / crate::catalog::CELL_M).round() as u32).max(1),
+        rows: 0,
+        corner: 0.0,
+        street: 0,
+    }
+}
+
+/// Plancher d'un service : sa parcelle est plate, au niveau de la rue.
+fn service_floor(world: &World, lot: &Lot) -> f32 {
+    let c = lot.at(0.0, lot.ahead * 0.5);
+    ground_altitude_m(world, c[0], c[1]) + 0.3
+}
+
+/// Modèle d'un service seul (fantôme, cible de démolition).
+#[must_use]
+pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core::Plot, lift: f32) -> UrbanMesh {
+    let mut mesh = UrbanMesh::default();
+    let lot = service_lot(plot, false);
+    crate::catalog::push_service(&mut mesh, &lot, crate::catalog::ServiceDesign::of(kind), service_floor(world, &lot) + lift);
+    mesh
+}
+
+fn push_service(world: &World, mesh: &mut UrbanMesh, service: &sim_core::Service, far: bool) {
+    let lot = service_lot(&service.plot, far);
+    let design = crate::catalog::ServiceDesign::of(service.kind);
+    let tint = match design.ground {
+        Layer::Lawn => LAWN_TINT,
+        Layer::Concrete => [0.8, 0.8, 0.8],
+        _ => WHITE,
+    };
+    let step = if far { 16.0 } else { 8.0 };
+    let (columns, rows) = ((lot.half_width * 2.0 / step).ceil(), (lot.depth() / step).ceil());
+    let (w, d) = (lot.half_width * 2.0 / columns, lot.depth() / rows);
+    for i in 0..columns as u32 {
+        for j in 0..rows as u32 {
+            let (r0, f0) = (-lot.half_width + w * i as f32, -lot.back + d * j as f32);
+            ground_patch(world, mesh, &lot, &Footprint { r0, r1: r0 + w, f0, f1: f0 + d }, design.ground, tint, 0.09);
+        }
+    }
+    crate::catalog::push_service(mesh, &lot, design, service_floor(world, &lot));
+}
+
+/// Tuile qui dessine un service : celle de son centre.
+fn service_home(world: &World, service: &sim_core::Service) -> (u32, u32) {
+    let size = world.config().tile_size_m;
+    let c = service.plot.center;
+    ((c.x.floor_to_int() / size).max(0) as u32, (c.y.floor_to_int() / size).max(0) as u32)
+}
+
+/// Arbres des parcelles de services (m, plan de la carte).
+#[must_use]
+pub fn service_tree_spots(world: &World) -> Vec<TreeSpot> {
+    let mut spots = Vec::new();
+    for service in world.services() {
+        let lot = service_lot(&service.plot, false);
+        let mut dice = Dice(hash(0x5E7F ^ u64::from(service.id)));
+        for t in &crate::catalog::ServiceDesign::of(service.kind).trees {
+            let [x, z] = lot.at(t[0], lot.ahead + t[1]);
+            spots.push(TreeSpot {
+                base: [x, ground_altitude_m(world, x, z), z],
+                species: dice.pick(&[Species::Oak, Species::Oak, Species::Birch]),
+                scale: dice.range(0.62, 0.85),
+                tint: dice.range(0.0, 1.0),
+                angle: dice.range(0.0, std::f32::consts::TAU),
+            });
+        }
+    }
+    spots
+}
+
 /// Tous les bâtiments dont la tuile est dans `[x0, x1) × [y0, y1)`.
 #[must_use]
 pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32, y1: u32, far: bool) -> UrbanMesh {
@@ -1809,6 +1930,12 @@ pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32,
                 site.lot.far = far;
                 push_building(world, &mut mesh, &site.lot, site.kind, site.capacity, site.stage, site.within);
             }
+        }
+    }
+    for service in world.services() {
+        let (x, y) = service_home(world, service);
+        if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
+            push_service(world, &mut mesh, service, far);
         }
     }
     mesh
@@ -1849,6 +1976,14 @@ pub fn buildings_signature(world: &World, x0: u32, y0: u32, x1: u32, y1: u32) ->
                 signature = hash(signature ^ base ^ (step << 40));
                 occupancy = hash(occupancy ^ base);
             }
+        }
+    }
+    for service in world.services() {
+        let (x, y) = service_home(world, service);
+        if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
+            let base = 0x5E7F_0000_0000 ^ u64::from(service.id);
+            signature = hash(signature ^ base);
+            occupancy = hash(occupancy ^ base);
         }
     }
     (signature, occupancy)
@@ -1949,7 +2084,7 @@ mod tests {
             assert!(script.contains(&entry), "couche {name} absente ou de taille différente : {entry}");
         }
         assert_eq!(Layer::Signal.index(), 31);
-        assert_eq!(Layer::Stone.index(), LAYER_COUNT - 1);
+        assert_eq!(Layer::ServiceSigns.index(), LAYER_COUNT - 1);
     }
 
     #[test]

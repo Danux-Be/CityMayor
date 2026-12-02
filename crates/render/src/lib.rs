@@ -30,6 +30,7 @@
 
 pub mod catalog;
 pub mod contours;
+pub mod corners;
 pub mod daylight;
 pub mod map_preview;
 pub mod nature;
