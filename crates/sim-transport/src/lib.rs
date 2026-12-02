@@ -1,5 +1,12 @@
 //! `sim-transport` — itération 3 : trafic, pathfinding et agents.
 //!
+//! **Mise à jour** : les itinéraires domicile → travail et la charge des
+//! routes vivent dans `sim_core::traffic` (lot 1 du trafic) : ils suivent le
+//! tick du monde, le rejeu des sauvegardes et le système de vues
+//! d'information (`Overlay::Traffic`) sans plomberie supplémentaire. Cette
+//! crate accueillera les agents véhicules (lot 2) si leur coût justifie de
+//! les sortir du cœur.
+//!
 //! # Pourquoi cette crate est vide pour l'instant
 //! L'itération 1 livre le *graphe* (nœuds/segments/adjacence CSR) et la desserte
 //! routière. Le trafic n'a de sens qu'une fois deux choix tranchés, et ils ont

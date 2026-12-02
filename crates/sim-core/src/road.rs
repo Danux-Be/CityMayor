@@ -394,6 +394,12 @@ impl RoadNetwork {
         self.nodes.len() as u32
     }
 
+    /// Nombre d'emplacements de segments (indices possibles, démolis compris).
+    #[must_use]
+    pub fn segment_slots(&self) -> usize {
+        self.segments.len()
+    }
+
     #[must_use]
     pub fn live_segments(&self) -> u32 {
         self.live_segments

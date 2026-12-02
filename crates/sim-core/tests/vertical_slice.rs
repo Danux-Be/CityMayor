@@ -865,3 +865,57 @@ fn higher_taxes_bring_more_money_but_less_demand() {
     };
     assert!(per_head(&high) > per_head(&low) * 4.0);
 }
+
+fn commuter_town() -> World {
+    let mut world = World::new(instant_roads(), 7, Terrain::flat(48, 32));
+    world.queue(Command::BuildRoad { from: p(2, 10), to: p(44, 10), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::BuildRoad { from: p(24, 10), to: p(24, 28), spec: RoadSpec::ONE_WAY_SINGLE });
+    world.queue(Command::BuildRoad { from: p(24, 28), to: p(44, 28), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::BuildRoad { from: p(44, 28), to: p(44, 10), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::ZoneRect { rect: Rect::new(3, 11, 20, 12), zone: ZoneType::Residential });
+    // Emplois seulement de l'autre côté de la rue à sens unique : les trajets
+    // traversent le réseau.
+    world.queue(Command::ZoneRect { rect: Rect::new(26, 29, 42, 30), zone: ZoneType::Industrial });
+    for _ in 0..2_000 {
+        world.tick();
+    }
+    world
+}
+
+#[test]
+fn commuters_get_routes_and_roads_get_loaded() {
+    let world = commuter_town();
+    let traffic = world.traffic();
+    assert!(!traffic.trips().is_empty(), "aucun trajet calculé");
+    let loaded = world.roads().segments().filter(|(id, _)| traffic.load(*id) > 0).count();
+    assert!(loaded >= 3, "{loaded} routes chargées");
+    let tiles = world.zoning().grid().iter().filter(|(t, _)| world.overlay_cell(sim_core::Overlay::Traffic, *t).is_some_and(|v| v > Fixed::ZERO)).count();
+    assert!(tiles > 10, "vue trafic vide ({tiles} tuiles)");
+    // Déterministe : le même monde donne les mêmes trajets.
+    assert_eq!(commuter_town().traffic().trips(), traffic.trips());
+}
+
+#[test]
+fn routes_are_connected_and_never_go_against_one_way() {
+    let world = commuter_town();
+    let roads = world.roads();
+    let mut checked = 0;
+    for trip in world.traffic().trips() {
+        let ends = |(id, forward): (sim_core::SegmentId, bool)| {
+            let s = roads.segment(id).expect("segment du trajet");
+            let allowed = if forward { s.spec.forward_lanes > 0 } else { s.spec.backward_lanes > 0 };
+            assert!(allowed, "contresens sur {id:?}");
+            if forward { (s.a, s.b) } else { (s.b, s.a) }
+        };
+        for w in trip.route.windows(2) {
+            let (_, exit) = ends(w[0]);
+            let (entry, _) = ends(w[1]);
+            assert_eq!(exit, entry, "itinéraire discontinu");
+        }
+        if let Some(last) = trip.route.last() {
+            ends(*last);
+        }
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
