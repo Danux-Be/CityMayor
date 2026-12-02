@@ -24,7 +24,7 @@ use city_ui::text;
 use city_ui::tools::{Ghost, Tool, ToolController, ROUNDABOUT_RADII_M};
 use city_ui::Arg;
 use sim_core::terraform::BRUSH_RADII_M;
-use sim_core::{BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, TerrainPlan, TerrainStroke, TileId, World, ZoneType};
+use sim_core::{BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, Surface, TerrainPlan, TerrainStroke, TileId, World, ZoneType};
 
 use crate::nature::ground_altitude_m;
 use crate::scene::RoadStrip;
@@ -114,6 +114,8 @@ pub struct Tools {
     /// Terrassement : outil, indices de rayon et de force, courbes de niveau.
     brush: BrushKind,
     brush_size: usize,
+    paint: Option<Surface>,
+    paint_size: usize,
     brush_strength: usize,
     contours: bool,
     budget_open: bool,
@@ -136,6 +138,8 @@ impl Default for Tools {
             overlay: None,
             brush: BrushKind::Raise,
             brush_size: 1,
+            paint: Some(Surface::Gravel),
+            paint_size: 0,
             brush_strength: 1,
             contours: true,
             budget_open: false,
@@ -226,6 +230,7 @@ enum Category {
     Terrain,
     Land,
     Dam,
+    Paint,
     InfoViews,
 }
 
@@ -250,6 +255,8 @@ enum Action {
     Roundabout(usize),
     Zone(ZoneType),
     Brush(BrushKind),
+    Paint(Option<Surface>),
+    PaintSize(usize),
     BrushSize(usize),
     BrushStrength(usize),
     Contours,
@@ -370,6 +377,7 @@ fn setup_hud(
         Transform::default(),
         Visibility::Hidden,
         NoFrustumCulling,
+        bevy::light::NotShadowCaster,
     ));
 
     // --- barre du haut : statistiques, demande, vitesse
@@ -504,6 +512,17 @@ fn setup_hud(
         spawn_button(p, &hud_font, t("terrain-contours"), Action::Contours, 0.0);
         spawn_button(p, &hud_font, t("terrain-undo"), Action::Undo, 0.0);
     });
+    sub(&mut commands, Category::Paint, &|p| {
+        for surface in Surface::ALL {
+            spawn_button(p, &hud_font, t(surface.message_key()), Action::Paint(Some(surface)), 0.0);
+        }
+        spawn_button(p, &hud_font, t("paint-natural"), Action::Paint(None), 0.0);
+        for (i, radius) in BRUSH_RADII_M.iter().enumerate() {
+            let label = texts.format("terrain-size", &[("meters", Arg::from(u32::from(*radius) * 2))]);
+            spawn_button(p, &hud_font, label, Action::PaintSize(i), 0.0);
+        }
+        spawn_button(p, &hud_font, t("terrain-undo"), Action::Undo, 0.0);
+    });
     sub(&mut commands, Category::InfoViews, &|p| {
         for overlay in Overlay::ALL.into_iter().filter(|o| sim.world.has_overlay(*o)) {
             spawn_button(p, &hud_font, t(overlay.message_key()), Action::Overlay(Some(overlay)), 0.0);
@@ -545,6 +564,7 @@ fn setup_hud(
                     (Category::Zoning, "tool-zoning"),
                     (Category::Bulldoze, "tool-bulldoze"),
                     (Category::Terrain, "tool-terrain"),
+                    (Category::Paint, "tool-paint"),
                     (Category::Land, "tool-land"),
                     (Category::Dam, "tool-dam"),
                     (Category::InfoViews, "tool-info-views"),
@@ -809,6 +829,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Zone(z) => tools.controller.tool == Tool::Zone(z),
         Action::Brush(k) => matches!(tools.controller.tool, Tool::Terrain { .. }) && tools.brush == k,
         Action::BrushSize(i) => tools.brush_size == i,
+        Action::Paint(s) => matches!(tools.controller.tool, Tool::Paint { .. }) && tools.paint == s,
+        Action::PaintSize(i) => tools.paint_size == i,
         Action::BrushStrength(i) => tools.brush_strength == i,
         Action::Contours => tools.contours,
         Action::Overlay(o) => tools.overlay == o,
@@ -840,6 +862,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 Category::Bulldoze => Tool::Bulldoze,
                 Category::Land => Tool::Land,
                 Category::Dam => Tool::Dam,
+                Category::Paint => paint_tool(tools),
                 Category::Terrain => terrain_tool(tools),
             };
             tools.controller.set_tool(tool);
@@ -869,6 +892,16 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             let tool = terrain_tool(tools);
             tools.controller.set_tool(tool);
         }
+        Action::Paint(s) => {
+            tools.paint = s;
+            let tool = paint_tool(tools);
+            tools.controller.set_tool(tool);
+        }
+        Action::PaintSize(i) => {
+            tools.paint_size = i;
+            let tool = paint_tool(tools);
+            tools.controller.set_tool(tool);
+        }
         Action::BrushStrength(i) => {
             tools.brush_strength = i;
             let tool = terrain_tool(tools);
@@ -889,6 +922,10 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
 
 fn terrain_tool(tools: &Tools) -> Tool {
     Tool::Terrain { kind: tools.brush, radius_m: BRUSH_RADII_M[tools.brush_size], strength: tools.brush_strength as u8 }
+}
+
+fn paint_tool(tools: &Tools) -> Tool {
+    Tool::Paint { surface: tools.paint, radius_m: BRUSH_RADII_M[tools.paint_size] }
 }
 
 fn road_tool(tools: &Tools) -> Tool {
@@ -1819,6 +1856,24 @@ fn update_ghost(
             }
             (data, materials.terrain.clone())
         }
+        Some(Ghost::Paint { plan, .. }) => {
+            let mut data = urban::UrbanMesh::default();
+            if let Ok(changes) = plan {
+                let tile = world.config().tile_size_m as f32;
+                let w = world.terrain().width();
+                for c in changes {
+                    let (x, z) = ((c.tile.raw() % w) as f32 * tile, (c.tile.raw() / w) as f32 * tile);
+                    let base = data.positions.len() as u32;
+                    for (dx, dz) in [(0.0, 0.0), (tile, 0.0), (tile, tile), (0.0, tile)] {
+                        data.positions.push([x + dx, ground_altitude_m(world, x + dx, z + dz) + 0.3, z + dz]);
+                        data.colors.push([0.95, 0.9, 0.6, 0.35]);
+                    }
+                    data.indices.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+                }
+            }
+            fill_flat(&mut data);
+            (data, materials.terrain.clone())
+        }
         Some(Ghost::Dam { from, to, plan }) => {
             let mut data = urban::UrbanMesh::default();
             let color = if plan.is_ok() { [0.3, 0.95, 0.5, 0.75] } else { [1.0, 0.3, 0.25, 0.6] };
@@ -1978,6 +2033,11 @@ fn update_tooltip(
                 Err(error) => (texts.text(error.message_key()), *error != LandError::AlreadyOwned),
             }
         }
+        Some(Ghost::Paint { stroke, plan, .. }) => match plan {
+            Ok(_) => (texts.format("paint-details", &[("name", Arg::from(texts.text(stroke.surface.map_or("paint-natural", |s| s.message_key()))))]), false),
+            Err(sim_core::TerraformError::NoEffect) => (String::new(), false),
+            Err(error) => (texts.text(error.message_key()), true),
+        },
         Some(Ghost::Dam { plan, .. }) => match plan {
             Ok(dam) => {
                 let tile = sim.world.config().tile_size_m as f32;
@@ -2092,6 +2152,7 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
     let road = Tool::Road { spec: RoadSpec::TWO_WAY, curved: false };
     let curve = Tool::Road { spec: RoadSpec::BOULEVARD, curved: true };
     let brush = |kind| Tool::Terrain { kind, radius_m: BRUSH_RADII_M[1], strength: 2 };
+    let gravel = Tool::Paint { surface: Some(Surface::Gravel), radius_m: BRUSH_RADII_M[0] };
     let p = |dx: f32, dz: f32| [TEST_X + dx, TEST_Z + dz];
     vec![
         ("1-route-fantome", road, vec![(true, true, p(-100.0, 0.0)), (false, false, p(100.0, 0.0))]),
@@ -2115,6 +2176,8 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("18-terrain-niveau", brush(BrushKind::Level), vec![(true, false, p(-120.0, 60.0)), (false, false, p(-120.0, 60.0)), (false, true, p(-70.0, 60.0))]),
         ("18b-terrain-route", brush(BrushKind::Raise), vec![(true, false, p(0.0, 0.0)), (false, false, p(0.0, 0.0)), (false, true, p(30.0, 0.0)), (false, false, p(0.0, 170.0))]),
         ("19-terrain-annule", brush(BrushKind::Raise), vec![(false, false, p(0.0, 150.0))]),
+        ("20-peinture-fantome", gravel, vec![(true, false, p(-60.0, 90.0)), (false, false, p(-60.0, 90.0)), (false, false, p(60.0, 90.0))]),
+        ("21-peinture", gravel, vec![(false, true, p(60.0, 90.0)), (false, false, p(0.0, 180.0))]),
     ]
 }
 
@@ -2145,8 +2208,12 @@ fn tool_test(
         if tools.controller.tool != tool {
             tools.controller.set_tool(tool);
         }
-        // Terrain : sous-menu et courbes ouverts ; dernière étape : annuler.
-        tools.open = matches!(tool, Tool::Terrain { .. }).then_some(Category::Terrain);
+        // Terrain et peinture : sous-menu ouvert ; étape 19 : annuler.
+        tools.open = match tool {
+            Tool::Terrain { .. } => Some(Category::Terrain),
+            Tool::Paint { .. } => Some(Category::Paint),
+            _ => None,
+        };
         if name == "19-terrain-annule" {
             for _ in 0..8 {
                 sim.world.queue(Command::Undo);

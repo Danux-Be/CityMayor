@@ -31,6 +31,7 @@ use crate::grid::Grid;
 use crate::ids::{BuildingId, NodeId, SegmentId, TileId};
 use crate::land_value::{LandValueLayer, LandValueParams};
 use crate::metrics::{Overlay, Snapshot};
+use crate::paint::Surface;
 use crate::population::Census;
 use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
 use crate::spline::BezierCubic;
@@ -289,6 +290,9 @@ pub struct World {
     terrain_revision: u32,
     /// Gestes annulables.
     history: History,
+    /// Revêtement peint par tuile.
+    paint: Grid<Option<Surface>>,
+    paint_revision: u32,
     /// Générateur du relief, si la carte en vient : il prolonge le terrain
     /// au-delà de la zone jouable (décor jusqu'à l'horizon). `None` pour un
     /// terrain fourni à la main (tests, scénarios plats).
@@ -392,6 +396,8 @@ impl World {
             water_revision: 0,
             terrain_revision: 0,
             history: History::default(),
+            paint: crate::paint::blank(width, height),
+            paint_revision: 0,
             worldgen: None,
             territory: None,
             climate: None,
@@ -782,6 +788,16 @@ impl World {
                         Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Terraform(error) }),
                     }
                 }
+                Command::Paint { stroke } => match self.plan_paint(&stroke) {
+                    Ok(changes) => {
+                        for c in &changes {
+                            self.set_paint(c.tile, c.after);
+                        }
+                        self.paint_revision = self.paint_revision.wrapping_add(1);
+                        self.history.push(Edit { changes: vec![Change::Paint(changes)], cost_cents: 0 });
+                    }
+                    Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Terraform(error) }),
+                },
                 Command::BuyLand { column, row } => match self.check_parcel(column, row) {
                     Ok(cost_cents) => {
                         if let Some(territory) = &mut self.territory {
@@ -819,6 +835,24 @@ impl World {
         self.treasury.pay_works(plan.cost_cents);
         self.events.push(SimEvent::TerrainChanged { tiles: plan.changes.len() as u32, cost_cents: plan.cost_cents });
         self.history.push(Edit { changes: vec![Change::Heights(plan.changes)], cost_cents: plan.cost_cents });
+    }
+
+    fn set_paint(&mut self, tile: TileId, surface: Option<Surface>) {
+        if let Some(cell) = self.paint.get_mut(tile) {
+            *cell = surface;
+        }
+    }
+
+    /// Revêtement peint par tuile.
+    #[must_use]
+    pub const fn paint(&self) -> &Grid<Option<Surface>> {
+        &self.paint
+    }
+
+    /// Change à chaque coup de pinceau (le rendu sait quoi refaire).
+    #[must_use]
+    pub const fn paint_revision(&self) -> u32 {
+        self.paint_revision
     }
 
     /// Remet l'eau à son équilibre sur le relief actuel.
@@ -999,11 +1033,18 @@ impl World {
     fn can_revert(&self, change: &Change) -> bool {
         match change {
             Change::Heights(list) => self.heights_unlocked(list),
+            Change::Paint(_) => true,
         }
     }
 
     fn revert(&mut self, change: &Change) {
         match change {
+            Change::Paint(list) => {
+                for c in list {
+                    self.set_paint(c.tile, c.before);
+                }
+                self.paint_revision = self.paint_revision.wrapping_add(1);
+            }
             Change::Heights(list) => {
                 for c in list {
                     self.terrain.set_altitude_cm(c.tile, c.before);

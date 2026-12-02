@@ -44,6 +44,7 @@ tool-roundabout = Roundabout
 tool-zoning = Zoning
 tool-bulldoze = Bulldoze
 tool-land = Land
+tool-paint = Paint
 tool-dam = Dam
 tool-terrain = Terrain
 terrain-raise = Raise
@@ -78,6 +79,9 @@ tool-hint-bulldoze = Click a road, or drag over buildings.
 
 tool-hint-land = Click a blue parcel next to your city to buy it.
 land-price = Price: { $price }
+tool-hint-paint = Hold and drag to paint the ground. It is free and only changes the look.
+paint-natural = Natural
+paint-details = { $name }
 tool-hint-dam-start = Click one bank of a river, high above the water.
 tool-hint-dam-end = Click the opposite bank.
 dam-details = Lake { $area } ha, +{ $rise } m

@@ -19,7 +19,7 @@
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Dam, DamError, Fixed, LandError, Point, Rect, RoadSpec, SegmentId, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
+    BrushKind, Command, Dam, DamError, Fixed, LandError, PaintChange, PaintStroke, Point, Rect, RoadSpec, SegmentId, Surface, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
 };
 
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
@@ -41,6 +41,8 @@ pub enum Tool {
     Bulldoze,
     /// Terrassement : outil, rayon (m), indice de force.
     Terrain { kind: BrushKind, radius_m: u16, strength: u8 },
+    /// Peinture du sol ; `None` : rendre naturel.
+    Paint { surface: Option<Surface>, radius_m: u16 },
     /// Achat de parcelles.
     Land,
     /// Barrage, d'une rive à l'autre (deux clics).
@@ -63,6 +65,7 @@ impl Tool {
             Tool::Zone(_) => "tool-hint-zone",
             Tool::Bulldoze => "tool-hint-bulldoze",
             Tool::Land => "tool-hint-land",
+            Tool::Paint { .. } => "tool-hint-paint",
             Tool::Dam => if step == 0 { "tool-hint-dam-start" } else { "tool-hint-dam-end" },
             Tool::Terrain { kind: BrushKind::Slope, .. } => if step == 0 { "tool-hint-slope-start" } else { "tool-hint-slope-end" },
             Tool::Terrain { kind: BrushKind::Level, .. } => "tool-hint-level",
@@ -94,6 +97,8 @@ pub enum Ghost {
     /// Terrassement : le geste en cours (ou un passage, au survol) et ce
     /// qu'il changerait.
     Terrain { center: [f32; 2], stroke: TerrainStroke, plan: TerrainPlan, validity: Result<(), TerraformError> },
+    /// Peinture : le geste en cours (ou un passage, au survol).
+    Paint { center: [f32; 2], stroke: PaintStroke, plan: Result<Vec<PaintChange>, TerraformError> },
     /// Parcelle visée : son prix, ou pourquoi elle n'est pas à vendre.
     Parcel { column: u32, row: u32, price: Result<i64, LandError> },
     /// Barrage tracé, et ce qu'il donnerait.
@@ -235,6 +240,15 @@ impl ToolController {
                 let validity = world.check_terrain(&plan);
                 Ghost::Terrain { center: cursor, stroke, plan, validity }
             }
+            Tool::Paint { surface, radius_m } => {
+                let mut points: Vec<Point> = self.points.iter().map(|p| point(*p)).collect();
+                if points.is_empty() {
+                    points.push(point(cursor));
+                }
+                let stroke = PaintStroke { surface, radius_m, points };
+                let plan = world.plan_paint(&stroke);
+                Ghost::Paint { center: cursor, stroke, plan }
+            }
             Tool::Bulldoze => match self.drag_from {
                 Some(from) if dist(from, cursor) > 4.0 => {
                     self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None })
@@ -266,7 +280,7 @@ impl ToolController {
         if matches!(self.tool, Tool::Zone(_) | Tool::Bulldoze) {
             self.drag_from = cursor;
         }
-        if let (Tool::Terrain { .. }, Some(cursor)) = (self.tool, cursor) {
+        if let (Tool::Terrain { .. } | Tool::Paint { .. }, Some(cursor)) = (self.tool, cursor) {
             self.points = vec![cursor];
             self.hold = 0.0;
         }
@@ -275,12 +289,13 @@ impl ToolController {
     /// Bouton gauche maintenu pendant `dt` secondes : le pinceau avance avec
     /// le curseur (sans trou si le geste est rapide), ou insiste sur place.
     pub fn drag(&mut self, cursor: Option<[f32; 2]>, dt: f32) {
-        let (Tool::Terrain { kind, radius_m, .. }, Some(cursor), Some(last)) = (self.tool, cursor, self.points.last().copied()) else {
-            return;
+        let (Some(cursor), Some(last)) = (cursor, self.points.last().copied()) else { return };
+        // La peinture n'insiste pas sur place : repasser n'y change rien.
+        let (radius_m, dabs) = match self.tool {
+            Tool::Terrain { kind, radius_m, .. } if kind != BrushKind::Slope => (radius_m, true),
+            Tool::Paint { radius_m, .. } => (radius_m, false),
+            _ => return,
         };
-        if kind == BrushKind::Slope {
-            return;
-        }
         let room = |points: &Vec<[f32; 2]>| points.len() < sim_core::terraform::MAX_STROKE_POINTS;
         let (spacing, d) = (f32::from(radius_m) / 4.0, dist(last, cursor));
         self.hold += dt;
@@ -294,7 +309,7 @@ impl ToolController {
             }
             self.hold = 0.0;
         }
-        while self.hold >= DAB_S {
+        while dabs && self.hold >= DAB_S {
             self.hold -= DAB_S;
             if room(&self.points) {
                 self.points.push(cursor);
@@ -306,7 +321,7 @@ impl ToolController {
     pub fn release(&mut self, world: &World, cursor: Option<[f32; 2]>) -> Vec<Command> {
         let Some(cursor) = cursor else {
             self.drag_from = None;
-            if matches!(self.tool, Tool::Terrain { .. }) {
+            if matches!(self.tool, Tool::Terrain { .. } | Tool::Paint { .. }) {
                 self.points.clear();
             }
             return Vec::new();
@@ -373,6 +388,14 @@ impl ToolController {
                 if !self.points.is_empty() {
                     if let Ghost::Terrain { stroke, validity: Ok(()), .. } = ghost {
                         commands.push(Command::Terraform { stroke });
+                    }
+                }
+                self.points.clear();
+            }
+            Tool::Paint { .. } => {
+                if !self.points.is_empty() {
+                    if let Ghost::Paint { stroke, plan: Ok(_), .. } = ghost {
+                        commands.push(Command::Paint { stroke });
                     }
                 }
                 self.points.clear();
@@ -540,6 +563,21 @@ fn area_validity(world: &World, center: [f32; 2], radius: f32) -> Result<(), &'s
 mod tests {
     use super::*;
     use sim_core::{SimConfig, Terrain};
+
+    #[test]
+    fn paint_tool_strokes_follow_the_drag() {
+        let w = world();
+        let mut t = ToolController::default();
+        t.set_tool(Tool::Paint { surface: Some(Surface::Sand), radius_m: 16 });
+        t.press(Some([100.0, 100.0]));
+        t.drag(Some([100.0, 100.0]), 1.0);
+        t.drag(Some([140.0, 100.0]), 0.1);
+        let commands = t.release(&w, Some([140.0, 100.0]));
+        let [Command::Paint { stroke }] = commands.as_slice() else { panic!("{commands:?}") };
+        assert_eq!((stroke.surface, stroke.points.len()), (Some(Surface::Sand), 11));
+        // Sans appui : rien.
+        assert!(t.release(&w, Some([140.0, 100.0])).is_empty());
+    }
 
     #[test]
     fn dam_tool_takes_two_clicks_and_says_why_not() {

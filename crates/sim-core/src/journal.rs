@@ -26,6 +26,7 @@ use crate::command::{Command, Rect};
 use crate::fixed::Fixed;
 use crate::ids::SegmentId;
 use crate::road::{Point, RoadClass, RoadSpec};
+use crate::paint::{PaintStroke, Surface};
 use crate::terraform::{BrushKind, TerrainStroke, MAX_STROKE_POINTS};
 use crate::zoning::ZoneType;
 
@@ -165,6 +166,11 @@ pub fn encode(command: &Command) -> String {
             let points: Vec<i64> = stroke.points.iter().flat_map(|p| point_fields(*p)).collect();
             join("terrain", &[&[kind, i64::from(stroke.radius_m), i64::from(stroke.strength)], &points[..]].concat())
         }
+        Command::Paint { stroke } => {
+            let surface = stroke.surface.and_then(|s| Surface::ALL.iter().position(|k| *k == s)).map_or(0, |i| i as i64 + 1);
+            let points: Vec<i64> = stroke.points.iter().flat_map(|p| point_fields(*p)).collect();
+            join("paint", &[&[surface, i64::from(stroke.radius_m)], &points[..]].concat())
+        }
         Command::BuyLand { column, row } => join("buy-land", &[i64::from(*column), i64::from(*row)]),
         Command::BuildDam { from, to } => join("dam", &[&point_fields(*from)[..], &point_fields(*to)[..]].concat()),
         Command::RemoveDam { id } => join("remove-dam", &[i64::from(*id)]),
@@ -237,6 +243,17 @@ pub fn decode(text: &str) -> Result<Command, String> {
             let radius_m = u16::try_from(f[1]).map_err(|_| format!("rayon hors bornes : {}", f[1]))?;
             Command::Terraform { stroke: TerrainStroke { kind, radius_m, strength: u8_of(f[2])?, points: f[3..].chunks_exact(2).map(point).collect() } }
         }
+        "paint" => {
+            if f.len() < 4 || f.len() % 2 != 0 || f.len() > 2 + 2 * MAX_STROKE_POINTS {
+                return Err(format!("paint : {} champs", f.len()));
+            }
+            let surface = match usize::try_from(f[0]).map_err(|_| format!("revêtement inconnu : {}", f[0]))? {
+                0 => None,
+                i => Some(*Surface::ALL.get(i - 1).ok_or_else(|| format!("revêtement inconnu : {i}"))?),
+            };
+            let radius_m = u16::try_from(f[1]).map_err(|_| format!("rayon hors bornes : {}", f[1]))?;
+            Command::Paint { stroke: PaintStroke { surface, radius_m, points: f[2..].chunks_exact(2).map(point).collect() } }
+        }
         "buy-land" => {
             need(2)?;
             Command::BuyLand { column: u32_of(f[0])?, row: u32_of(f[1])? }
@@ -277,6 +294,8 @@ mod tests {
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
             Command::Terraform { stroke: TerrainStroke { kind: BrushKind::Slope, radius_m: 56, strength: 2, points: vec![p(1, -2), p(65_536, 9)] } },
+            Command::Paint { stroke: PaintStroke { surface: Some(Surface::Gravel), radius_m: 32, points: vec![p(1, -2), p(5, 6)] } },
+            Command::Paint { stroke: PaintStroke { surface: None, radius_m: 16, points: vec![p(1, 2)] } },
             Command::BuyLand { column: 3, row: 15 },
             Command::BuildDam { from: p(1, 2), to: p(-3, 4) },
             Command::RemoveDam { id: 2 },

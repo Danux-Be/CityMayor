@@ -90,9 +90,18 @@ struct TerrainExtension {
     scales_a: Vec4,
     #[uniform(102)]
     scales_b: Vec4,
+    #[uniform(102)]
+    scales_c: Vec4,
     /// Neige à 0 m et 300 m, automne, hiver.
     #[uniform(102)]
     season: Vec4,
+    /// Teinte de l'herbe du biome.
+    #[uniform(102)]
+    biome: Vec4,
+    /// Normale (R, G) et hauteur (B) de chaque couche.
+    #[texture(103, dimension = "2d_array")]
+    #[sampler(104)]
+    relief: Handle<Image>,
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -270,7 +279,7 @@ pub fn run() {
             season_look,
             adapt_fog,
             refresh_city,
-            (trial_dam, stream_rivers).chain(),
+            (trial_dam, trial_paint, stream_rivers).chain(),
             animate_traffic,
             stream_forest,
             (auto_screenshot, screenshot_on_key).chain(),
@@ -446,6 +455,32 @@ fn strips_changed(old: &[scene::RoadStrip], new: &[scene::RoadStrip]) -> Vec<[f3
     out
 }
 
+/// Zone (m) repeinte depuis la dernière fois.
+fn paint_change(world: &World, revision: &mut u32, shown: &mut [Option<sim_core::Surface>]) -> Option<[f32; 4]> {
+    if *revision == world.paint_revision() {
+        return None;
+    }
+    *revision = world.paint_revision();
+    let (w, size) = (world.paint().width() as usize, world.config().tile_size_m as f32);
+    changed_rect(shown, world.paint().as_slice(), w, size)
+}
+
+/// Emprise (m, avec deux tuiles de marge) des valeurs qui diffèrent ; `old`
+/// prend les nouvelles.
+fn changed_rect<T: Copy + PartialEq>(old: &mut [T], new: &[T], w: usize, size: f32) -> Option<[f32; 4]> {
+    let mut rect: Option<[f32; 4]> = None;
+    for (i, (old, new)) in old.iter_mut().zip(new).enumerate() {
+        if *old != *new {
+            *old = *new;
+            let (x, z) = (((i % w) as f32 + 0.5) * size, ((i / w) as f32 + 0.5) * size);
+            let r = rect.get_or_insert([x, z, x, z]);
+            *r = [r[0].min(x), r[1].min(z), r[2].max(x), r[3].max(z)];
+        }
+    }
+    let pad = 2.0 * size;
+    rect.map(|r| [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad])
+}
+
 /// Emprise (m) des altitudes qui diffèrent, `None` si le relief est le même.
 /// `heights` est mis à jour. Élargie : le sol est interpolé entre centres de
 /// tuiles et ses normales lisent les voisines.
@@ -462,17 +497,7 @@ fn relief_change(world: &World, revision: &mut u32, heights: &mut Vec<i32>) -> O
     }
     *revision = world.terrain_revision();
     let (w, size) = (grid.width() as usize, world.config().tile_size_m as f32);
-    let mut rect: Option<[f32; 4]> = None;
-    for (i, (old, new)) in heights.iter_mut().zip(current()).enumerate() {
-        if *old != new {
-            *old = new;
-            let (x, z) = (((i % w) as f32 + 0.5) * size, ((i / w) as f32 + 0.5) * size);
-            let r = rect.get_or_insert([x, z, x, z]);
-            *r = [r[0].min(x), r[1].min(z), r[2].max(x), r[3].max(z)];
-        }
-    }
-    let pad = 2.0 * size;
-    rect.map(|r| [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad])
+    changed_rect(heights, grid.as_slice(), w, size)
 }
 
 impl City {
@@ -615,6 +640,8 @@ struct Ground {
     strips: Vec<scene::RoadStrip>,
     terrain_revision: u32,
     heights: Vec<i32>,
+    paint_revision: u32,
+    paint: Vec<Option<sim_core::Surface>>,
 }
 
 /// Empreinte de la géométrie du réseau : nombre de segments et de nœuds.
@@ -628,7 +655,9 @@ const GROUND_CHUNK_CELLS: usize = 48;
 impl Ground {
     fn spawn(&mut self, world: &World, carve: &nature::RoadCarve, commands: &mut Commands, meshes: &mut Assets<Mesh>, only: &dyn Fn([f32; 4]) -> bool) {
         for chunk in nature::ground_chunks(world, GROUND_CHUNK_CELLS, Some(carve), only) {
-            let handle = meshes.add(mesh(chunk.positions, chunk.normals, Some(chunk.colors), Some(chunk.uvs), chunk.indices, RenderAssetUsages::RENDER_WORLD));
+            let mut ground = mesh(chunk.positions, chunk.normals, Some(chunk.colors), Some(chunk.uvs), chunk.indices, RenderAssetUsages::RENDER_WORLD);
+            ground.insert_attribute(Mesh::ATTRIBUTE_UV_1, chunk.uvs_b);
+            let handle = meshes.add(ground);
             let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(self.material.clone()), Transform::default())).id();
             self.chunks.push((entity, handle, chunk.bounds));
         }
@@ -638,13 +667,15 @@ impl Ground {
     fn refresh(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
         let signature = ground_signature(world);
         let relief = relief_change(world, &mut self.terrain_revision, &mut self.heights);
-        if (signature == self.signature && relief.is_none()) || disabled("sol") {
+        let painted = paint_change(world, &mut self.paint_revision, &mut self.paint);
+        if (signature == self.signature && relief.is_none() && painted.is_none()) || disabled("sol") {
             return;
         }
         self.signature = signature;
         let strips = scene::roads(world);
         let mut touched = strips_changed(&self.strips, &strips);
         touched.extend(relief);
+        touched.extend(painted);
         let carve = nature::RoadCarve::new(&strips);
         self.strips = strips;
         let inside = move |b: [f32; 4]| touched.iter().any(|t| overlaps(b, *t));
@@ -765,6 +796,20 @@ fn trial_dam(mut sim: ResMut<Sim>, mut done: Local<bool>) {
     *done = true;
     if let Some((from, to)) = scene::dam_site(&sim.world) {
         sim.world.queue(sim_core::Command::BuildDam { from, to });
+    }
+}
+
+/// `CITYMAYOR_PAINT` : peint une tache de chaque revêtement au départ (captures).
+fn trial_paint(mut sim: ResMut<Sim>, mut done: Local<bool>) {
+    if *done || std::env::var_os("CITYMAYOR_PAINT").is_none() {
+        return;
+    }
+    *done = true;
+    let [x, _, z] = scene::start_focus(&sim.world);
+    for (i, surface) in sim_core::Surface::ALL.into_iter().enumerate() {
+        let at = [x - 130.0 + 55.0 * (i % 4) as f32, z + 70.0 + 60.0 * (i / 4) as f32];
+        let points = vec![city_ui::tools::point(at), city_ui::tools::point([at[0] + 12.0, at[1] + 8.0])];
+        sim.world.queue(sim_core::Command::Paint { stroke: sim_core::PaintStroke { surface: Some(surface), radius_m: 16, points } });
     }
 }
 
@@ -1197,8 +1242,25 @@ fn terrain_layers() -> Image {
         include_bytes!("../assets/textures/3_roche.jpg"),
         include_bytes!("../assets/textures/4_sable.jpg"),
         include_bytes!("../assets/textures/5_neige.jpg"),
+        include_bytes!("../assets/textures/6_terre.jpg"),
+        include_bytes!("../assets/textures/7_gravier.jpg"),
     ];
     texture_array("terrain_layers", &SOURCES, &nature::LAYER_NAMES)
+}
+
+/// Relief des couches du sol : données brutes, donc format linéaire.
+fn terrain_relief_layers() -> Image {
+    const SOURCES: [&[u8]; nature::LAYER_COUNT] = [
+        include_bytes!("../assets/textures/relief/0_prairie.jpg"),
+        include_bytes!("../assets/textures/relief/1_herbe_seche.jpg"),
+        include_bytes!("../assets/textures/relief/2_sous_bois.jpg"),
+        include_bytes!("../assets/textures/relief/3_roche.jpg"),
+        include_bytes!("../assets/textures/relief/4_sable.jpg"),
+        include_bytes!("../assets/textures/relief/5_neige.jpg"),
+        include_bytes!("../assets/textures/relief/6_terre.jpg"),
+        include_bytes!("../assets/textures/relief/7_gravier.jpg"),
+    ];
+    texture_array_as("terrain_relief", &SOURCES, &nature::LAYER_NAMES, TextureFormat::Rgba8Unorm)
 }
 
 /// Tableau de textures urbaines (façades, toits, voirie), rendues par
@@ -1426,10 +1488,13 @@ fn setup(
             scales_a: Vec4::new(s[0], s[1], s[2], s[3]),
             // z : détail du sol selon le préréglage (`terrain.wesl`).
             scales_b: Vec4::new(s[4], s[5], graphics.0.terrain_detail, 0.0),
+            scales_c: Vec4::new(s[6], s[7], 0.0, 0.0),
             season: Vec4::ZERO,
+            biome: Vec3::from(nature::Biome::of(world).tint).extend(0.0),
+            relief: images.add(terrain_relief_layers()),
         },
     });
-    let mut ground = Ground { material: terrain_mat.clone(), chunks: Vec::new(), signature: ground_signature(world), strips: scene::roads(world), terrain_revision: world.terrain_revision(), heights: world.terrain().heights().as_slice().to_vec() };
+    let mut ground = Ground { material: terrain_mat.clone(), chunks: Vec::new(), signature: ground_signature(world), strips: scene::roads(world), terrain_revision: world.terrain_revision(), heights: world.terrain().heights().as_slice().to_vec(), paint_revision: world.paint_revision(), paint: world.paint().as_slice().to_vec() };
     if !disabled("sol") {
         let carve = nature::RoadCarve::new(&ground.strips);
         ground.spawn(world, &carve, &mut commands, &mut meshes, &|_| true);
