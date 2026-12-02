@@ -55,6 +55,7 @@ impl Plugin for HudPlugin {
             "land-value" => Some(Overlay::LandValue),
             "zone" => Some(Overlay::Zone),
             "access" => Some(Overlay::RoadAccess),
+            "flood" => Some(Overlay::FloodRisk),
             _ => None,
         });
         let mut tools = Tools { overlay, ..Tools::default() };
@@ -220,6 +221,7 @@ enum Category {
     Bulldoze,
     Terrain,
     Land,
+    Dam,
     InfoViews,
 }
 
@@ -229,6 +231,7 @@ impl Category {
         match self {
             Self::Bulldoze => Some(Tool::Bulldoze),
             Self::Land => Some(Tool::Land),
+            Self::Dam => Some(Tool::Dam),
             _ => None,
         }
     }
@@ -534,6 +537,7 @@ fn setup_hud(
                     (Category::Bulldoze, "tool-bulldoze"),
                     (Category::Terrain, "tool-terrain"),
                     (Category::Land, "tool-land"),
+                    (Category::Dam, "tool-dam"),
                     (Category::InfoViews, "tool-info-views"),
                 ] {
                     spawn_button(bar, &hud_font, t(key), Action::Category(category), 118.0);
@@ -826,6 +830,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 Category::Zoning => Tool::Zone(ZoneType::Residential),
                 Category::Bulldoze => Tool::Bulldoze,
                 Category::Land => Tool::Land,
+                Category::Dam => Tool::Dam,
                 Category::Terrain => terrain_tool(tools),
             };
             tools.controller.set_tool(tool);
@@ -1182,6 +1187,14 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
             [0.98, 0.5, 0.15, 0.7],
             [0.9, 0.15, 0.12, 0.75],
         ],
+        // Crue : sec (transparent) → profond.
+        Overlay::FloodRisk => [
+            [0.35, 0.75, 1.0, 0.0],
+            [0.35, 0.75, 1.0, 0.45],
+            [0.25, 0.55, 1.0, 0.55],
+            [0.25, 0.35, 0.95, 0.62],
+            [0.35, 0.15, 0.8, 0.7],
+        ],
         Overlay::RoadAccess => [
             [0.95, 0.3, 0.25, 0.35],
             [0.95, 0.3, 0.25, 0.35],
@@ -1295,6 +1308,7 @@ fn update_panels(
         Overlay::RoadAccess => ("legend-not-served", "legend-served"),
         Overlay::Zone => ("legend-zones", "legend-empty"),
         Overlay::Traffic => ("legend-traffic-free", "legend-traffic-jammed"),
+        Overlay::FloodRisk => ("legend-flood-none", "legend-flood-deep"),
         _ => ("legend-low", "legend-high"),
     };
     for (lt, mut text) in &mut legend_texts {
@@ -1524,7 +1538,7 @@ fn border(world: &World, a: [f32; 2], b: [f32; 2], data: &mut urban::UrbanMesh) 
     for k in 0..=n {
         let t = k as f32 / n as f32;
         let (x, z) = (a[0] + dx * t, a[1] + dz * t);
-        let y = ground_altitude_m(world, x, z).max(0.0) + 1.0;
+        let y = crate::nature::surface_altitude_m(world, x, z) + 1.0;
         for s in [1.0, -1.0] {
             data.positions.push([x + nx * s, y, z + nz * s]);
             data.colors.push([1.0, 0.82, 0.3, 0.9]);
@@ -1533,6 +1547,21 @@ fn border(world: &World, a: [f32; 2], b: [f32; 2], data: &mut urban::UrbanMesh) 
     for k in 0..n {
         let i = base + k * 2;
         data.indices.extend_from_slice(&[i, i + 1, i + 2, i + 1, i + 3, i + 2]);
+    }
+}
+
+/// Nappe d'une future retenue.
+fn reservoir_fill(world: &World, dam: &sim_core::Dam, data: &mut urban::UrbanMesh) {
+    let tile = world.config().tile_size_m as f32;
+    let (w, y) = (world.terrain().width(), dam.level_cm as f32 / 100.0);
+    for i in &dam.reservoir {
+        let (x, z) = ((i % w) as f32 * tile, (i / w) as f32 * tile);
+        let base = data.positions.len() as u32;
+        for (dx, dz) in [(0.0, 0.0), (tile, 0.0), (tile, tile), (0.0, tile)] {
+            data.positions.push([x + dx, y, z + dz]);
+            data.colors.push([0.3, 0.6, 1.0, 0.4]);
+        }
+        data.indices.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
     }
 }
 
@@ -1545,7 +1574,7 @@ fn parcel_fill(world: &World, column: u32, row: u32, color: [f32; 4], data: &mut
         for i in 0..=CELLS {
             let x = (column as f32 + i as f32 / CELLS as f32) * side;
             let z = (row as f32 + j as f32 / CELLS as f32) * side;
-            data.positions.push([x, ground_altitude_m(world, x, z).max(0.0) + 0.8, z]);
+            data.positions.push([x, crate::nature::surface_altitude_m(world, x, z) + 0.8, z]);
             data.colors.push(color);
         }
     }
@@ -1763,6 +1792,29 @@ fn update_ghost(
             }
             (data, materials.terrain.clone())
         }
+        Some(Ghost::Dam { from, to, plan }) => {
+            let mut data = urban::UrbanMesh::default();
+            let color = if plan.is_ok() { [0.3, 0.95, 0.5, 0.75] } else { [1.0, 0.3, 0.25, 0.6] };
+            let crest = plan.as_ref().map_or_else(
+                |_| ground_altitude_m(world, from[0], from[1]).min(ground_altitude_m(world, to[0], to[1])),
+                |d| d.crest_cm as f32 / 100.0,
+            );
+            crate::nature::dam_wall(world, *from, *to, crest, color, &mut data);
+            if let Ok(dam) = plan {
+                reservoir_fill(world, dam, &mut data);
+            }
+            fill_flat(&mut data);
+            (data, materials.terrain.clone())
+        }
+        Some(Ghost::DamTarget { id }) => {
+            let mut data = urban::UrbanMesh::default();
+            if let Some(dam) = world.dams().iter().find(|d| d.id == *id) {
+                let p = |q: sim_core::Point| [q.x.to_f32(), q.y.to_f32()];
+                crate::nature::dam_wall(world, p(dam.from), p(dam.to), dam.crest_cm as f32 / 100.0 + 0.4, [1.0, 0.3, 0.25, 0.6], &mut data);
+            }
+            fill_flat(&mut data);
+            (data, materials.terrain.clone())
+        }
         Some(Ghost::RoadTarget { segment }) => {
             let strips: Vec<RoadStrip> = crate::scene::roads(world)
                 .into_iter()
@@ -1888,6 +1940,24 @@ fn update_tooltip(
                 Err(error) => (texts.text(error.message_key()), *error != LandError::AlreadyOwned),
             }
         }
+        Some(Ghost::Dam { plan, .. }) => match plan {
+            Ok(dam) => {
+                let tile = sim.world.config().tile_size_m as f32;
+                let before = dam.reservoir.iter().filter_map(|i| sim.world.terrain().water_level_cm(TileId::new(*i))).min().unwrap_or(dam.level_cm);
+                let dams: Vec<_> = sim.world.dams().iter().cloned().chain([(**dam).clone()]).collect();
+                let details = texts.format(
+                    "dam-details",
+                    &[
+                        ("area", Arg::from((dam.reservoir.len() as f32 * tile * tile / 10_000.0).round())),
+                        ("rise", Arg::from(f64::from((dam.level_cm - before) / 10) / 10.0)),
+                        ("cost", Arg::from(text::money(&texts, dam.cost_cents))),
+                        ("cut", Arg::from(sim_core::dam::flood_cut_percent(&dams))),
+                    ],
+                );
+                (details, false)
+            }
+            Err(error) => (texts.text(error.message_key()), true),
+        },
         Some(Ghost::Terrain { center, stroke, plan, validity }) => {
             let altitude = sim.world.altitude_at(city_ui::tools::point(*center)).to_f32();
             let mut lines = vec![texts.format(

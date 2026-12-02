@@ -70,10 +70,12 @@ pub enum Overlay {
     ServiceCoverage,
     Electricity,
     Water,
+    /// Profondeur à la pire crue possible.
+    FloodRisk,
 }
 
 impl Overlay {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Zone,
         Self::LandValue,
         Self::RoadAccess,
@@ -84,12 +86,13 @@ impl Overlay {
         Self::ServiceCoverage,
         Self::Electricity,
         Self::Water,
+        Self::FloodRisk,
     ];
 
     /// Overlays dont la donnée existe réellement dans cette itération.
     #[must_use]
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic)
+        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic | Self::FloodRisk)
     }
 
     /// Clé du nom affiché dans les fichiers de langue.
@@ -106,6 +109,7 @@ impl Overlay {
             Self::ServiceCoverage => "overlay-service-coverage",
             Self::Electricity => "overlay-electricity",
             Self::Water => "overlay-water",
+            Self::FloodRisk => "overlay-flood-risk",
         }
     }
 }
@@ -122,7 +126,7 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            vec![Overlay::Zone, Overlay::LandValue, Overlay::RoadAccess, Overlay::Traffic]
+            vec![Overlay::Zone, Overlay::LandValue, Overlay::RoadAccess, Overlay::Traffic, Overlay::FloodRisk]
         );
     }
 

@@ -47,6 +47,7 @@
 
 pub mod building;
 pub mod command;
+pub mod dam;
 pub mod demand;
 pub mod economy;
 pub mod fixed;
@@ -67,6 +68,7 @@ pub mod territory;
 pub mod terrain;
 pub mod time;
 pub mod traffic;
+pub mod water;
 pub mod world;
 pub mod worldgen;
 pub mod zoning;
@@ -93,6 +95,7 @@ pub use territory::{LandError, Territory};
 pub use traffic::{Traffic, Trip};
 pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use world::{SimConfig, SimEvent, TickReport, World};
+pub use dam::{Dam, DamError};
 pub use relief::{ErosionParams, Relief};
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};

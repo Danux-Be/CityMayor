@@ -527,9 +527,15 @@ mod tests {
         let row = (0..16).find(|r| session.world.check_parcel(4, *r).is_ok()).unwrap();
         session.world.queue(Command::BuyLand { column: 4, row });
         session.world.tick();
+        // Un barrage et sa retenue aussi.
+        let (from, to) = crate::scene::dam_site(&session.world).unwrap();
+        session.world.queue(Command::BuildDam { from, to });
+        session.world.tick();
+        assert_eq!(session.world.dams().len(), 1);
         let loaded = load(&session.to_save(), &mut |_| {}).unwrap();
         assert!(loaded.world.territory().unwrap().owns(4, row));
         assert_eq!(loaded.world.territory(), session.world.territory());
+        assert_eq!(loaded.world.dams(), session.world.dams());
         assert_eq!(loaded.world.terrain(), session.world.terrain());
         assert_eq!(loaded.world.snapshot(), session.world.snapshot());
     }

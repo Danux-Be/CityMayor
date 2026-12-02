@@ -19,6 +19,8 @@
 
 use std::collections::VecDeque;
 
+use crate::dam::{flood_cut_percent, Dam};
+use crate::water;
 use crate::building::{BuildingKind, Buildings};
 use crate::command::{Command, CommandError, Rect};
 use crate::demand::{self, Demand, DemandParams};
@@ -32,7 +34,7 @@ use crate::population::Census;
 use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
 use crate::spline::BezierCubic;
 use crate::rng::Pcg32;
-use crate::history::{Change, Edit, History};
+use crate::history::{Change, Edit, HeightChange, History};
 use crate::territory::Territory;
 use crate::terraform::{TerraformError, TerrainPlan};
 use crate::terrain::Terrain;
@@ -205,6 +207,22 @@ pub enum SimEvent {
     LandBought {
         cost_cents: i64,
     },
+    /// Une crue est prévue : hauteur attendue.
+    FloodAnnounced {
+        rise_cm: i32,
+    },
+    FloodStarted,
+    FloodEnded,
+    /// Au plus haut de la crue : bâtiments inondés, habitants évacués.
+    FloodDamage {
+        buildings: u32,
+        evacuated: u32,
+        cost_cents: i64,
+    },
+    DamBuilt {
+        cost_cents: i64,
+    },
+    DamRemoved,
     /// Des chantiers de route se sont achevés : les routes sont ouvertes.
     RoadsOpened {
         count: u32,
@@ -244,6 +262,24 @@ pub struct World {
     rng: Pcg32,
 
     terrain: Terrain,
+    /// Surface naturelle des rivières en pente, par tuile ; vide sans elles.
+    natural_water: Vec<i32>,
+    /// Surface au repos sans relief modifié : rivières et retenues.
+    resting_water: Vec<i32>,
+    /// Surface au repos sur le relief actuel.
+    calm_water: Vec<i32>,
+    /// Surface à la pire crue, calculée à la première demande.
+    flood_risk: std::sync::OnceLock<Vec<i32>>,
+    /// Sol, crête des barrages comprise (cm).
+    water_ground: Vec<i32>,
+    /// Tuiles que les crues élèvent (tuile, part Q16).
+    flood_sources: Vec<(u32, i32)>,
+    /// Hauteur actuelle de la crue (cm).
+    flood_rise_cm: i32,
+    dams: Vec<Dam>,
+    next_dam: u32,
+    /// Change quand la surface de l'eau change.
+    water_revision: u32,
     /// Change à chaque modification du relief (le rendu sait quoi refaire).
     terrain_revision: u32,
     /// Gestes annulables.
@@ -337,6 +373,16 @@ impl World {
             calendar,
             rng: Pcg32::new(seed, 0),
             terrain,
+            natural_water: Vec::new(),
+            resting_water: Vec::new(),
+            calm_water: Vec::new(),
+            flood_risk: std::sync::OnceLock::new(),
+            water_ground: Vec::new(),
+            flood_sources: Vec::new(),
+            flood_rise_cm: 0,
+            dams: Vec::new(),
+            next_dam: 0,
+            water_revision: 0,
             terrain_revision: 0,
             history: History::default(),
             worldgen: None,
@@ -378,6 +424,9 @@ impl World {
             .unwrap_or_else(|_| Terrain::flat(width.max(1), height.max(1)));
         let mut world = Self::new(config, seed, terrain);
         world.worldgen = Some(generator);
+        world.natural_water = world.natural_levels().unwrap_or_default();
+        world.flood_sources = world.flood_sources(&world.natural_water);
+        world.settle_water();
         world
     }
 
@@ -427,6 +476,41 @@ impl World {
     #[must_use]
     pub const fn terrain_revision(&self) -> u32 {
         self.terrain_revision
+    }
+
+    /// Barrages de la ville.
+    #[must_use]
+    pub fn dams(&self) -> &[Dam] {
+        &self.dams
+    }
+
+    /// Hauteur de la crue en cours (cm), 0 en temps normal.
+    #[must_use]
+    pub const fn flood_rise_cm(&self) -> i32 {
+        self.flood_rise_cm
+    }
+
+    /// Cette carte a-t-elle des rivières en pente, donc des crues ?
+    #[must_use]
+    pub fn has_rivers(&self) -> bool {
+        !self.natural_water.is_empty()
+    }
+
+    fn worst_water(&self) -> &[i32] {
+        self.flood_risk.get_or_init(|| {
+            let worst = water::WORST_RISE_CM * (100 - flood_cut_percent(&self.dams)) / 100;
+            water::spread(&self.water_ground, self.terrain.width() as usize, &self.flood_sources, &self.calm_water, worst)
+        })
+    }
+
+    pub(crate) fn resting_water(&self) -> &[i32] {
+        &self.resting_water
+    }
+
+    /// Numéro de version de la surface de l'eau.
+    #[must_use]
+    pub const fn water_revision(&self) -> u32 {
+        self.water_revision
     }
 
     /// Gestes annulables.
@@ -535,6 +619,7 @@ impl World {
         self.land_value
             .update(&self.zoning, &self.road_access, land_value_budget);
 
+        self.step_flood();
         self.move_population();
         self.grow();
         let generation = self.traffic.generation();
@@ -646,6 +731,8 @@ impl World {
                     }
                     Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Land(error) }),
                 },
+                Command::BuildDam { from, to } => self.build_dam(from, to),
+                Command::RemoveDam { id } => self.remove_dam(id),
                 Command::Undo => self.undo(),
                 Command::SetTaxes { residential_percent, business_percent } => {
                     self.treasury.set_tax_percent(residential_percent, business_percent);
@@ -667,14 +754,155 @@ impl World {
         for change in &plan.changes {
             self.terrain.set_altitude_cm(change.tile, change.after);
         }
-        self.relief_changed();
+        self.relief_changed(&plan.changes);
         self.treasury.pay_works(plan.cost_cents);
         self.events.push(SimEvent::TerrainChanged { tiles: plan.changes.len() as u32, cost_cents: plan.cost_cents });
         self.history.push(Edit { changes: vec![Change::Heights(plan.changes)], cost_cents: plan.cost_cents });
     }
 
+    /// Remet l'eau à son équilibre sur le relief actuel.
+    fn settle_water(&mut self) {
+        if self.natural_water.is_empty() {
+            return;
+        }
+        self.resting_water.clone_from(&self.natural_water);
+        self.water_ground.clear();
+        self.water_ground.extend_from_slice(self.terrain.heights().as_slice());
+        for dam in &self.dams {
+            for i in &dam.reservoir {
+                self.resting_water[*i as usize] = dam.level_cm;
+            }
+        }
+        for dam in &self.dams {
+            for i in &dam.wall {
+                let i = *i as usize;
+                self.resting_water[i] = crate::relief::DRY;
+                self.water_ground[i] = self.water_ground[i].max(dam.crest_cm);
+            }
+        }
+        let w = self.terrain.width() as usize;
+        self.calm_water = water::settle(&self.water_ground, w, &self.resting_water);
+        self.flood_risk = std::sync::OnceLock::new();
+        self.growth_candidates_dirty = true;
+        self.show_water();
+    }
+
+    /// Surface visible : au repos, ou en crue.
+    fn show_water(&mut self) {
+        let surface = if self.flood_rise_cm > 0 {
+            water::spread(&self.water_ground, self.terrain.width() as usize, &self.flood_sources, &self.calm_water, self.flood_rise_cm)
+        } else {
+            self.calm_water.clone()
+        };
+        if let Ok(grid) = Grid::from_vec(self.terrain.width(), self.terrain.height(), surface) {
+            if self.terrain.water() != Some(&grid) {
+                self.terrain.set_water(grid);
+                self.water_revision = self.water_revision.wrapping_add(1);
+            }
+        }
+    }
+
+    /// Crue du mois : annonce, montée, dégâts au plus haut, décrue.
+    fn step_flood(&mut self) {
+        if self.natural_water.is_empty() {
+            return;
+        }
+        let Some(seed) = self.worldgen.as_ref().map(WorldGen::seed) else { return };
+        let month_ticks = self.calendar.ticks_per_month();
+        let (month, t) = (self.tick.raw() / month_ticks, self.tick.raw() % month_ticks);
+        let peak = water::flood_of_month(seed, month).map(|cm| cm * (100 - flood_cut_percent(&self.dams)) / 100);
+        if peak.is_none() && self.flood_rise_cm == 0 {
+            return;
+        }
+        let peak = peak.unwrap_or(0);
+        if t == month_ticks * 2 / 10 {
+            self.events.push(SimEvent::FloodAnnounced { rise_cm: peak });
+        }
+        let rise = water::rise_at(peak, t, month_ticks);
+        if rise != self.flood_rise_cm {
+            match (self.flood_rise_cm, rise) {
+                (0, _) => self.events.push(SimEvent::FloodStarted),
+                (_, 0) => {
+                    self.growth_candidates_dirty = true;
+                    self.events.push(SimEvent::FloodEnded);
+                }
+                _ => {}
+            }
+            self.flood_rise_cm = rise;
+            self.show_water();
+        }
+        if t == month_ticks * 55 / 100 && rise > 0 {
+            self.flood_damage();
+        }
+    }
+
+    /// Au plus haut de la crue : logements évacués, nettoyage à payer.
+    fn flood_damage(&mut self) {
+        let hit: Vec<BuildingId> = self.buildings.iter().filter(|(_, b)| self.is_flooded(b.tile)).map(|(id, _)| id).collect();
+        if hit.is_empty() {
+            return;
+        }
+        let mut evacuated = 0;
+        for id in &hit {
+            if self.buildings.get(*id).is_some_and(|b| b.is_household()) {
+                evacuated += self.buildings.set_occupants(*id, 0).unwrap_or(0);
+            }
+        }
+        let cost_cents = hit.len() as i64 * water::CLEANUP_CENTS;
+        self.treasury.pay_works(cost_cents);
+        self.events.push(SimEvent::FloodDamage { buildings: hit.len() as u32, evacuated, cost_cents });
+    }
+
+    fn build_dam(&mut self, from: Point, to: Point) {
+        match self.plan_dam(from, to) {
+            Ok(dam) => {
+                let cost_cents = dam.cost_cents;
+                self.dams.push(Dam { id: self.next_dam, ..dam });
+                self.next_dam += 1;
+                self.treasury.pay_works(cost_cents);
+                self.settle_water();
+                self.events.push(SimEvent::DamBuilt { cost_cents });
+            }
+            Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Dam(error) }),
+        }
+    }
+
+    fn remove_dam(&mut self, id: u32) {
+        let count = self.dams.len();
+        self.dams.retain(|d| d.id != id);
+        if self.dams.len() < count {
+            self.settle_water();
+            self.events.push(SimEvent::DamRemoved);
+        }
+    }
+
     /// Le relief a changé : constructibilité et rendu à revoir.
-    fn relief_changed(&mut self) {
+    fn relief_changed(&mut self, changes: &[HeightChange]) {
+        // L'eau ne bouge que si l'on creuse ou comble à son contact ; une
+        // grande partie des gestes s'en passe.
+        if !self.natural_water.is_empty() {
+            let w = self.terrain.width() as usize;
+            let h = self.terrain.height() as usize;
+            let wet = |i: usize| self.calm_water[i] != crate::relief::DRY || self.resting_water[i] != crate::relief::DRY;
+            let touches = changes.iter().any(|c| {
+                let i = c.tile.index();
+                wet(i) || c.after <= 0 || water::around(i, w, h).any(wet)
+            });
+            if touches {
+                self.settle_water();
+            } else {
+                for c in changes {
+                    let i = c.tile.index();
+                    self.water_ground[i] = self.terrain.altitude_cm(c.tile).unwrap_or(0);
+                }
+                self.flood_risk = std::sync::OnceLock::new();
+                // En crue, l'eau visible va plus loin que l'eau au repos.
+                let flooded = |i: usize| self.terrain.water().is_some_and(|g| g.as_slice()[i] != crate::relief::DRY);
+                if self.flood_rise_cm > 0 && changes.iter().any(|c| flooded(c.tile.index()) || water::around(c.tile.index(), w, h).any(flooded)) {
+                    self.show_water();
+                }
+            }
+        }
         self.terrain_revision = self.terrain_revision.wrapping_add(1);
         self.growth_candidates_dirty = true;
     }
@@ -709,7 +937,7 @@ impl World {
                 for c in list {
                     self.terrain.set_altitude_cm(c.tile, c.before);
                 }
-                self.relief_changed();
+                self.relief_changed(list);
             }
         }
     }
@@ -1053,7 +1281,7 @@ impl World {
                 }
                 occupied.saturating_sub(1)
             } else {
-                if occupied >= capacity {
+                if occupied >= capacity || (self.flood_rise_cm > 0 && self.is_flooded(building.tile)) {
                     continue;
                 }
                 (occupied + 1).min(capacity)
@@ -1088,6 +1316,7 @@ impl World {
             if self.buildings.at(tile).is_none()
                 && served
                 && self.terrain.is_buildable(tile, self.config.max_slope_cm)
+                && self.dam_at(tile).is_none()
             {
                 self.growth_candidates[zone_index].push(index as u32);
             }
@@ -1227,6 +1456,13 @@ impl World {
             } else {
                 Fixed::ZERO
             }),
+            // Profondeur à la pire crue : pleine échelle à 1,5 m.
+            Overlay::FloodRisk => {
+                let ground = *self.water_ground.get(tile.index())?;
+                let (calm, worst) = (self.calm_water[tile.index()], self.worst_water()[tile.index()]);
+                let depth = if calm == crate::relief::DRY { worst.saturating_sub(ground).clamp(0, 150) } else { 0 };
+                Some(Fixed::from_ratio(depth, 150))
+            }
             _ => None,
         }
     }
@@ -1293,10 +1529,112 @@ impl Default for World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dam::DamError;
 
     /// Scénarios instantanés : les chantiers ont leurs propres tests.
     fn config() -> SimConfig {
         SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() }
+    }
+
+    /// Vallée en V de 64 × 64 tuiles : une rivière descend vers l'est, 20 cm
+    /// par tuile, entre des versants de 60 cm par tuile.
+    fn river_world() -> World {
+        const N: i32 = 64;
+        let level = |x: i32| 1_000 + (N - x) * 20;
+        let (mut heights, mut natural) = (Vec::new(), Vec::new());
+        for y in 0..N {
+            for x in 0..N {
+                let side = (y - N / 2).abs();
+                heights.push(if side <= 1 { level(x) - 200 } else { level(x) + 60 + (side - 2) * 60 });
+                natural.push(if side <= 1 { level(x) } else { crate::relief::DRY });
+            }
+        }
+        let mut world = World::new(SimConfig::default(), 1, Terrain::from_heights(N as u32, N as u32, heights).unwrap());
+        world.flood_sources = natural.iter().enumerate().filter(|(_, l)| **l != crate::relief::DRY).map(|(i, _)| (i as u32, 65_536)).collect();
+        world.natural_water = natural;
+        world.settle_water();
+        world
+    }
+
+    fn tile_point(x: i32, y: i32) -> Point {
+        Point::new(Fixed::from_int(x * 8 + 4), Fixed::from_int(y * 8 + 4))
+    }
+
+    #[test]
+    fn a_dam_holds_a_lake_and_its_removal_frees_the_river() {
+        let mut world = river_world();
+        let calm = world.calm_water.clone();
+        let (a, b) = (tile_point(40, 16), tile_point(40, 48));
+        let plan = world.plan_dam(a, b).unwrap();
+        assert!(plan.level_cm > 1_000 + 24 * 20 + 150 && plan.level_cm < plan.crest_cm);
+        assert!(plan.reservoir.len() > 100 && plan.storage_m3 > 0);
+        // L'eau reste à l'amont.
+        assert!(plan.reservoir.iter().all(|i| i % 64 < 40));
+        let funds = world.treasury().funds_cents;
+        world.queue(Command::BuildDam { from: a, to: b });
+        world.tick();
+        assert_eq!(world.treasury().funds_cents, funds - plan.cost_cents);
+        let upstream = TileId::new(32 * 64 + 36);
+        assert_eq!(world.terrain().water_level_cm(upstream), Some(plan.level_cm));
+        let downstream = TileId::new(32 * 64 + 50);
+        assert_eq!(world.terrain().water_level_cm(downstream), Some(calm[downstream.index()]));
+        // Ni second barrage dessus, ni terrassement du mur.
+        assert_eq!(world.plan_dam(a, b).unwrap_err(), DamError::NoRiver);
+        assert!(world.terrain_locked(TileId::new(32 * 64 + 40)));
+        assert_eq!(i64::from(flood_cut_percent(world.dams())), plan.storage_m3 / 300_000);
+        world.queue(Command::RemoveDam { id: 0 });
+        world.tick();
+        assert_eq!(world.calm_water, calm);
+    }
+
+    #[test]
+    fn impossible_dams_say_why() {
+        let world = river_world();
+        let plan = |a: (i32, i32), b: (i32, i32)| world.plan_dam(tile_point(a.0, a.1), tile_point(b.0, b.1)).unwrap_err();
+        assert_eq!(plan((40, 5), (40, 20)), DamError::NoRiver);
+        assert_eq!(plan((40, 31), (40, 33)), DamError::Length);
+        assert_eq!(plan((40, 29), (40, 35)), DamError::ValleyTooOpen);
+        assert_eq!(World::new(SimConfig::default(), 1, Terrain::flat(64, 64)).plan_dam(tile_point(4, 4), tile_point(20, 20)), Err(DamError::NoRiver));
+    }
+
+    #[test]
+    fn floods_evacuate_and_cost_then_leave() {
+        let mut world = river_world();
+        let tile = TileId::new(35 * 64 + 30);
+        world.buildings.spawn(tile, BuildingKind::Household, 6);
+        let id = world.buildings.at(tile).unwrap();
+        world.buildings.set_occupants(id, 6);
+        assert!(!world.is_flooded(tile));
+        world.flood_rise_cm = 300;
+        world.show_water();
+        assert!(world.is_flooded(tile));
+        let funds = world.treasury().funds_cents;
+        world.flood_damage();
+        assert_eq!(world.buildings.get(id).unwrap().occupants, 0);
+        assert_eq!(world.treasury().funds_cents, funds - water::CLEANUP_CENTS);
+        assert!(world.overlay_cell(Overlay::FloodRisk, tile).unwrap() > Fixed::ZERO);
+        world.flood_rise_cm = 0;
+        world.show_water();
+        assert!(!world.is_flooded(tile));
+        assert_eq!(world.terrain().water().unwrap().as_slice(), world.calm_water.as_slice());
+    }
+
+    #[test]
+    fn reshaping_a_flooded_bank_moves_the_flood_at_once() {
+        let mut world = river_world();
+        world.flood_rise_cm = 300;
+        world.show_water();
+        let tile = TileId::new(35 * 64 + 30);
+        assert!(world.is_flooded(tile));
+        let before = world.terrain.altitude_cm(tile).unwrap();
+        let mut raise = |after: i32, from: i32| {
+            world.terrain.set_altitude_cm(tile, after);
+            world.relief_changed(&[HeightChange { tile, before: from, after }]);
+            // La surface elle-même, pas seulement sa hauteur sur le sol.
+            world.terrain.water().unwrap().get(tile).copied().unwrap()
+        };
+        assert_eq!(raise(before + 1_000, before), crate::relief::DRY, "remblai hors d'eau pendant le pic");
+        assert!(raise(before, before + 1_000) > before, "déblai repris par la crue");
     }
 
     #[test]

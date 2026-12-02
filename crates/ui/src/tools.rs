@@ -19,7 +19,7 @@
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Fixed, LandError, Point, Rect, RoadSpec, SegmentId, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
+    BrushKind, Command, Dam, DamError, Fixed, LandError, Point, Rect, RoadSpec, SegmentId, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
 };
 
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
@@ -43,6 +43,8 @@ pub enum Tool {
     Terrain { kind: BrushKind, radius_m: u16, strength: u8 },
     /// Achat de parcelles.
     Land,
+    /// Barrage, d'une rive à l'autre (deux clics).
+    Dam,
 }
 
 impl Tool {
@@ -61,6 +63,7 @@ impl Tool {
             Tool::Zone(_) => "tool-hint-zone",
             Tool::Bulldoze => "tool-hint-bulldoze",
             Tool::Land => "tool-hint-land",
+            Tool::Dam => if step == 0 { "tool-hint-dam-start" } else { "tool-hint-dam-end" },
             Tool::Terrain { kind: BrushKind::Slope, .. } => if step == 0 { "tool-hint-slope-start" } else { "tool-hint-slope-end" },
             Tool::Terrain { kind: BrushKind::Level, .. } => "tool-hint-level",
             Tool::Terrain { .. } => "tool-hint-terrain",
@@ -93,8 +96,12 @@ pub enum Ghost {
     Terrain { center: [f32; 2], stroke: TerrainStroke, plan: TerrainPlan, validity: Result<(), TerraformError> },
     /// Parcelle visée : son prix, ou pourquoi elle n'est pas à vendre.
     Parcel { column: u32, row: u32, price: Result<i64, LandError> },
+    /// Barrage tracé, et ce qu'il donnerait.
+    Dam { from: [f32; 2], to: [f32; 2], plan: Result<Box<Dam>, DamError> },
     /// Route visée par la démolition.
     RoadTarget { segment: SegmentId },
+    /// Barrage visé par la démolition.
+    DamTarget { id: u32 },
 }
 
 /// État d'un outil pendant un geste.
@@ -196,6 +203,10 @@ impl ToolController {
                 let (column, row) = ((cursor[0] / side) as u32, (cursor[1] / side) as u32);
                 Ghost::Parcel { column, row, price: world.check_parcel(column, row) }
             }
+            Tool::Dam => match self.points.as_slice() {
+                [from] => Ghost::Dam { from: *from, to: cursor, plan: world.plan_dam(point(*from), point(cursor)).map(Box::new) },
+                _ => Ghost::None,
+            },
             Tool::Road { spec, curved } => {
                 let end = snap(world, cursor);
                 match (self.points.as_slice(), curved) {
@@ -228,10 +239,11 @@ impl ToolController {
                 Some(from) if dist(from, cursor) > 4.0 => {
                     self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None })
                 }
-                _ => road_under(world, cursor).map_or_else(
-                    || self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
-                    |segment| Ghost::RoadTarget { segment },
-                ),
+                _ => match (road_under(world, cursor), dam_under(world, cursor)) {
+                    (Some(segment), _) => Ghost::RoadTarget { segment },
+                    (None, Some(id)) => Ghost::DamTarget { id },
+                    (None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                },
             },
         }
     }
@@ -308,6 +320,15 @@ impl ToolController {
                     commands.push(Command::BuyLand { column, row });
                 }
             }
+            Tool::Dam => match ghost {
+                Ghost::Dam { from, to, plan: Ok(_) } => {
+                    commands.push(Command::BuildDam { from: point(from), to: point(to) });
+                    self.points.clear();
+                }
+                // Refusé : on garde la première rive, on peut viser ailleurs.
+                Ghost::Dam { .. } => {}
+                _ => self.points = vec![cursor],
+            },
             Tool::Road { curved, .. } => {
                 let target = if curved && self.points.len() == 1 { cursor } else { snap(world, cursor) };
                 match ghost {
@@ -357,6 +378,7 @@ impl ToolController {
                 self.points.clear();
             }
             Tool::Bulldoze => match ghost {
+                Ghost::DamTarget { id } => commands.push(Command::RemoveDam { id }),
                 Ghost::RoadTarget { segment } => commands.push(Command::BulldozeRoad { segment }),
                 Ghost::Area { rect, .. } => commands.push(Command::BulldozeRect { rect }),
                 _ => {}
@@ -472,21 +494,27 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
     Ghost::Road { from, to, from_handle, to_handle, spec, length_m, validity }
 }
 
+/// Barrage sous le curseur.
+fn dam_under(world: &World, p: [f32; 2]) -> Option<u32> {
+    let size = world.config().tile_size_m as f32;
+    let tile = world.zoning().grid().tile_at((p[0].max(0.0) / size) as u32, (p[1].max(0.0) / size) as u32)?;
+    world.dam_at(tile).map(|d| d.id)
+}
+
 fn in_bounds(world: &World, p: [f32; 2]) -> bool {
     let size = world.config().tile_size_m as f32;
     let grid = world.zoning().grid();
     p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= grid.width() as f32 * size && p[1] <= grid.height() as f32 * size
 }
 
-/// Sol sous le niveau de la mer (fleuve, lac) : pas encore de ponts.
+/// Sol sous l'eau (mer, fleuve, rivière, lac).
 fn under_water(world: &World, p: [f32; 2]) -> bool {
     let size = world.config().tile_size_m as f32;
     world
         .zoning()
         .grid()
         .tile_at((p[0] / size) as u32, (p[1] / size) as u32)
-        .and_then(|t| world.terrain().altitude_cm(t))
-        .is_some_and(|cm| cm <= 0)
+        .is_some_and(|t| world.terrain().water_level_cm(t).is_some())
 }
 
 /// Emprise circulaire constructible : dans la carte, hors de l'eau.
@@ -512,6 +540,20 @@ fn area_validity(world: &World, center: [f32; 2], radius: f32) -> Result<(), &'s
 mod tests {
     use super::*;
     use sim_core::{SimConfig, Terrain};
+
+    #[test]
+    fn dam_tool_takes_two_clicks_and_says_why_not() {
+        let w = world();
+        let mut t = ToolController::default();
+        t.set_tool(Tool::Dam);
+        assert_eq!(t.ghost(&w, Some([100.0, 100.0])), Ghost::None);
+        assert!(t.release(&w, Some([100.0, 100.0])).is_empty());
+        assert!(matches!(t.ghost(&w, Some([200.0, 100.0])), Ghost::Dam { plan: Err(DamError::NoRiver), .. }));
+        assert!(t.release(&w, Some([200.0, 100.0])).is_empty());
+        assert_eq!(t.step(), 1);
+        assert!(t.cancel());
+        assert_eq!(t.step(), 0);
+    }
 
     #[test]
     fn land_tool_buys_next_door_and_roads_stay_home() {

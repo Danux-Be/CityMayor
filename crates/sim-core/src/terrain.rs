@@ -38,6 +38,8 @@ impl std::error::Error for TerrainError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Terrain {
     heights: Grid<i32>,
+    /// Surface de l'eau (cm), si elle n'est pas partout à 0 m.
+    water: Option<Grid<i32>>,
 }
 
 impl Terrain {
@@ -52,6 +54,7 @@ impl Terrain {
     pub fn at_altitude(width: u32, height: u32, altitude_cm: i32) -> Self {
         Self {
             heights: Grid::new_filled(width, height, altitude_cm),
+            water: None,
         }
     }
 
@@ -68,7 +71,17 @@ impl Terrain {
             });
         }
         let heights = Grid::from_vec(width, height, heights).map_err(TerrainError::Grid)?;
-        Ok(Self { heights })
+        Ok(Self { heights, water: None })
+    }
+
+    /// Surface de l'eau (cm) par tuile ; `None` : 0 m partout.
+    #[must_use]
+    pub(crate) const fn water(&self) -> Option<&Grid<i32>> {
+        self.water.as_ref()
+    }
+
+    pub(crate) fn set_water(&mut self, water: Grid<i32>) {
+        self.water = Some(water);
     }
 
     #[must_use]
@@ -155,10 +168,7 @@ impl Terrain {
     /// (inondation, glissement) : ici, seule la contrainte MVP.
     #[must_use]
     pub fn is_buildable(&self, tile: TileId, max_slope_cm: i32) -> bool {
-        match self.altitude_cm(tile) {
-            Some(alt) if alt > WATER_LEVEL_CM => self.max_slope_cm(tile) <= max_slope_cm,
-            _ => false,
-        }
+        self.altitude_cm(tile).is_some() && self.water_level_cm(tile).is_none() && self.max_slope_cm(tile) <= max_slope_cm
     }
 }
 

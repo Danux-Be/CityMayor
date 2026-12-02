@@ -22,7 +22,7 @@
 //!        − fleuve (vallée creusée le long d'une ligne méandreuse)
 //!        → érosion et affluents autour de la zone jouable ([`crate::relief`])
 //! ```
-//! Le niveau de l'eau est unique (`WATER_LEVEL_CM`) : tout point creusé sous ce
+//! La mer et le fleuve sont à `WATER_LEVEL_CM` (rivières en pente : [`crate::water`]) : tout point creusé sous ce
 //! niveau est de l'eau, ce que `Terrain::is_buildable` sait déjà refuser.
 
 use crate::relief::{ErosionParams, Relief};
@@ -206,7 +206,7 @@ impl WorldGenParams {
     #[must_use]
     pub fn large_map(map: MapType, seed: u64) -> Self {
         let base = Self::map(map, seed);
-        let erosion = base.erosion.map(|e| ErosionParams { tributaries: 12, ..e });
+        let erosion = base.erosion.map(|e| ErosionParams { tributaries: 12, sloped: true, ..e });
         match map {
             MapType::Plain => Self { play_hill_amplitude_cm: 2_200, rim_m: 400, erosion, ..base },
             MapType::Valley => Self { rim_m: 1_500, erosion, ..base },
@@ -416,6 +416,12 @@ impl WorldGen {
         self.relief.as_ref().and_then(|r| r.altitude_cm(x_cm, y_cm)).unwrap_or_else(|| self.formula_cm(x_cm, y_cm))
     }
 
+    /// Surface de l'eau (cm) d'une rivière en pente ou d'un lac perché.
+    #[must_use]
+    pub fn raised_level_cm(&self, x_cm: i64, y_cm: i64) -> Option<i32> {
+        self.relief.as_ref().and_then(|r| r.level_cm(x_cm, y_cm))
+    }
+
     /// Altitude (cm) de la formule seule, sans érosion.
     pub(crate) fn formula_cm(&self, x_cm: i64, y_cm: i64) -> i32 {
         let p = &self.params;
@@ -538,6 +544,12 @@ impl WorldGen {
             .map(|river| self.river_distance_cm(x_cm, y_cm, &river))
     }
 
+    /// Part de la crue du fleuve (Q16) : nulle à la mer, entière à 900 m à
+    /// l'intérieur des terres.
+    pub(crate) fn sea_distance_share_q16(&self, x_cm: i64, y_cm: i64) -> i64 {
+        self.params.sea.as_ref().map_or(ONE, |sea| smoothstep(0, 90_000, self.inland_cm(sea, x_cm, y_cm)))
+    }
+
     /// Tenue du sol près du fleuve (Q16) : 1 sur les berges, dont le profil
     /// doit rester net, et au bord des rives extérieures (falaises).
     pub(crate) fn bank_hold_q16(&self, x_cm: i64, y_cm: i64) -> i64 {
@@ -606,7 +618,12 @@ impl WorldGen {
     /// au-dessus de la limite des arbres. La pente est laissée au rendu.
     #[must_use]
     pub fn forest_density_q16(&self, x_cm: i64, y_cm: i64, altitude_cm: i32) -> i64 {
+        // Au-dessus de l'eau la plus proche : pas d'arbre sur une rive.
+        let near = self.relief.as_ref().and_then(|r| r.level_near_cm(x_cm, y_cm));
         let altitude = i64::from(altitude_cm);
+        if near.is_some_and(|level| altitude <= i64::from(level) + 90) {
+            return 0;
+        }
         if altitude <= i64::from(WATER_LEVEL_CM) + 150 {
             return 0;
         }
@@ -707,7 +724,7 @@ fn river_profile_cm(river: &RiverParams, distance_cm: i64, natural_cm: i64, moun
 // ------------------------------------------------------------ bruit entier
 
 /// Hachage 2D → `0..65536` (finaliseur SplitMix64).
-fn hash(seed: u64, ix: i64, iy: i64, salt: u64) -> i64 {
+pub(crate) fn hash(seed: u64, ix: i64, iy: i64, salt: u64) -> i64 {
     let mut h = seed
         ^ (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (iy as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
@@ -1013,6 +1030,21 @@ mod tests {
                     let least = params.erosion.unwrap().min_buildable_percent;
                     assert!(g.relief().unwrap().buildable_percent((819_200, 819_200)) >= least, "{map:?}");
                     assert!(g.relief().unwrap().tributaries().len() >= 4, "{map:?}");
+                    // Rivières en pente : elles montent, et leurs rives les tiennent.
+                    let level = |x: i64, y: i64| g.raised_level_cm(x * 800 + 400, y * 800 + 400);
+                    let mut highest = 0;
+                    for y in 0..1_024 {
+                        for x in 0..1_024 {
+                            let Some(here) = level(x, y) else { continue };
+                            highest = highest.max(here);
+                            assert!(g.altitude_cm(x * 800 + 400, y * 800 + 400) < here, "{map:?} sans eau en ({x}, {y})");
+                            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                                let bank = g.altitude_cm((x + dx) * 800 + 400, (y + dy) * 800 + 400);
+                                assert!(level(x + dx, y + dy).is_some() || bank <= 0 || bank > here, "{map:?} fuit en ({x}, {y})");
+                            }
+                        }
+                    }
+                    assert!(highest > 1_000, "{map:?} : {highest} cm");
                     // L'ébauche montre la même forme que la carte finie.
                     let draft = WorldGen::draft(params, 8_192, 8_192);
                     let same = (0..400).filter(|k| {

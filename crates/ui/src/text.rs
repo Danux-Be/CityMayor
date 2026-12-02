@@ -114,6 +114,15 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         SimEvent::RoadsRemoved { count } => loc.format("event-roads-removed", &[("count", Arg::from(*count))]),
         SimEvent::TerrainChanged { cost_cents, .. } => loc.format("event-terrain-changed", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         SimEvent::LandBought { cost_cents } => loc.format("event-land-bought", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::FloodAnnounced { rise_cm } => loc.format("event-flood-announced", &[("rise", Arg::from(f64::from(*rise_cm / 10) / 10.0))]),
+        SimEvent::FloodStarted => loc.text("event-flood-started"),
+        SimEvent::FloodEnded => loc.text("event-flood-ended"),
+        SimEvent::FloodDamage { buildings, evacuated, cost_cents } => loc.format(
+            "event-flood-damage",
+            &[("buildings", Arg::from(*buildings)), ("people", Arg::from(*evacuated)), ("cost", Arg::from(money(loc, *cost_cents)))],
+        ),
+        SimEvent::DamBuilt { cost_cents } => loc.format("event-dam-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::DamRemoved => loc.text("event-dam-removed"),
         SimEvent::Undone { refund_cents } => loc.format("event-undone", &[("refund", Arg::from(money(loc, *refund_cents)))]),
         SimEvent::RoadsOpened { count } => loc.format("event-roads-opened", &[("count", Arg::from(*count))]),
         #[allow(unreachable_patterns)]
@@ -140,6 +149,7 @@ mod tests {
         keys.extend(sim_core::TerraformError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::BrushKind::ALL.iter().map(|k| k.message_key()));
         keys.extend(sim_core::LandError::ALL.iter().map(|e| e.message_key()));
+        keys.extend(sim_core::DamError::ALL.iter().map(|e| e.message_key()));
         keys.push(CommandError::NotOwned.message_key());
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
@@ -155,6 +165,8 @@ mod tests {
             Tool::Roundabout { radius_m: 20 },
             Tool::Zone(ZoneType::Residential),
             Tool::Bulldoze,
+            Tool::Land,
+            Tool::Dam,
             Tool::Terrain { kind: sim_core::BrushKind::Raise, radius_m: 32, strength: 1 },
             Tool::Terrain { kind: sim_core::BrushKind::Level, radius_m: 32, strength: 1 },
             Tool::Terrain { kind: sim_core::BrushKind::Slope, radius_m: 32, strength: 1 },

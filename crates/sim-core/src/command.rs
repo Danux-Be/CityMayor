@@ -13,6 +13,7 @@
 //! [`crate::world::SimEvent::CommandRejected`] : l'UI affiche l'erreur, le joueur
 //! comprend immédiatement pourquoi c'est rouge.
 
+use crate::dam::DamError;
 use crate::fixed::Fixed;
 use crate::ids::{SegmentId, TileId};
 use crate::road::{Point, RoadError, RoadSpec};
@@ -120,6 +121,10 @@ pub enum Command {
     Terraform { stroke: TerrainStroke },
     /// Achète une parcelle voisine du territoire.
     BuyLand { column: u32, row: u32 },
+    /// Barrage en travers d'une rivière, d'une rive à l'autre.
+    BuildDam { from: Point, to: Point },
+    /// Démolit un barrage : la rivière reprend son lit.
+    RemoveDam { id: u32 },
     /// Annule le dernier geste annulable (voir [`crate::history`]).
     Undo,
     /// Active ou coupe les chantiers routiers pour les routes tracées
@@ -139,6 +144,8 @@ pub enum CommandError {
     NotOwned,
     /// Achat de parcelle refusé.
     Land(LandError),
+    /// Barrage refusé.
+    Dam(DamError),
 }
 
 impl CommandError {
@@ -152,6 +159,7 @@ impl CommandError {
             CommandError::Terraform(inner) => inner.message_key(),
             CommandError::NotOwned => "error-land-not-owned",
             CommandError::Land(inner) => inner.message_key(),
+            CommandError::Dam(inner) => inner.message_key(),
         }
     }
 }
@@ -163,6 +171,7 @@ impl core::fmt::Display for CommandError {
             CommandError::Road(inner) => write!(f, "route refusée : {inner}"),
             CommandError::NotOwned => write!(f, "hors du territoire"),
             CommandError::Land(inner) => write!(f, "achat refusé : {inner:?}"),
+            CommandError::Dam(inner) => write!(f, "barrage refusé : {inner:?}"),
             CommandError::Terraform(inner) => write!(f, "terrassement refusé : {inner:?}"),
         }
     }

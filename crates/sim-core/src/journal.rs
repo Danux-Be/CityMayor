@@ -166,6 +166,8 @@ pub fn encode(command: &Command) -> String {
             join("terrain", &[&[kind, i64::from(stroke.radius_m), i64::from(stroke.strength)], &points[..]].concat())
         }
         Command::BuyLand { column, row } => join("buy-land", &[i64::from(*column), i64::from(*row)]),
+        Command::BuildDam { from, to } => join("dam", &[&point_fields(*from)[..], &point_fields(*to)[..]].concat()),
+        Command::RemoveDam { id } => join("remove-dam", &[i64::from(*id)]),
         Command::Undo => "undo".to_owned(),
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
     }
@@ -239,6 +241,14 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(2)?;
             Command::BuyLand { column: u32_of(f[0])?, row: u32_of(f[1])? }
         }
+        "dam" => {
+            need(4)?;
+            Command::BuildDam { from: point(&f[0..2]), to: point(&f[2..4]) }
+        }
+        "remove-dam" => {
+            need(1)?;
+            Command::RemoveDam { id: u32_of(f[0])? }
+        }
         "undo" => {
             need(0)?;
             Command::Undo
@@ -268,6 +278,8 @@ mod tests {
             Command::SetRoadConstruction { enabled: true },
             Command::Terraform { stroke: TerrainStroke { kind: BrushKind::Slope, radius_m: 56, strength: 2, points: vec![p(1, -2), p(65_536, 9)] } },
             Command::BuyLand { column: 3, row: 15 },
+            Command::BuildDam { from: p(1, 2), to: p(-3, 4) },
+            Command::RemoveDam { id: 2 },
             Command::Undo,
         ]
     }
