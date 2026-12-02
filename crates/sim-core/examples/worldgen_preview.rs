@@ -18,7 +18,14 @@ fn main() {
 
     let play_m = 2_048i64;
     let river = if std::env::var_os("NO_RIVER").is_some() { None } else { WorldGenParams::default().river };
-    let generator = WorldGen::new(WorldGenParams { seed, river, ..WorldGenParams::default() }, play_m, play_m);
+    let generator = {
+        // `OLD=1` : la formule seule, sans érosion.
+        let base = if std::env::var_os("OLD").is_some() { WorldGenParams { seed, ..WorldGenParams::default() } } else { WorldGenParams::valley(seed) };
+        let start = std::time::Instant::now();
+        let generator = WorldGen::new(WorldGenParams { river, ..base }, play_m, play_m);
+        println!("généré en {:?}, affluents {:?}, constructible {:?} %, collines {} cm", start.elapsed(), generator.relief().map(|r| r.tributaries().len()), generator.relief().map(|r| r.buildable_percent((play_m * 100, play_m * 100))), generator.params().play_hill_amplitude_cm);
+        generator
+    };
     let pixels = 900i64;
     let span_cm = size_km * 100_000;
     let origin = play_m * 50 - span_cm / 2; // centre de la zone jouable
@@ -39,10 +46,12 @@ fn main() {
             let hy = heights[((py + 1).min(pixels - 1) * pixels + px) as usize] as f32 / 100.0;
             let s = step as f32 / 100.0;
             // Ombrage de Lambert, soleil au nord-ouest.
-            let (nx, ny) = ((h - hx) / s, (h - hy) / s);
+            // `SHADE=3` : pentes exagérées, pour lire les collines douces.
+            let shade_gain = std::env::var("SHADE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0f32);
+            let (nx, ny) = ((h - hx) / s * shade_gain, (h - hy) / s * shade_gain);
             let len = (nx * nx + ny * ny + 1.0).sqrt();
             let light = ((nx * -0.6 + ny * -0.6 + 1.0 * 0.55) / len).clamp(0.15, 1.0);
-            let slope = (nx * nx + ny * ny).sqrt();
+            let slope = (nx * nx + ny * ny).sqrt() / shade_gain;
 
             let (x, y) = (origin + px * step, origin + py * step);
             let forest = generator.forest_density_q16(x, y, (h * 100.0) as i32) as f32 / 65_536.0;

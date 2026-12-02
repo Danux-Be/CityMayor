@@ -58,6 +58,7 @@ pub mod land_value;
 pub mod lots;
 pub mod metrics;
 pub mod population;
+pub mod relief;
 pub mod road;
 pub mod rng;
 pub mod spline;
@@ -90,6 +91,7 @@ pub use terraform::{BrushKind, TerraformError, TerrainPlan, TerrainStroke};
 pub use traffic::{Traffic, Trip};
 pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use world::{SimConfig, SimEvent, TickReport, World};
+pub use relief::{ErosionParams, Relief};
 pub use worldgen::{RiverParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};
 

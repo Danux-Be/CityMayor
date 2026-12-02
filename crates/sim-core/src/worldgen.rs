@@ -20,14 +20,16 @@
 //!        + montagnes (fBm « ridged »)  masquées par la distance à la zone jouable
 //!        − lacs (bassins de basse fréquence, seulement en plaine)
 //!        − fleuve (vallée creusée le long d'une ligne méandreuse)
+//!        → érosion et affluents autour de la zone jouable ([`crate::relief`])
 //! ```
 //! Le niveau de l'eau est unique (`WATER_LEVEL_CM`) : tout point creusé sous ce
 //! niveau est de l'eau, ce que `Terrain::is_buildable` sait déjà refuser.
 
+use crate::relief::{ErosionParams, Relief};
 use crate::terrain::{Terrain, TerrainError, WATER_LEVEL_CM};
 
 /// Unité Q16.
-const ONE: i64 = 1 << 16;
+pub(crate) const ONE: i64 = 1 << 16;
 
 /// Paramètres du fleuve (mètres, sauf mention).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +84,24 @@ pub struct WorldGenParams {
     pub lake_threshold_q16: i64,
     pub lake_depth_cm: i64,
     pub river: Option<RiverParams>,
+    /// Érosion et affluents ([`crate::relief`]) ; `None` : la formule seule,
+    /// telle qu'au premier jour (démo et sauvegardes existantes).
+    pub erosion: Option<ErosionParams>,
+}
+
+impl WorldGenParams {
+    /// Vallée réaliste d'une nouvelle partie : collines plus hautes, érodées,
+    /// affluents, falaises aux méandres.
+    #[must_use]
+    pub fn valley(seed: u64) -> Self {
+        Self {
+            seed,
+            plain_altitude_cm: 450,
+            play_hill_amplitude_cm: 4_200,
+            erosion: Some(ErosionParams::default()),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for WorldGenParams {
@@ -100,6 +120,7 @@ impl Default for WorldGenParams {
             lake_threshold_q16: 43_000,
             lake_depth_cm: 600,
             river: Some(RiverParams::default()),
+            erosion: None,
         }
     }
 }
@@ -125,6 +146,8 @@ const DIRECTIONS: [(i64, i64); 16] = [
     (60_547, -25_080),
 ];
 
+/// Hauteur ajoutée au coteau d'une rive extérieure (cm).
+const BLUFF_CM: i64 = 900;
 /// Pas d'échantillonnage de l'axe du fleuve (cm).
 const RIVER_STEP_CM: i64 = 2_500;
 /// Demi-étendue de l'axe du fleuve le long de sa direction (cm) : couvre
@@ -150,6 +173,10 @@ pub struct WorldGen {
     /// Précalculé : la distance « verticale » `|v − off(u)|` est fausse loin du
     /// lit et dessinait des stries ; la distance exacte à la polyligne non.
     river_axis: Vec<i64>,
+    /// Courbure de l'axe du fleuve (Q16, signée), aux mêmes points.
+    river_curve: Vec<i64>,
+    /// Relief érodé autour de la zone jouable.
+    relief: Option<Relief>,
 }
 
 impl WorldGen {
@@ -169,14 +196,46 @@ impl WorldGen {
                 .map(|u| meander_offset_cm(params.seed, &river, u))
                 .collect()
         });
-        Self {
+        let river_curve = if params.erosion.is_some() { river_curvature(&river_axis) } else { Vec::new() };
+        let mut world = Self {
             params,
             play_width_cm: w,
             play_height_cm: h,
             river_dir,
             river_origin: (w / 2 + jitter_x, h / 2 + jitter_y),
             river_axis,
+            river_curve,
+            relief: None,
+        };
+        if let Some(erosion) = params.erosion {
+            // Part constructible garantie : collines adoucies et lacs plus
+            // rares jusqu'à l'obtenir.
+            for attempt in 0..6 {
+                let relief = Relief::erode(&world, &erosion);
+                let enough = relief.buildable_percent((w, h)) >= erosion.min_buildable_percent;
+                if enough || attempt == 5 {
+                    world.relief = Some(relief);
+                    break;
+                }
+                world.params.play_hill_amplitude_cm = world.params.play_hill_amplitude_cm * 3 / 4;
+                world.params.lake_threshold_q16 += 2_500;
+            }
         }
+        world
+    }
+
+    /// Relief érodé, s'il y en a un.
+    #[must_use]
+    pub const fn relief(&self) -> Option<&Relief> {
+        self.relief.as_ref()
+    }
+
+    pub(crate) const fn play_size_cm(&self) -> (i64, i64) {
+        (self.play_width_cm, self.play_height_cm)
+    }
+
+    pub(crate) const fn seed(&self) -> u64 {
+        self.params.seed
     }
 
     #[must_use]
@@ -195,6 +254,11 @@ impl WorldGen {
     /// Altitude (cm) en un point quelconque du plan, dedans ou hors carte.
     #[must_use]
     pub fn altitude_cm(&self, x_cm: i64, y_cm: i64) -> i32 {
+        self.relief.as_ref().and_then(|r| r.altitude_cm(x_cm, y_cm)).unwrap_or_else(|| self.formula_cm(x_cm, y_cm))
+    }
+
+    /// Altitude (cm) de la formule seule, sans érosion.
+    pub(crate) fn formula_cm(&self, x_cm: i64, y_cm: i64) -> i32 {
         let p = &self.params;
         let seed = p.seed;
         let outside = self.distance_to_play_area_cm(x_cm, y_cm);
@@ -247,7 +311,20 @@ impl WorldGen {
         // Fleuve : on creuse une vallée (min avec le relief naturel).
         if let Some(river) = p.river {
             let distance = self.river_distance_cm(x_cm, y_cm, &river);
-            let carved = river_profile_cm(&river, distance, h, mask);
+            let carved = if p.erosion.is_some() {
+                // Méandres : rive extérieure sapée (falaise), intérieure basse.
+                let bend = self.river_bend(x_cm, y_cm);
+                // Le coteau sapé domine la rive.
+                h += mul(mul(bend.max(0), ONE - smoothstep(6_000, 30_000, distance)), BLUFF_CM);
+                let river = RiverParams {
+                    bank_m: if bend > 0 { lerp(river.bank_m, 18, bend) } else { lerp(river.bank_m, 85, -bend) },
+                    valley_m: if bend > 0 { lerp(river.valley_m, 12, mul(bend, ONE - mask)) } else { lerp(river.valley_m, 420, -bend) },
+                    ..river
+                };
+                river_profile_cm(&river, distance, h, mask)
+            } else {
+                river_profile_cm(&river, distance, h, mask)
+            };
             h = h.min(carved);
         }
 
@@ -260,6 +337,40 @@ impl WorldGen {
         self.params
             .river
             .map(|river| self.river_distance_cm(x_cm, y_cm, &river))
+    }
+
+    /// Tenue du sol près du fleuve (Q16) : 1 sur les berges, dont le profil
+    /// doit rester net, et au bord des rives extérieures (falaises).
+    pub(crate) fn bank_hold_q16(&self, x_cm: i64, y_cm: i64) -> i64 {
+        let (Some(river), Some(distance)) = (self.params.river, self.river_distance(x_cm, y_cm)) else { return 0 };
+        if distance > 25_000 {
+            return 0;
+        }
+        let bend = self.river_bend(x_cm, y_cm);
+        let bank = (river.half_width_m + if bend < 0 { lerp(river.bank_m, 85, -bend) } else { river.bank_m }) * 100;
+        let shore = ONE - smoothstep(bank, bank + 6_000, distance);
+        let bluff = mul(bend.max(0), ONE - smoothstep(12_000, 25_000, distance));
+        shore.max(bluff)
+    }
+
+    /// Côté du méandre (Q16) : `ONE` sur une rive extérieure, `−ONE` sur une
+    /// rive intérieure, 0 en ligne droite.
+    fn river_bend(&self, x_cm: i64, y_cm: i64) -> i64 {
+        let (dx, dy) = (x_cm - self.river_origin.0, y_cm - self.river_origin.1);
+        let (cx, cy) = self.river_dir;
+        let u = (dx * cx + dy * cy) / ONE;
+        let v = (-dx * cy + dy * cx) / ONE;
+        let last = self.river_axis.len() as i64 - 1;
+        let at = |list: &[i64]| -> i64 {
+            let s = (u + RIVER_HALF_SPAN_CM).clamp(0, last * RIVER_STEP_CM - 1);
+            let (i, f) = ((s / RIVER_STEP_CM) as usize, s % RIVER_STEP_CM);
+            list[i] + (list[i + 1] - list[i]) * f / RIVER_STEP_CM
+        };
+        let side = if v >= at(&self.river_axis) { -1 } else { 1 };
+        let t = at(&self.river_curve);
+        // Courbure faible : rives symétriques.
+        let strength = smoothstep(ONE / 6, ONE, t.abs());
+        side * t.signum() * strength
     }
 
     fn river_distance_cm(&self, x_cm: i64, y_cm: i64, _river: &RiverParams) -> i64 {
@@ -320,6 +431,35 @@ impl WorldGen {
         }
         Terrain::from_heights(width, height, heights)
     }
+}
+
+/// Courbure des grands méandres (Q16, `±ONE` au plus serré) : l'axe est lissé
+/// sur ±400 m, sinon chaque petite ondulation dessine une strie sur la rive.
+fn river_curvature(axis: &[i64]) -> Vec<i64> {
+    const SMOOTH: usize = 16;
+    const SPAN: usize = 14;
+    const FULL_CM: i64 = 5_500;
+    let n = axis.len();
+    let blur = |list: &[i64]| -> Vec<i64> {
+        let mut sums = vec![0i64; n + 1];
+        for (k, v) in list.iter().enumerate() {
+            sums[k + 1] = sums[k] + v;
+        }
+        (0..n)
+            .map(|k| {
+                let (a, b) = (k.saturating_sub(SMOOTH), (k + SMOOTH + 1).min(n));
+                (sums[b] - sums[a]) / (b - a) as i64
+            })
+            .collect()
+    };
+    let smooth = blur(axis);
+    let curve: Vec<i64> = (0..n)
+        .map(|k| {
+            let (a, b) = (smooth[k.saturating_sub(SPAN)], smooth[(k + SPAN).min(n - 1)]);
+            ((a + b - 2 * smooth[k]) * ONE / FULL_CM).clamp(-ONE, ONE)
+        })
+        .collect();
+    blur(&curve)
 }
 
 /// Décalage latéral de l'axe du fleuve en `u` (cm) : méandres lisses.
@@ -384,16 +524,16 @@ fn hash(seed: u64, ix: i64, iy: i64, salt: u64) -> i64 {
 }
 
 /// Produit Q16.
-const fn mul(a: i64, b: i64) -> i64 {
+pub(crate) const fn mul(a: i64, b: i64) -> i64 {
     (a * b) >> 16
 }
 
-const fn lerp(a: i64, b: i64, t: i64) -> i64 {
+pub(crate) const fn lerp(a: i64, b: i64, t: i64) -> i64 {
     a + (((b - a) * t) >> 16)
 }
 
 /// `smoothstep` Q16 : 0 sous `e0`, `ONE` au-dessus de `e1`.
-fn smoothstep(e0: i64, e1: i64, v: i64) -> i64 {
+pub(crate) fn smoothstep(e0: i64, e1: i64, v: i64) -> i64 {
     if e1 <= e0 {
         return if v >= e1 { ONE } else { 0 };
     }
@@ -437,7 +577,7 @@ fn value_noise(seed: u64, x: i64, y: i64, wavelength: i64, salt: u64) -> i64 {
 }
 
 /// Bruit fractal (fBm) normalisé dans `0..65536`.
-fn fbm(seed: u64, x: i64, y: i64, wavelength: i64, octaves: u32, salt: u64) -> i64 {
+pub(crate) fn fbm(seed: u64, x: i64, y: i64, wavelength: i64, octaves: u32, salt: u64) -> i64 {
     let (mut sum, mut total, mut amp, mut wl) = (0i64, 0i64, ONE, wavelength);
     for octave in 0..octaves {
         // Décalage par octave : casse l'alignement des grilles de bruit.
@@ -475,7 +615,7 @@ fn ridged(seed: u64, x: i64, y: i64, wavelength: i64, octaves: u32, salt: u64) -
 }
 
 /// Racine carrée entière (Newton), `isqrt(n)² <= n`.
-fn isqrt(n: i64) -> i64 {
+pub(crate) fn isqrt(n: i64) -> i64 {
     if n <= 0 {
         return 0;
     }

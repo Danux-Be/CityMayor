@@ -363,7 +363,10 @@ pub fn axis_coordinates(tiles: u32, tile: f32, extent: f32) -> Vec<f32> {
         let mut out = Vec::new();
         let (mut offset, mut step) = (0.0f32, tile);
         while offset < extent {
-            let cap = if offset < 2_500.0 {
+            let cap = if offset < 1_000.0 {
+                // Les affluents débordent de la zone jouable : lits fins.
+                16.0
+            } else if offset < 2_500.0 {
                 40.0
             } else if offset < 9_000.0 {
                 110.0
