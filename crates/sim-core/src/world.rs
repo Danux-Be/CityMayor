@@ -32,6 +32,8 @@ use crate::population::Census;
 use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
 use crate::spline::BezierCubic;
 use crate::rng::Pcg32;
+use crate::history::{Change, Edit, History};
+use crate::terraform::{TerraformError, TerrainPlan};
 use crate::terrain::Terrain;
 use crate::time::{Calendar, Tick};
 use crate::worldgen::{WorldGen, WorldGenParams};
@@ -189,6 +191,15 @@ pub enum SimEvent {
     RoadsRemoved {
         count: u32,
     },
+    /// Relief modifié par le joueur.
+    TerrainChanged {
+        tiles: u32,
+        cost_cents: i64,
+    },
+    /// Dernier geste annulé et remboursé.
+    Undone {
+        refund_cents: i64,
+    },
     /// Des chantiers de route se sont achevés : les routes sont ouvertes.
     RoadsOpened {
         count: u32,
@@ -228,6 +239,10 @@ pub struct World {
     rng: Pcg32,
 
     terrain: Terrain,
+    /// Change à chaque modification du relief (le rendu sait quoi refaire).
+    terrain_revision: u32,
+    /// Gestes annulables.
+    history: History,
     /// Générateur du relief, si la carte en vient : il prolonge le terrain
     /// au-delà de la zone jouable (décor jusqu'à l'horizon). `None` pour un
     /// terrain fourni à la main (tests, scénarios plats).
@@ -315,6 +330,8 @@ impl World {
             calendar,
             rng: Pcg32::new(seed, 0),
             terrain,
+            terrain_revision: 0,
+            history: History::default(),
             worldgen: None,
             zoning,
             roads: RoadNetwork::new(),
@@ -385,6 +402,18 @@ impl World {
     #[must_use]
     pub const fn terrain(&self) -> &Terrain {
         &self.terrain
+    }
+
+    /// Numéro de version du relief.
+    #[must_use]
+    pub const fn terrain_revision(&self) -> u32 {
+        self.terrain_revision
+    }
+
+    /// Gestes annulables.
+    #[must_use]
+    pub const fn history(&self) -> &History {
+        &self.history
     }
 
     #[must_use]
@@ -578,6 +607,14 @@ impl World {
                     self.build_roundabout(center, radius_m, spec);
                 }
                 Command::SetRoadConstruction { enabled } => self.config.road_construction = enabled,
+                Command::Terraform { stroke } => {
+                    let plan = self.plan_terrain(&stroke);
+                    match self.check_terrain(&plan) {
+                        Ok(()) => self.terraform(plan),
+                        Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Terraform(error) }),
+                    }
+                }
+                Command::Undo => self.undo(),
                 Command::SetTaxes { residential_percent, business_percent } => {
                     self.treasury.set_tax_percent(residential_percent, business_percent);
                 }
@@ -590,6 +627,57 @@ impl World {
                     }
                     Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Road(error) }),
                 },
+            }
+        }
+    }
+
+    fn terraform(&mut self, plan: TerrainPlan) {
+        for change in &plan.changes {
+            self.terrain.set_altitude_cm(change.tile, change.after);
+        }
+        self.relief_changed();
+        self.treasury.pay_works(plan.cost_cents);
+        self.events.push(SimEvent::TerrainChanged { tiles: plan.changes.len() as u32, cost_cents: plan.cost_cents });
+        self.history.push(Edit { changes: vec![Change::Heights(plan.changes)], cost_cents: plan.cost_cents });
+    }
+
+    /// Le relief a changé : constructibilité et rendu à revoir.
+    fn relief_changed(&mut self) {
+        self.terrain_revision = self.terrain_revision.wrapping_add(1);
+        self.growth_candidates_dirty = true;
+    }
+
+    /// Annule le dernier geste, s'il est encore réversible en entier.
+    fn undo(&mut self) {
+        let error = match self.history.last() {
+            None => Some(TerraformError::NothingToUndo),
+            Some(edit) => (!edit.changes.iter().all(|c| self.can_revert(c))).then_some(TerraformError::UndoBlocked),
+        };
+        if let Some(error) = error {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::Terraform(error) });
+            return;
+        }
+        let Some(edit) = self.history.pop() else { return };
+        for change in edit.changes.iter().rev() {
+            self.revert(change);
+        }
+        self.treasury.pay_works(-edit.cost_cents);
+        self.events.push(SimEvent::Undone { refund_cents: edit.cost_cents });
+    }
+
+    fn can_revert(&self, change: &Change) -> bool {
+        match change {
+            Change::Heights(list) => self.heights_unlocked(list),
+        }
+    }
+
+    fn revert(&mut self, change: &Change) {
+        match change {
+            Change::Heights(list) => {
+                for c in list {
+                    self.terrain.set_altitude_cm(c.tile, c.before);
+                }
+                self.relief_changed();
             }
         }
     }

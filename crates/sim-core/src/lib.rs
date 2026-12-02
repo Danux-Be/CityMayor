@@ -52,6 +52,7 @@ pub mod economy;
 pub mod fixed;
 pub mod grid;
 pub mod journal;
+pub mod history;
 pub mod ids;
 pub mod land_value;
 pub mod lots;
@@ -60,6 +61,7 @@ pub mod population;
 pub mod road;
 pub mod rng;
 pub mod spline;
+pub mod terraform;
 pub mod terrain;
 pub mod time;
 pub mod traffic;
@@ -83,6 +85,8 @@ pub use road::{EdgeRef, Point, RoadClass, RoadError, RoadNetwork, RoadSegment, R
 pub use spline::BezierCubic;
 pub use rng::Pcg32;
 pub use terrain::Terrain;
+pub use history::{Change, Edit, HeightChange, History};
+pub use terraform::{BrushKind, TerraformError, TerrainPlan, TerrainStroke};
 pub use traffic::{Traffic, Trip};
 pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use world::{SimConfig, SimEvent, TickReport, World};
@@ -100,5 +104,11 @@ pub const TILE_SIZE_M: i32 = 8;
 /// centre des tuiles, et par les tests d'intégration.
 #[must_use]
 pub fn tile_center_m(tile_coord: i32) -> Fixed {
-    Fixed::from_int(tile_coord * TILE_SIZE_M + TILE_SIZE_M / 2)
+    tile_center_in(tile_coord, TILE_SIZE_M)
+}
+
+/// Comme [`tile_center_m`], pour une taille de tuile donnée.
+#[must_use]
+pub const fn tile_center_in(tile_coord: i32, tile_size_m: i32) -> Fixed {
+    Fixed::from_ratio(tile_coord * tile_size_m * 2 + tile_size_m, 2)
 }

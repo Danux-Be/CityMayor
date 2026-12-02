@@ -375,7 +375,12 @@ struct City {
     /// Voies reconstruites, à remettre aux véhicules, et l'empreinte du
     /// réseau correspondant (segments, routes ouvertes, nœuds).
     lanes: Option<vehicles::LaneNetwork>,
-    lane_signature: (u32, u32, u32),
+    lane_signature: (u32, u32, u32, u32),
+    /// Relief du dernier passage : version et altitudes (cm), pour savoir où
+    /// il a changé, et les rubans de route qui en découlent.
+    terrain_revision: u32,
+    heights: Vec<i32>,
+    strips: Vec<scene::RoadStrip>,
 }
 
 /// Empreintes (visuelle, occupation) d'un morceau, et ses entités (une par
@@ -396,7 +401,62 @@ fn city_lod_range(far: bool, lod_m: f32) -> VisibilityRange {
     VisibilityRange { use_aabb: true, ..range }
 }
 
+/// Deux rectangles `[x0, z0, x1, z1]` se touchent-ils ?
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[2] >= b[0] && a[0] <= b[2] && a[3] >= b[1] && a[1] <= b[3]
+}
+
+/// Emprises (m) des rubans ajoutés, retirés ou déplacés, élargies de la
+/// portée du creusement du sol.
+fn strips_changed(old: &[scene::RoadStrip], new: &[scene::RoadStrip]) -> Vec<[f32; 4]> {
+    let mut out = Vec::new();
+    for (list, other) in [(new, old), (old, new)] {
+        for strip in list.iter().filter(|s| !other.contains(s)) {
+            let pad = roads::Profile::of(strip.spec).reach() + 24.0;
+            let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for p in &strip.points {
+                (x0, z0, x1, z1) = (x0.min(p[0]), z0.min(p[2]), x1.max(p[0]), z1.max(p[2]));
+            }
+            out.push([x0 - pad, z0 - pad, x1 + pad, z1 + pad]);
+        }
+    }
+    out
+}
+
+/// Emprise (m) des altitudes qui diffèrent, `None` si le relief est le même.
+/// `heights` est mis à jour. Élargie : le sol est interpolé entre centres de
+/// tuiles et ses normales lisent les voisines.
+fn relief_change(world: &World, revision: &mut u32, heights: &mut Vec<i32>) -> Option<[f32; 4]> {
+    let grid = world.terrain().heights();
+    let current = || grid.as_slice().iter().copied();
+    if heights.is_empty() {
+        *heights = current().collect();
+        *revision = world.terrain_revision();
+        return None;
+    }
+    if *revision == world.terrain_revision() {
+        return None;
+    }
+    *revision = world.terrain_revision();
+    let (w, size) = (grid.width() as usize, world.config().tile_size_m as f32);
+    let mut rect: Option<[f32; 4]> = None;
+    for (i, (old, new)) in heights.iter_mut().zip(current()).enumerate() {
+        if *old != new {
+            *old = new;
+            let (x, z) = (((i % w) as f32 + 0.5) * size, ((i / w) as f32 + 0.5) * size);
+            let r = rect.get_or_insert([x, z, x, z]);
+            *r = [r[0].min(x), r[1].min(z), r[2].max(x), r[3].max(z)];
+        }
+    }
+    let pad = 2.0 * size;
+    rect.map(|r| [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad])
+}
+
 impl City {
+    fn terrain_change(&mut self, world: &World) -> Option<[f32; 4]> {
+        relief_change(world, &mut self.terrain_revision, &mut self.heights)
+    }
+
     /// Reconstruit la voirie si le réseau a changé, puis les morceaux dont les
     /// bâtiments (ou la voirie) ont changé. Renvoie les rectangles (m, XZ)
     /// reconstruits : les arbres de la ville n'y sont réévalués que là.
@@ -408,6 +468,10 @@ impl City {
         handles: &Handles,
     ) -> Vec<[f32; 4]> {
         let mut changed = Vec::new();
+        // Terrassement : emprise modifiée (m), puis celle des routes qui ont
+        // suivi le relief.
+        let terrain_rect = self.terrain_change(world);
+        let mut reshaped: Vec<[f32; 4]> = terrain_rect.into_iter().collect();
         let size = world.config().tile_size_m as f32;
         // Chantiers : l'avancement (par pas de 5 %) fait partie de l'empreinte.
         let now = world.current_tick();
@@ -419,14 +483,17 @@ impl City {
             .sum();
         let signature = (world.roads().live_segments(), works);
         let network_changed = signature.0 != self.road_signature.0 || self.chunks.is_empty();
-        if signature != self.road_signature || self.chunks.is_empty() {
+        if signature != self.road_signature || self.chunks.is_empty() || terrain_rect.is_some() {
             let strips = scene::roads(world);
+            if terrain_rect.is_some() {
+                reshaped.extend(strips_changed(&self.strips, &strips));
+            }
             self.roads = urban::RoadIndex::new(&strips);
             self.road_signature = signature;
             let (road_mesh, lanes) = vehicles::LaneNetwork::with_mesh(world, &strips);
             // L'avancement d'un chantier ne change rien pour les véhicules.
             let open = world.roads().segments().filter(|(_, s)| s.is_open(now)).count() as u32;
-            let lane_signature = (world.roads().live_segments(), open, world.roads().node_count());
+            let lane_signature = (world.roads().live_segments(), open, world.roads().node_count(), world.terrain_revision());
             if lane_signature != self.lane_signature {
                 self.lane_signature = lane_signature;
                 self.lanes = Some(lanes);
@@ -434,6 +501,7 @@ impl City {
             if let Some(mut mesh) = meshes.get_mut(&handles.roads) {
                 *mesh = urban_mesh(road_mesh, RenderAssetUsages::default());
             }
+            self.strips = strips;
         }
         let roads_changed = network_changed;
         let grid = world.zoning().grid();
@@ -450,13 +518,20 @@ impl City {
                     cy + CITY_CHUNK_TILES + 1,
                 );
                 let entry = self.chunks.entry((cx, cy)).or_insert((u64::MAX, u64::MAX, Vec::new()));
-                if entry.0 == signature && !roads_changed {
+                let bounds = [
+                    cx as f32 * size - size,
+                    cy as f32 * size - size,
+                    (cx + CITY_CHUNK_TILES) as f32 * size + size,
+                    (cy + CITY_CHUNK_TILES) as f32 * size + size,
+                ];
+                let reshaped_here = reshaped.iter().any(|r| overlaps(bounds, *r));
+                if entry.0 == signature && !roads_changed && !reshaped_here {
                     continue;
                 }
                 // Budget par passage : les chantiers font évoluer beaucoup de
                 // morceaux à la fois ; le reste attend le passage suivant
                 // (sauf au premier passage et quand la voirie change).
-                if rebuilt >= CITY_REBUILD_BUDGET && !entry.2.is_empty() && !roads_changed {
+                if rebuilt >= CITY_REBUILD_BUDGET && !entry.2.is_empty() && !roads_changed && !reshaped_here {
                     continue;
                 }
                 rebuilt += 1;
@@ -464,15 +539,10 @@ impl City {
                 // Arbres : seulement si un bâtiment est apparu ou a disparu
                 // (pas à chaque palier de chantier). Marge d'une tuile : les
                 // arbres voisins dépendent des parcelles.
-                let occupancy_changed = entry.1 != occupancy || roads_changed;
+                let occupancy_changed = entry.1 != occupancy || roads_changed || reshaped_here;
                 entry.1 = occupancy;
                 if occupancy_changed {
-                    changed.push([
-                    cx as f32 * size - size,
-                    cy as f32 * size - size,
-                    (cx + CITY_CHUNK_TILES) as f32 * size + size,
-                    (cy + CITY_CHUNK_TILES) as f32 * size + size,
-                    ]);
+                    changed.push(bounds);
                 }
                 for (entity, handle) in entry.2.drain(..) {
                     commands.entity(entity).despawn();
@@ -511,6 +581,8 @@ struct Ground {
     /// Rubans de la dernière construction : seuls les morceaux touchés par
     /// une route ajoutée ou retirée sont refaits.
     strips: Vec<scene::RoadStrip>,
+    terrain_revision: u32,
+    heights: Vec<i32>,
 }
 
 /// Empreinte de la géométrie du réseau : nombre de segments et de nœuds.
@@ -533,27 +605,17 @@ impl Ground {
     /// Reconstruit les morceaux de la zone jouable si le réseau a changé.
     fn refresh(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
         let signature = ground_signature(world);
-        if signature == self.signature || disabled("sol") {
+        let relief = relief_change(world, &mut self.terrain_revision, &mut self.heights);
+        if (signature == self.signature && relief.is_none()) || disabled("sol") {
             return;
         }
         self.signature = signature;
         let strips = scene::roads(world);
-        // Emprises (m) des routes ajoutées ou retirées, élargies de la
-        // portée du creusement.
-        let mut touched: Vec<[f32; 4]> = Vec::new();
-        for (list, other) in [(&strips, &self.strips), (&self.strips, &strips)] {
-            for strip in list.iter().filter(|s| !other.contains(s)) {
-                let pad = roads::Profile::of(strip.spec).reach() + 24.0;
-                let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-                for p in &strip.points {
-                    (x0, z0, x1, z1) = (x0.min(p[0]), z0.min(p[2]), x1.max(p[0]), z1.max(p[2]));
-                }
-                touched.push([x0 - pad, z0 - pad, x1 + pad, z1 + pad]);
-            }
-        }
+        let mut touched = strips_changed(&self.strips, &strips);
+        touched.extend(relief);
         let carve = nature::RoadCarve::new(&strips);
         self.strips = strips;
-        let inside = move |b: [f32; 4]| touched.iter().any(|t| b[2] >= t[0] && b[0] <= t[2] && b[3] >= t[1] && b[1] <= t[3]);
+        let inside = move |b: [f32; 4]| touched.iter().any(|t| overlaps(b, *t));
         let mut kept = Vec::new();
         for (entity, handle, bounds) in self.chunks.drain(..) {
             if inside(bounds) {
@@ -1222,7 +1284,7 @@ fn setup(
             scales_b: Vec4::new(s[4], s[5], graphics.0.terrain_detail, 0.0),
         },
     });
-    let mut ground = Ground { material: terrain_mat.clone(), chunks: Vec::new(), signature: ground_signature(world), strips: scene::roads(world) };
+    let mut ground = Ground { material: terrain_mat.clone(), chunks: Vec::new(), signature: ground_signature(world), strips: scene::roads(world), terrain_revision: world.terrain_revision(), heights: world.terrain().heights().as_slice().to_vec() };
     if !disabled("sol") {
         let carve = nature::RoadCarve::new(&ground.strips);
         ground.spawn(world, &carve, &mut commands, &mut meshes, &|_| true);
@@ -1475,7 +1537,7 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
             use sim_core::SimEvent as E;
             let notable = matches!(
                 event,
-                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
+                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
             );
             if notable {
                 if let Some(message) = city_ui::text::event(&texts, event, month as u32) {
@@ -1741,8 +1803,15 @@ fn refresh_city(
         })
     };
     for cell in forest.cells.iter_mut().filter(|c| c.is_city() && touched(c)) {
+        // Terrassement : les arbres suivent le sol.
+        for (spot, _) in &mut cell.spots {
+            let y = nature::ground_altitude_m(world, spot.base[0], spot.base[2]);
+            if spot.base[1].to_bits() != y.to_bits() {
+                spot.base[1] = y;
+            }
+        }
         let spots = city_spots(world, &city.roads, &cell.spots);
-        if spots.len() == cell.current.len() {
+        if spots == cell.current {
             continue;
         }
         cell.current = spots;
@@ -1768,6 +1837,8 @@ fn city_spots(
     spots
         .iter()
         .filter_map(|(s, t)| t.map(|t| (*s, t)))
+        // Pas d'arbre dans l'eau d'un terrain creusé.
+        .filter(|(s, _)| s.base[1] > 0.0)
         .filter(|(s, t)| urban::tree_allowed(world, roads, s.base[0], s.base[2], *t))
         .map(|(s, _)| s)
         .collect()

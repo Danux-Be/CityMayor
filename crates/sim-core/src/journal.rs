@@ -26,6 +26,7 @@ use crate::command::{Command, Rect};
 use crate::fixed::Fixed;
 use crate::ids::SegmentId;
 use crate::road::{Point, RoadClass, RoadSpec};
+use crate::terraform::{BrushKind, TerrainStroke, MAX_STROKE_POINTS};
 use crate::zoning::ZoneType;
 
 /// Version du format de sauvegarde.
@@ -159,6 +160,12 @@ pub fn encode(command: &Command) -> String {
         Command::SetTaxes { residential_percent, business_percent } => {
             join("taxes", &[i64::from(*residential_percent), i64::from(*business_percent)])
         }
+        Command::Terraform { stroke } => {
+            let kind = BrushKind::ALL.iter().position(|k| *k == stroke.kind).unwrap_or(0) as i64;
+            let points: Vec<i64> = stroke.points.iter().flat_map(|p| point_fields(*p)).collect();
+            join("terrain", &[&[kind, i64::from(stroke.radius_m), i64::from(stroke.strength)], &points[..]].concat())
+        }
+        Command::Undo => "undo".to_owned(),
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
     }
 }
@@ -219,6 +226,18 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(2)?;
             Command::SetTaxes { residential_percent: u8_of(f[0])?, business_percent: u8_of(f[1])? }
         }
+        "terrain" => {
+            if f.len() < 5 || f.len() % 2 == 0 || f.len() > 3 + 2 * MAX_STROKE_POINTS {
+                return Err(format!("terrain : {} champs", f.len()));
+            }
+            let kind = usize::try_from(f[0]).ok().and_then(|i| BrushKind::ALL.get(i).copied()).ok_or_else(|| format!("pinceau inconnu : {}", f[0]))?;
+            let radius_m = u16::try_from(f[1]).map_err(|_| format!("rayon hors bornes : {}", f[1]))?;
+            Command::Terraform { stroke: TerrainStroke { kind, radius_m, strength: u8_of(f[2])?, points: f[3..].chunks_exact(2).map(point).collect() } }
+        }
+        "undo" => {
+            need(0)?;
+            Command::Undo
+        }
         "road-works" => {
             need(1)?;
             Command::SetRoadConstruction { enabled: f[0] != 0 }
@@ -242,6 +261,8 @@ mod tests {
             Command::BulldozeRoad { segment: SegmentId::new(42) },
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
+            Command::Terraform { stroke: TerrainStroke { kind: BrushKind::Slope, radius_m: 56, strength: 2, points: vec![p(1, -2), p(65_536, 9)] } },
+            Command::Undo,
         ]
     }
 

@@ -34,6 +34,8 @@ crates/
     time.rs                   Tick, FixedStepClock, Calendar
     grid.rs                   grille dense row-major (toutes les couches partagent TileId)
     terrain.rs                heightmap cm, constructibilité par pente
+    terraform.rs              terrassement : plan d'un geste, verrous, coût
+    history.rs                annulation générique (pile de gestes)
     zoning.rs                 R/C/I/Unzoned par tuile
     spline.rs                 Bézier cubique : longueur d'arc, courbure, échantillonnage
     road.rs                   graphe + poignées + adjacence CSR + desserte rasterisée

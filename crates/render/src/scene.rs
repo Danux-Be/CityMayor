@@ -345,8 +345,8 @@ pub fn small_block() -> World {
     for (from, to) in [((8, 20), (56, 20)), ((8, 20), (8, 32)), ((56, 20), (56, 32))] {
         world.queue(Command::BuildRoad { from: at(from.0, from.1), to: at(to.0, to.1), spec: RoadSpec::TWO_WAY });
     }
-    world.queue(Command::ZoneRect { rect: Rect::new(10, 22, 54, 23), zone: ZoneType::Residential });
-    world.queue(Command::ZoneRect { rect: Rect::new(10, 17, 54, 18), zone: ZoneType::Commercial });
+    world.queue(Command::ZoneRect { rect: Rect::new(10, 21, 54, 23), zone: ZoneType::Residential });
+    world.queue(Command::ZoneRect { rect: Rect::new(10, 17, 54, 19), zone: ZoneType::Commercial });
     world
 }
 
@@ -769,6 +769,35 @@ mod tests {
         let focus = start_focus(&world);
         assert_ne!(focus, map_center(&world));
         assert!(focus[0] > 0.0 && focus[2] > 0.0);
+    }
+
+    /// Le pâté de test se peuple (les verrous du terrassement s'y vérifient).
+    #[test]
+    fn small_block_gets_inhabited() {
+        let mut world = small_block();
+        for _ in 0..1_500 {
+            world.tick();
+        }
+        assert!(world.buildings().live_count() > 5, "{} bâtiments", world.buildings().live_count());
+    }
+
+    /// Simulation et rendu lisent la même altitude, terrassement compris.
+    #[test]
+    fn simulation_and_render_agree_on_the_ground() {
+        let mut world = small_block();
+        let at = |x: i32, z: i32| Point::new(Fixed::from_int(x), Fixed::from_int(z));
+        world.queue(Command::Terraform {
+            stroke: sim_core::TerrainStroke { kind: sim_core::BrushKind::Raise, radius_m: 56, strength: 2, points: vec![at(256, 400); 10] },
+        });
+        world.tick();
+        assert_eq!(world.terrain_revision(), 1);
+        for k in 0..4_000u32 {
+            // Dans la carte et 60 m autour.
+            let (x, z) = ((k * 37 % 632) as f32 - 59.6, (k * 101 % 632) as f32 - 59.3);
+            let sim = world.altitude_at(Point::new(Fixed::from_ratio((x * 10.0).round() as i32, 10), Fixed::from_ratio((z * 10.0).round() as i32, 10))).to_f32();
+            let shown = crate::nature::ground_altitude_m(&world, x, z);
+            assert!((sim - shown).abs() < 0.03, "({x}, {z}) : {sim} / {shown}");
+        }
     }
 
     #[test]

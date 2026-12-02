@@ -12,12 +12,15 @@
 //! | Route droite | clic au départ, clic à l'arrivée ; le tracé continue depuis l'arrivée |
 //! | Route courbe | départ, point de contrôle, arrivée |
 //! | Rond-point | un clic au centre |
+//! | Terrassement | maintenir et peindre (pente : glisser du bas au haut) |
 //! | Zonage / démolition | glisser un rectangle de tuiles |
 //! | Démolition d'une route | clic sur la route (sans glisser) |
 //!
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
-use sim_core::{Command, Fixed, Point, Rect, RoadSpec, SegmentId, World, ZoneType};
+use sim_core::{
+    BrushKind, Command, Fixed, Point, Rect, RoadSpec, SegmentId, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
+};
 
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
 /// visant à peu près l'extrémité d'une route.
@@ -36,6 +39,8 @@ pub enum Tool {
     Roundabout { radius_m: i32 },
     Zone(ZoneType),
     Bulldoze,
+    /// Terrassement : outil, rayon (m), indice de force.
+    Terrain { kind: BrushKind, radius_m: u16, strength: u8 },
 }
 
 impl Tool {
@@ -53,6 +58,9 @@ impl Tool {
             Tool::Roundabout { .. } => "tool-hint-roundabout",
             Tool::Zone(_) => "tool-hint-zone",
             Tool::Bulldoze => "tool-hint-bulldoze",
+            Tool::Terrain { kind: BrushKind::Slope, .. } => if step == 0 { "tool-hint-slope-start" } else { "tool-hint-slope-end" },
+            Tool::Terrain { kind: BrushKind::Level, .. } => "tool-hint-level",
+            Tool::Terrain { .. } => "tool-hint-terrain",
         }
     }
 }
@@ -77,6 +85,9 @@ pub enum Ghost {
     Roundabout { center: [f32; 2], radius_m: f32, spec: RoadSpec, validity: Result<(), &'static str> },
     /// Rectangle de tuiles ; `zone: None` = démolition.
     Area { rect: Rect, zone: Option<ZoneType> },
+    /// Terrassement : le geste en cours (ou un passage, au survol) et ce
+    /// qu'il changerait.
+    Terrain { center: [f32; 2], stroke: TerrainStroke, plan: TerrainPlan, validity: Result<(), TerraformError> },
     /// Route visée par la démolition.
     RoadTarget { segment: SegmentId },
 }
@@ -93,11 +104,16 @@ pub struct ToolController {
     /// précédent. Le tronçon suivant part dans cette direction : un clic
     /// suffit pour prolonger la route sans cassure.
     tangent: Option<[f32; 2]>,
+    /// Terrassement : temps passé depuis le dernier passage du pinceau (s).
+    hold: f32,
 }
+
+/// Un passage du pinceau tous les… (s), bouton maintenu sur place.
+const DAB_S: f32 = 0.1;
 
 impl Default for ToolController {
     fn default() -> Self {
-        Self { tool: Tool::Select, points: Vec::new(), drag_from: None, tangent: None }
+        Self { tool: Tool::Select, points: Vec::new(), drag_from: None, tangent: None, hold: 0.0 }
     }
 }
 
@@ -185,6 +201,16 @@ impl ToolController {
                 Ghost::Roundabout { center: cursor, radius_m: r, spec, validity: area_validity(world, cursor, r + 6.0) }
             }
             Tool::Zone(zone) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: Some(zone) }),
+            Tool::Terrain { kind, radius_m, strength } => {
+                let mut points: Vec<Point> = self.points.iter().map(|p| point(*p)).collect();
+                if points.is_empty() || kind == BrushKind::Slope {
+                    points.push(point(cursor));
+                }
+                let stroke = TerrainStroke { kind, radius_m, strength, points };
+                let plan = world.plan_terrain(&stroke);
+                let validity = world.check_terrain(&plan);
+                Ghost::Terrain { center: cursor, stroke, plan, validity }
+            }
             Tool::Bulldoze => match self.drag_from {
                 Some(from) if dist(from, cursor) > 4.0 => {
                     self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None })
@@ -215,12 +241,49 @@ impl ToolController {
         if matches!(self.tool, Tool::Zone(_) | Tool::Bulldoze) {
             self.drag_from = cursor;
         }
+        if let (Tool::Terrain { .. }, Some(cursor)) = (self.tool, cursor) {
+            self.points = vec![cursor];
+            self.hold = 0.0;
+        }
+    }
+
+    /// Bouton gauche maintenu pendant `dt` secondes : le pinceau avance avec
+    /// le curseur (sans trou si le geste est rapide), ou insiste sur place.
+    pub fn drag(&mut self, cursor: Option<[f32; 2]>, dt: f32) {
+        let (Tool::Terrain { kind, radius_m, .. }, Some(cursor), Some(last)) = (self.tool, cursor, self.points.last().copied()) else {
+            return;
+        };
+        if kind == BrushKind::Slope {
+            return;
+        }
+        let room = |points: &Vec<[f32; 2]>| points.len() < sim_core::terraform::MAX_STROKE_POINTS;
+        let (spacing, d) = (f32::from(radius_m) / 4.0, dist(last, cursor));
+        self.hold += dt;
+        if d >= spacing {
+            let n = (d / spacing).floor();
+            for k in 1..=n as u32 {
+                let t = k as f32 * spacing / d;
+                if room(&self.points) {
+                    self.points.push([last[0] + (cursor[0] - last[0]) * t, last[1] + (cursor[1] - last[1]) * t]);
+                }
+            }
+            self.hold = 0.0;
+        }
+        while self.hold >= DAB_S {
+            self.hold -= DAB_S;
+            if room(&self.points) {
+                self.points.push(cursor);
+            }
+        }
     }
 
     /// Bouton gauche relâché : renvoie les commandes à mettre en file.
     pub fn release(&mut self, world: &World, cursor: Option<[f32; 2]>) -> Vec<Command> {
         let Some(cursor) = cursor else {
             self.drag_from = None;
+            if matches!(self.tool, Tool::Terrain { .. }) {
+                self.points.clear();
+            }
             return Vec::new();
         };
         let ghost = self.ghost(world, Some(cursor));
@@ -265,6 +328,15 @@ impl ToolController {
                 if let Ghost::Area { rect, .. } = ghost {
                     commands.push(Command::ZoneRect { rect, zone });
                 }
+            }
+            Tool::Terrain { .. } => {
+                // Geste annulé (clic droit) pendant l'appui : rien à faire.
+                if !self.points.is_empty() {
+                    if let Ghost::Terrain { stroke, validity: Ok(()), .. } = ghost {
+                        commands.push(Command::Terraform { stroke });
+                    }
+                }
+                self.points.clear();
             }
             Tool::Bulldoze => match ghost {
                 Ghost::RoadTarget { segment } => commands.push(Command::BulldozeRoad { segment }),
@@ -495,6 +567,41 @@ mod tests {
         assert!(matches!(tool.ghost(&w, Some([43.0, 40.0])), Ghost::Road { validity: Err("tool-error-too-short"), .. }));
         assert!(tool.release(&w, Some([43.0, 40.0])).is_empty(), "rien n'est construit");
         assert!(matches!(tool.ghost(&w, Some([-50.0, 40.0])), Ghost::Road { validity: Err("error-out-of-bounds"), .. }));
+    }
+
+    #[test]
+    fn terrain_stroke_is_previewed_then_applied_as_one_command() {
+        let mut world = World::new(SimConfig::default(), 1, Terrain::flat(64, 64));
+        let mut c = ToolController::default();
+        c.set_tool(Tool::Terrain { kind: BrushKind::Raise, radius_m: 32, strength: 1 });
+        // Survol : un passage.
+        assert!(matches!(c.ghost(&world, Some([250.0, 250.0])), Ghost::Terrain { ref stroke, .. } if stroke.points.len() == 1));
+        assert!(c.release(&world, Some([250.0, 250.0])).is_empty(), "sans appui, rien");
+        c.press(Some([200.0, 250.0]));
+        c.drag(Some([200.0, 250.0]), 0.35);
+        c.drag(Some([300.0, 250.0]), 0.016);
+        let Ghost::Terrain { plan, stroke, validity, .. } = c.ghost(&world, Some([300.0, 250.0])) else { panic!() };
+        assert_eq!(validity, Ok(()));
+        assert!(stroke.points.len() > 12, "insistance et glisser sans trou : {}", stroke.points.len());
+        let commands = c.release(&world, Some([300.0, 250.0]));
+        assert_eq!(commands, vec![Command::Terraform { stroke }]);
+        for command in commands {
+            world.queue(command);
+        }
+        world.tick();
+        assert!(plan.changes.iter().all(|h| world.terrain().altitude_cm(h.tile) == Some(h.after)));
+        assert!(matches!(c.ghost(&world, Some([300.0, 250.0])), Ghost::Terrain { ref stroke, .. } if stroke.points.len() == 1));
+    }
+
+    #[test]
+    fn cancelled_terrain_stroke_does_nothing() {
+        let world = World::new(SimConfig::default(), 1, Terrain::flat(64, 64));
+        let mut c = ToolController::default();
+        c.set_tool(Tool::Terrain { kind: BrushKind::Slope, radius_m: 16, strength: 2 });
+        c.press(Some([200.0, 200.0]));
+        assert!(c.cancel());
+        assert!(c.release(&world, Some([260.0, 200.0])).is_empty());
+        assert!(matches!(c.tool, Tool::Terrain { .. }), "l'outil reste pris");
     }
 
     #[test]

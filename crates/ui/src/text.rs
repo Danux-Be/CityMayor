@@ -112,6 +112,8 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         }
         SimEvent::RoundaboutBuilt { .. } => loc.text("event-roundabout-built"),
         SimEvent::RoadsRemoved { count } => loc.format("event-roads-removed", &[("count", Arg::from(*count))]),
+        SimEvent::TerrainChanged { cost_cents, .. } => loc.format("event-terrain-changed", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::Undone { refund_cents } => loc.format("event-undone", &[("refund", Arg::from(money(loc, *refund_cents)))]),
         SimEvent::RoadsOpened { count } => loc.format("event-roads-opened", &[("count", Arg::from(*count))]),
         #[allow(unreachable_patterns)]
         _ => return None,
@@ -134,6 +136,8 @@ mod tests {
         keys.extend(BuildingKind::ALL.iter().map(|k| k.message_key()));
         keys.extend(Overlay::ALL.iter().map(|o| o.message_key()));
         keys.extend(RoadError::ALL.iter().map(RoadError::message_key));
+        keys.extend(sim_core::TerraformError::ALL.iter().map(|e| e.message_key()));
+        keys.extend(sim_core::BrushKind::ALL.iter().map(|k| k.message_key()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));
         keys.push("road-custom");
@@ -147,6 +151,9 @@ mod tests {
             Tool::Roundabout { radius_m: 20 },
             Tool::Zone(ZoneType::Residential),
             Tool::Bulldoze,
+            Tool::Terrain { kind: sim_core::BrushKind::Raise, radius_m: 32, strength: 1 },
+            Tool::Terrain { kind: sim_core::BrushKind::Level, radius_m: 32, strength: 1 },
+            Tool::Terrain { kind: sim_core::BrushKind::Slope, radius_m: 32, strength: 1 },
         ] {
             keys.extend((0..3).map(|step| tool.hint_key(step)));
         }
