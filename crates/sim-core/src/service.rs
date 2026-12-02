@@ -19,6 +19,9 @@ pub const CELL_M: i32 = 8;
 const ROAD_REACH_M: i32 = 64;
 /// Reculs essayés quand la route tourne devant la façade (m).
 const SETBACKS_M: [i32; 5] = [0, 1, 2, 4, 6];
+/// Jeu toléré entre une parcelle et l'emprise d'une route (25 cm) : les
+/// cordes d'une rue courbe s'écartent un peu de son axe.
+const ROAD_SLACK: Fixed = Fixed::from_raw(crate::fixed::ONE_RAW / 4);
 /// Remblai ou déblai maximal sous la parcelle (cm).
 const MAX_EARTHWORK_CM: i32 = 400;
 /// Altitude minimale de la parcelle (cm).
@@ -328,8 +331,8 @@ impl World {
     /// service ?
     #[must_use]
     pub fn service_in_the_way(&self, points: &[Point], reach: Fixed) -> bool {
-        // Tolérance : la façade touche déjà le trottoir de sa rue.
-        let margin = reach - Fixed::ONE;
+        // Même tolérance d'arrondi qu'à la pose (`plot_clear_of_roads`).
+        let margin = reach - ROAD_SLACK;
         self.services().iter().any(|s| points.iter().any(|p| s.plot.contains(*p, margin)))
     }
 
@@ -342,11 +345,9 @@ impl World {
     /// Emprise d'un service posé au curseur : façade au bord de la route la
     /// plus proche, du côté du curseur.
     fn service_plot(&self, kind: ServiceKind, cursor: Point, setback: Fixed) -> Option<Plot> {
-        let (segment, t, _) = self.roads().nearest_on_road(cursor, Fixed::from_int(ROAD_REACH_M))?;
+        // Une autoroute ne dessert rien : la rue derrière elle compte.
+        let (segment, t, _) = self.roads().nearest_on_road_where(cursor, Fixed::from_int(ROAD_REACH_M), |s| s.spec.class != RoadClass::Highway)?;
         let seg = self.roads().segment(segment)?;
-        if seg.spec.class == RoadClass::Highway {
-            return None;
-        }
         let (p, d) = (seg.curve.eval(t), seg.curve.derivative(t));
         let length = d.distance(Point::default());
         if length.is_zero() {
@@ -369,7 +370,7 @@ impl World {
         let points: Vec<Point> = plot.grid().collect();
         let mut line = Vec::new();
         self.roads().segments().all(|(_, seg)| {
-            let gap = seg.spec.reach_m() - Fixed::from_ratio(1, 4);
+            let gap = seg.spec.reach_m() - ROAD_SLACK;
             seg.curve.sample_into(seg.curve.suggested_steps().max(2), &mut line);
             line.windows(2).all(|w| distance_to_chord(plot.center, w[0], w[1]) > reach + gap || points.iter().all(|p| distance_to_chord(*p, w[0], w[1]) >= gap))
         })
@@ -531,6 +532,43 @@ mod tests {
         let road = |y| Command::BuildRoad { from: at(150, y), to: at(260, y), spec: RoadSpec::TWO_WAY };
         assert_eq!(errors(&mut w, road(275)), vec![CommandError::Service(ServiceError::UnderRoad)]);
         assert!(errors(&mut w, road(310)).is_empty());
+    }
+
+    #[test]
+    fn a_street_is_found_past_a_closer_highway() {
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: at(40, 320), to: at(470, 320), spec: RoadSpec::HIGHWAY });
+        w.tick();
+        // L'autoroute (axe à y = 320) est plus proche que la rue (y = 256).
+        let cursor = at(200, 290);
+        assert_eq!(w.roads().nearest_on_road(cursor, Fixed::from_int(ROAD_REACH_M)).and_then(|(id, ..)| w.roads().segment(id)).map(|s| s.spec), Some(RoadSpec::HIGHWAY));
+        let plan = w.plan_service(ServiceKind::Playground, cursor).expect("la rue est à portée");
+        assert_eq!(plan.plot.front, at(0, -1));
+        // Une autoroute seule ne dessert rien.
+        assert_eq!(w.plan_service(ServiceKind::Playground, at(200, 360)).unwrap_err().0, ServiceError::NoRoad);
+    }
+
+    #[test]
+    fn new_roads_stay_clear_of_the_whole_plot() {
+        // Distance entre l'arrière de la parcelle et le bord de la nouvelle
+        // voirie (dm) : un demi-mètre dans la parcelle, puis au ras.
+        for (gap_dm, refused) in [(-5, true), (1, false)] {
+            let gap = Fixed::from_ratio(gap_dm, 10);
+            let mut w = world();
+            w.queue(Command::BuildService { kind: ServiceKind::Playground, at: at(200, 270) });
+            w.tick();
+            let back = w.services()[0].plot.at(Fixed::ZERO, -w.services()[0].plot.half_depth).y;
+            let expected = if refused { vec![CommandError::Service(ServiceError::UnderRoad)] } else { vec![] };
+            let y = back + RoadSpec::TWO_WAY.reach_m() + gap;
+            let (from, to) = (Point::new(Fixed::from_int(150), y), Point::new(Fixed::from_int(260), y));
+            assert_eq!(errors(&mut w, Command::BuildRoad { from, to, spec: RoadSpec::TWO_WAY }), expected, "route à {gap_dm} dm");
+            let mut w = world();
+            w.queue(Command::BuildService { kind: ServiceKind::Playground, at: at(200, 270) });
+            w.tick();
+            let radius_m = Fixed::from_int(24);
+            let center = Point::new(Fixed::from_int(200), back + radius_m + RoadSpec::TWO_WAY.reach_m() + gap);
+            assert_eq!(errors(&mut w, Command::BuildRoundabout { center, radius_m, spec: RoadSpec::TWO_WAY }), expected, "rond-point à {gap_dm} dm");
+        }
     }
 
     #[test]

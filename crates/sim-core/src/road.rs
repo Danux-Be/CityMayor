@@ -553,10 +553,16 @@ impl RoadNetwork {
     /// anneaux de rond-point : `(segment, paramètre, distance)`.
     #[must_use]
     pub fn nearest_on_road(&self, p: Point, max: Fixed) -> Option<(SegmentId, Fixed, Fixed)> {
+        self.nearest_on_road_where(p, max, |_| true)
+    }
+
+    /// Comme [`Self::nearest_on_road`], parmi les routes retenues par `keep`.
+    #[must_use]
+    pub fn nearest_on_road_where(&self, p: Point, max: Fixed, keep: impl Fn(&RoadSegment) -> bool) -> Option<(SegmentId, Fixed, Fixed)> {
         let mut best: Option<(SegmentId, Fixed, Fixed)> = None;
         let mut samples = Vec::new();
         for (id, seg) in self.segments() {
-            if self.is_ring_segment(id) {
+            if self.is_ring_segment(id) || !keep(seg) {
                 continue;
             }
             let steps = seg.curve.suggested_steps();
