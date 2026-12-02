@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use sim_core::{
     tile_center_m, BuildingKind, Command, Fixed, Point, Rect, RoadSpec, SimConfig, World,
-    MapType, WorldGenParams, ZoneType,
+    MapType, Territory, WorldGenParams, ZoneType,
 };
 #[cfg(test)]
 use sim_core::Terrain;
@@ -306,8 +306,26 @@ pub fn valley_map() -> World {
 /// du tracé de l'entrée ou du relief les rendrait illisibles.
 #[must_use]
 pub fn map_world(map: MapType, seed: u64) -> World {
+    sized_map(WorldGenParams::map(map, seed), DEMO_MAP_TILES).0
+}
+
+/// Côté d'une grande carte (tuiles) : 8 km.
+pub const LARGE_MAP_TILES: u32 = 1_024;
+
+/// Grande carte : comme [`map_world`] sur 8 km, dont la ville ne possède
+/// d'abord qu'un bloc de 2 km autour de son autoroute.
+#[must_use]
+pub fn large_map_world(map: MapType, seed: u64) -> World {
+    let (mut world, row) = sized_map(WorldGenParams::large_map(map, seed), LARGE_MAP_TILES);
+    world.set_territory(Territory::starting(LARGE_MAP_TILES, LARGE_MAP_TILES, row));
+    world
+}
+
+/// Monde généré avec son entrée d'autoroute, et la rangée de celle-ci.
+fn sized_map(params: WorldGenParams, tiles: u32) -> (World, u32) {
+    let seed = params.seed;
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
-    let mut world = World::generated(config, seed, WorldGenParams::map(map, seed), DEMO_MAP_TILES, DEMO_MAP_TILES);
+    let mut world = World::generated(config, seed, params, tiles, tiles);
     let entry = best_entry(&world);
     let at = |x: u32, y: u32| Point::new(tile_center_m(x as i32), tile_center_m(y as i32));
     world.queue(Command::BuildRoad { from: at(entry.x0, entry.y), to: at(entry.x1, entry.y), spec: RoadSpec::HIGHWAY });
@@ -316,7 +334,7 @@ pub fn map_world(map: MapType, seed: u64) -> World {
         world.queue(Command::BuildRoad { from: at(entry.x1, entry.y), to: at(entry.x1, y), spec: RoadSpec::TWO_WAY });
     }
     world.queue(Command::SetRoadConstruction { enabled: true });
-    world
+    (world, entry.y)
 }
 
 /// Entrée d'autoroute : rangée, début et fin (tuiles), puis la rue de départ
@@ -339,7 +357,8 @@ fn best_entry(world: &World) -> Entry {
     let dry = |x: u32, y: u32| grid.tile_at(x, y).is_some_and(|t| world.terrain().is_buildable(t, max_slope));
     let height = |x: u32, y: u32| world.terrain().heights().get_xy(x, y).copied().unwrap_or(0);
     let mut best: Option<(i64, Entry)> = None;
-    for y in (20..DEMO_MAP_TILES - 20).step_by(3) {
+    let rows = grid.height();
+    for y in (20..rows - 20).step_by(3) {
         let Some(x0) = (2..40).find(|&x| dry(x, y)) else { continue };
         let mut x1 = x0;
         while x1 < x0 + LONGEST && dry(x1 + 1, y) {
@@ -362,12 +381,12 @@ fn best_entry(world: &World) -> Entry {
             .flat_map(|dy| (-3i32..=9).map(move |dx| (dx, dy)))
             .filter(|&(dx, dy)| dry(x1.saturating_add_signed(dx * 5), y.saturating_add_signed(dy * 5)))
             .count() as i64;
-        let score = room + i64::from((x1 - x0).min(LONGEST)) + i64::from(street.abs()) * 4 - penalty - rough / 2 - (i64::from(y) - i64::from(DEMO_MAP_TILES / 2)).abs() / 4;
+        let score = room + i64::from((x1 - x0).min(LONGEST)) + i64::from(street.abs()) * 4 - penalty - rough / 2 - (i64::from(y) - i64::from(rows / 2)).abs() / 4;
         if best.is_none_or(|(s, _)| score > s) {
             best = Some((score, Entry { y, x0, x1, street: if street.abs() > 3 { street } else { 0 } }));
         }
     }
-    best.map_or(Entry { y: DEMO_MAP_TILES / 2, x0: 2, x1: 30, street: 0 }, |(_, e)| e)
+    best.map_or(Entry { y: rows / 2, x0: 2, x1: 30, street: 0 }, |(_, e)| e)
 }
 
 fn new_map(params: WorldGenParams) -> World {
@@ -833,6 +852,17 @@ mod tests {
 
     #[test]
     fn new_maps_have_only_the_highway_entry() {
+        std::thread::scope(|scope| {
+            for map in MapType::ALL {
+                scope.spawn(move || {
+                    // L'entrée est entièrement chez la ville : rien n'est refusé.
+                    let mut world = large_map_world(map, 4);
+                    assert_eq!(world.tick().rejects().count(), 0, "{map:?}");
+                    assert_eq!(world.roads().live_segments(), 2, "{map:?}");
+                    assert_eq!(world.territory().map(Territory::count), Some(16));
+                });
+            }
+        });
         let maps = MapType::ALL.into_iter().flat_map(|m| [1, 2].map(|seed| map_world(m, seed)));
         for world in [blank_map(), valley_map()].into_iter().chain(maps) {
             only_the_highway_entry(world);

@@ -19,7 +19,7 @@
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Fixed, Point, Rect, RoadSpec, SegmentId, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
+    BrushKind, Command, Fixed, LandError, Point, Rect, RoadSpec, SegmentId, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
 };
 
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
@@ -41,6 +41,8 @@ pub enum Tool {
     Bulldoze,
     /// Terrassement : outil, rayon (m), indice de force.
     Terrain { kind: BrushKind, radius_m: u16, strength: u8 },
+    /// Achat de parcelles.
+    Land,
 }
 
 impl Tool {
@@ -58,6 +60,7 @@ impl Tool {
             Tool::Roundabout { .. } => "tool-hint-roundabout",
             Tool::Zone(_) => "tool-hint-zone",
             Tool::Bulldoze => "tool-hint-bulldoze",
+            Tool::Land => "tool-hint-land",
             Tool::Terrain { kind: BrushKind::Slope, .. } => if step == 0 { "tool-hint-slope-start" } else { "tool-hint-slope-end" },
             Tool::Terrain { kind: BrushKind::Level, .. } => "tool-hint-level",
             Tool::Terrain { .. } => "tool-hint-terrain",
@@ -88,6 +91,8 @@ pub enum Ghost {
     /// Terrassement : le geste en cours (ou un passage, au survol) et ce
     /// qu'il changerait.
     Terrain { center: [f32; 2], stroke: TerrainStroke, plan: TerrainPlan, validity: Result<(), TerraformError> },
+    /// Parcelle visée : son prix, ou pourquoi elle n'est pas à vendre.
+    Parcel { column: u32, row: u32, price: Result<i64, LandError> },
     /// Route visée par la démolition.
     RoadTarget { segment: SegmentId },
 }
@@ -183,6 +188,14 @@ impl ToolController {
         let Some(cursor) = cursor else { return Ghost::None };
         match self.tool {
             Tool::Select => Ghost::None,
+            Tool::Land => {
+                let side = sim_core::territory::PARCEL_TILES as f32 * world.config().tile_size_m as f32;
+                if cursor[0] < 0.0 || cursor[1] < 0.0 {
+                    return Ghost::None;
+                }
+                let (column, row) = ((cursor[0] / side) as u32, (cursor[1] / side) as u32);
+                Ghost::Parcel { column, row, price: world.check_parcel(column, row) }
+            }
             Tool::Road { spec, curved } => {
                 let end = snap(world, cursor);
                 match (self.points.as_slice(), curved) {
@@ -290,6 +303,11 @@ impl ToolController {
         let mut commands = Vec::new();
         match self.tool {
             Tool::Select => {}
+            Tool::Land => {
+                if let Ghost::Parcel { column, row, price: Ok(_) } = ghost {
+                    commands.push(Command::BuyLand { column, row });
+                }
+            }
             Tool::Road { curved, .. } => {
                 let target = if curved && self.points.len() == 1 { cursor } else { snap(world, cursor) };
                 match ghost {
@@ -442,6 +460,8 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
         Err("tool-error-too-short")
     } else if samples.iter().any(|p| !in_bounds(world, *p)) {
         Err("error-out-of-bounds")
+    } else if !samples.iter().all(|p| world.owns_point(point(*p))) {
+        Err("error-land-not-owned")
     } else if under_water(world, from) || under_water(world, to) {
         // Les extrémités sur la terre ferme ; entre les deux, un pont
         // franchit l'eau.
@@ -479,6 +499,9 @@ fn area_validity(world: &World, center: [f32; 2], radius: f32) -> Result<(), &'s
     if !all.clone().all(|p| in_bounds(world, p)) {
         return Err("error-out-of-bounds");
     }
+    if !all.clone().all(|p| world.owns_point(point(p))) {
+        return Err("error-land-not-owned");
+    }
     if all.any(|p| under_water(world, p)) {
         return Err("tool-error-water");
     }
@@ -489,6 +512,26 @@ fn area_validity(world: &World, center: [f32; 2], radius: f32) -> Result<(), &'s
 mod tests {
     use super::*;
     use sim_core::{SimConfig, Terrain};
+
+    #[test]
+    fn land_tool_buys_next_door_and_roads_stay_home() {
+        let mut w = World::new(SimConfig { road_construction: false, ..SimConfig::default() }, 1, Terrain::flat(512, 512));
+        w.set_territory(sim_core::Territory::starting(512, 512, 128));
+        let mut t = ToolController::default();
+        t.set_tool(Tool::Land);
+        assert!(matches!(t.ghost(&w, Some([100.0, 100.0])), Ghost::Parcel { price: Err(LandError::AlreadyOwned), .. }));
+        assert!(matches!(t.ghost(&w, Some([4_000.0, 4_000.0])), Ghost::Parcel { price: Err(LandError::NotAdjacent), .. }));
+        assert_eq!(t.release(&w, Some([4_000.0, 4_000.0])), Vec::new());
+        assert_eq!(t.release(&w, Some([2_100.0, 100.0])), [Command::BuyLand { column: 4, row: 0 }]);
+
+        t.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        t.release(&w, Some([1_900.0, 100.0]));
+        let outside = t.ghost(&w, Some([2_150.0, 100.0]));
+        assert!(matches!(outside, Ghost::Road { validity: Err("error-land-not-owned"), .. }));
+        w.queue(Command::BuyLand { column: 4, row: 0 });
+        w.tick();
+        assert!(matches!(t.ghost(&w, Some([2_150.0, 100.0])), Ghost::Road { validity: Ok(()), .. }));
+    }
 
     fn world() -> World {
         let config = SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() };

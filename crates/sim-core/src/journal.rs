@@ -165,6 +165,7 @@ pub fn encode(command: &Command) -> String {
             let points: Vec<i64> = stroke.points.iter().flat_map(|p| point_fields(*p)).collect();
             join("terrain", &[&[kind, i64::from(stroke.radius_m), i64::from(stroke.strength)], &points[..]].concat())
         }
+        Command::BuyLand { column, row } => join("buy-land", &[i64::from(*column), i64::from(*row)]),
         Command::Undo => "undo".to_owned(),
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
     }
@@ -234,6 +235,10 @@ pub fn decode(text: &str) -> Result<Command, String> {
             let radius_m = u16::try_from(f[1]).map_err(|_| format!("rayon hors bornes : {}", f[1]))?;
             Command::Terraform { stroke: TerrainStroke { kind, radius_m, strength: u8_of(f[2])?, points: f[3..].chunks_exact(2).map(point).collect() } }
         }
+        "buy-land" => {
+            need(2)?;
+            Command::BuyLand { column: u32_of(f[0])?, row: u32_of(f[1])? }
+        }
         "undo" => {
             need(0)?;
             Command::Undo
@@ -262,6 +267,7 @@ mod tests {
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
             Command::Terraform { stroke: TerrainStroke { kind: BrushKind::Slope, radius_m: 56, strength: 2, points: vec![p(1, -2), p(65_536, 9)] } },
+            Command::BuyLand { column: 3, row: 15 },
             Command::Undo,
         ]
     }

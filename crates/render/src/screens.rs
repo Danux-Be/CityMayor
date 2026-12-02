@@ -110,7 +110,9 @@ struct NewGame {
     /// chaque chiffre tapé.
     idle: f32,
     /// Aperçu affiché : pour quelle carte, image et chiffres.
-    shown: Option<(MapType, u64, Handle<Image>, MapStats)>,
+    /// `None` à la place des chiffres : une ébauche.
+    shown: Option<(MapType, u64, Handle<Image>, Option<MapStats>)>,
+    draft: Option<PreviewJob>,
     job: Option<PreviewJob>,
 }
 
@@ -135,9 +137,9 @@ impl NewGame {
         self.set(self.map, seed % SEED_LIMIT);
     }
 
-    /// L'aperçu de la carte choisie, s'il est prêt.
-    fn ready(&self) -> Option<(&Handle<Image>, &MapStats)> {
-        self.shown.as_ref().filter(|(m, s, ..)| (*m, *s) == (self.map, self.seed)).map(|(_, _, image, stats)| (image, stats))
+    /// L'aperçu de la carte choisie, ou son ébauche.
+    fn ready(&self) -> Option<(&Handle<Image>, Option<&MapStats>)> {
+        self.shown.as_ref().filter(|(m, s, ..)| (*m, *s) == (self.map, self.seed)).map(|(_, _, image, stats)| (image, stats.as_ref()))
     }
 }
 
@@ -693,6 +695,10 @@ fn new_game_panel(p: &mut ChildSpawnerCommands, ui_font: &HudFont, texts: &Texts
                 return;
             };
             col.spawn((ImageNode::new(image.clone()), Node { width: side, height: side, margin: UiRect::bottom(Val::Px(6.0)), ..default() }));
+            let Some(stats) = stats else {
+                col.spawn((Text::new(t("new-generating")), font(ui_font, 15.0, 500), TextColor(TEXT_DIM)));
+                return;
+            };
             let percent = |v: u32| texts.format("new-percent", &[("value", Arg::from(v))]);
             let km2 = (f64::from(stats.area_km2) * 10.0).round() / 10.0;
             let rows = [
@@ -743,8 +749,41 @@ fn new_game_page(
             _ => {}
         }
     }
-    let done = game.job.as_ref().and_then(|job| job.lock().ok().and_then(|mut slot| slot.take()));
-    if let Some((map, seed, preview)) = done {
+    // L'ébauche n'écrase jamais l'aperçu complet de la même carte.
+    let take = |job: &Option<PreviewJob>| job.as_ref().and_then(|job| job.lock().ok().and_then(|mut slot| slot.take()));
+    let quiet = game.bypass_change_detection();
+    quiet.idle += time.delta_secs();
+    let (draft, full) = (take(&quiet.draft), take(&quiet.job));
+    if draft.is_some() {
+        quiet.draft = None;
+    }
+    if full.is_some() {
+        quiet.job = None;
+    }
+    let mut fresh = None;
+    for (map, seed, preview) in [draft, full].into_iter().flatten() {
+        let wanted = (map, seed) == (quiet.map, quiet.seed);
+        let better = quiet.ready().is_none_or(|(_, stats)| stats.is_none());
+        if wanted && better {
+            fresh = Some((map, seed, preview));
+        }
+    }
+    // Rien de neuf à montrer : on ne refait pas la page.
+    if quiet.idle > 0.2 && quiet.ready().is_none() && fresh.is_none() && quiet.draft.is_none() {
+        let (map, seed) = (quiet.map, quiet.seed);
+        quiet.draft = Some(spawn_preview(map, seed, move || map_preview::draft(map, seed)));
+    }
+    let missing = quiet.ready().is_none_or(|(_, stats)| stats.is_none()) && fresh.as_ref().is_none_or(|(_, _, p)| p.stats.is_none());
+    if quiet.job.is_none() && missing && quiet.idle > 0.6 {
+        let (map, seed) = (quiet.map, quiet.seed);
+        quiet.job = Some(spawn_preview(map, seed, move || {
+            let mut world = crate::scene::large_map_world(map, seed);
+            session::remember(session::map_scenario(map, seed), world.clone());
+            world.tick();
+            map_preview::preview(&world)
+        }));
+    }
+    if let Some((map, seed, preview)) = fresh {
         let size = bevy::render::render_resource::Extent3d { width: map_preview::SIZE, height: map_preview::SIZE, depth_or_array_layers: 1 };
         let image = images.add(Image::new(
             size,
@@ -753,26 +792,21 @@ fn new_game_page(
             bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
             bevy::asset::RenderAssetUsages::RENDER_WORLD,
         ));
-        game.job = None;
         game.shown = Some((map, seed, image, preview.stats));
     }
-    // Sans déclencher la détection de changement (la page serait refaite à
-    // chaque image).
-    let quiet = game.bypass_change_detection();
-    quiet.idle += time.delta_secs();
-    if quiet.job.is_none() && quiet.ready().is_none() && quiet.idle > 0.4 {
-        let (map, seed) = (quiet.map, quiet.seed);
-        let job: PreviewJob = Arc::new(Mutex::new(None));
-        quiet.job = Some(job.clone());
-        std::thread::spawn(move || {
-            let mut world = crate::scene::map_world(map, seed);
-            world.tick();
-            let preview = map_preview::preview(&world);
-            if let Ok(mut slot) = job.lock() {
-                *slot = Some((map, seed, preview));
-            }
-        });
-    }
+}
+
+/// Prépare une image dans un fil d'exécution à part.
+fn spawn_preview(map: MapType, seed: u64, build: impl FnOnce() -> MapPreview + Send + 'static) -> PreviewJob {
+    let job: PreviewJob = Arc::new(Mutex::new(None));
+    let slot = job.clone();
+    std::thread::spawn(move || {
+        let preview = build();
+        if let Ok(mut slot) = slot.lock() {
+            *slot = Some((map, seed, preview));
+        }
+    });
+    job
 }
 
 fn menu_hover(
@@ -1155,7 +1189,7 @@ fn screens_test(
         (AppState::Splash, 1.6, "1-studio"),
         (AppState::MainMenu, 2.0, "2-menu"),
         (AppState::MainMenu, 1.0, "3-reglages"),
-        (AppState::MainMenu, 6.0, "3b-nouvelle-partie"),
+        (AppState::MainMenu, 14.0, "3b-nouvelle-partie"),
         (AppState::Loading, 1.5, "4-chargement"),
         (AppState::InGame, 3.0, "5-partie"),
         (AppState::InGame, 1.0, "6-pause"),

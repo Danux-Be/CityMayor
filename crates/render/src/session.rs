@@ -28,16 +28,39 @@ pub fn scenario(name: &str) -> Option<World> {
         "demo" => Some(scene::demo_city()),
         "block" => Some(scene::small_block()),
         _ => {
-            let (map, seed) = name.split_once(':')?;
-            Some(scene::map_world(MapType::from_name(map)?, seed.parse().ok()?))
+            let mut parts = name.split(':');
+            let map = MapType::from_name(parts.next()?)?;
+            let seed = parts.next()?.parse().ok()?;
+            match (parts.next(), parts.next()) {
+                (None, _) => Some(scene::map_world(map, seed)),
+                (Some(size), None) if size.parse() == Ok(scene::LARGE_MAP_TILES) => Some(scene::large_map_world(map, seed)),
+                _ => None,
+            }
         }
     }
 }
 
-/// Scénario d'une carte choisie : `type:graine`.
+/// Scénario d'une grande carte choisie : `type:graine:côté en tuiles` (sans
+/// côté : les cartes de 2 km d'avant).
 #[must_use]
 pub fn map_scenario(map: MapType, seed: u64) -> String {
-    format!("{}:{seed}", map.name())
+    format!("{}:{seed}:{}", map.name(), scene::LARGE_MAP_TILES)
+}
+
+/// Dernière carte prévisualisée, pour ne pas la générer deux fois (plusieurs
+/// secondes) entre le menu et la partie.
+static PREVIEWED: std::sync::Mutex<Option<(String, World)>> = std::sync::Mutex::new(None);
+
+/// Garde une carte prête, telle que [`scenario`] la construirait.
+pub fn remember(name: String, world: World) {
+    if let Ok(mut slot) = PREVIEWED.lock() {
+        *slot = Some((name, world));
+    }
+}
+
+fn remembered(name: &str) -> Option<World> {
+    let mut slot = PREVIEWED.lock().ok()?;
+    slot.take_if(|(known, _)| known == name).map(|(_, world)| world)
 }
 
 /// Premier nom libre (`base`, `base 2`, `base 3`…) : une nouvelle partie
@@ -69,7 +92,7 @@ pub struct Session {
 /// # Errors
 /// Scénario inconnu.
 pub fn new_game(scenario_name: &str, name: &str, ticks: u64, progress: &mut dyn FnMut(f32)) -> Result<Session, String> {
-    let mut world = scenario(scenario_name).ok_or_else(|| format!("scénario inconnu : {scenario_name}"))?;
+    let mut world = remembered(scenario_name).or_else(|| scenario(scenario_name)).ok_or_else(|| format!("scénario inconnu : {scenario_name}"))?;
     let skip = world.journal().len();
     for tick in 0..ticks {
         if scenario_name == "demo" && tick == ticks / 2 {
@@ -482,7 +505,7 @@ mod tests {
     #[test]
     fn chosen_maps_reload_identically() {
         for map in MapType::ALL {
-            let mut session = new_game(&map_scenario(map, 12), "Town", 2, &mut |_| {}).unwrap();
+            let mut session = new_game(&format!("{}:12", map.name()), "Town", 2, &mut |_| {}).unwrap();
             for _ in 0..20 {
                 session.world.tick();
             }
@@ -490,7 +513,25 @@ mod tests {
             assert_eq!(loaded.world.terrain(), session.world.terrain());
             assert_eq!(loaded.world.snapshot(), session.world.snapshot());
         }
+        assert!(scenario("coast:3:77").is_none());
         assert!(scenario("coast:").is_none() && scenario("moon:3").is_none());
+    }
+
+    #[test]
+    fn large_maps_reload_with_their_land() {
+        let name = map_scenario(MapType::Valley, 3);
+        // Une carte déjà prévisualisée sert telle quelle, une seule fois.
+        remember(name.clone(), scenario(&name).unwrap());
+        let mut session = new_game(&name, "Town", 2, &mut |_| {}).unwrap();
+        assert!(remembered(&name).is_none());
+        let row = (0..16).find(|r| session.world.check_parcel(4, *r).is_ok()).unwrap();
+        session.world.queue(Command::BuyLand { column: 4, row });
+        session.world.tick();
+        let loaded = load(&session.to_save(), &mut |_| {}).unwrap();
+        assert!(loaded.world.territory().unwrap().owns(4, row));
+        assert_eq!(loaded.world.territory(), session.world.territory());
+        assert_eq!(loaded.world.terrain(), session.world.terrain());
+        assert_eq!(loaded.world.snapshot(), session.world.snapshot());
     }
 
     #[test]

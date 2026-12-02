@@ -65,6 +65,7 @@ construction-finishing = Finishing works
 construction-complete = Completed
 construction-progress = { $stage } ({ $percent }%)
 event-household-emptied = A home was abandoned
+event-land-bought = New land bought ({ $cost })
 event-terrain-changed = Ground reshaped ({ $cost })
 event-undone = Undone, { $refund } refunded
 event-budget-settled = Budget for month { $month }: +${ $income } / -${ $expenses } → ${ $funds }

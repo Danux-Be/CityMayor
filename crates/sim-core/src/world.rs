@@ -33,6 +33,7 @@ use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
 use crate::spline::BezierCubic;
 use crate::rng::Pcg32;
 use crate::history::{Change, Edit, History};
+use crate::territory::Territory;
 use crate::terraform::{TerraformError, TerrainPlan};
 use crate::terrain::Terrain;
 use crate::time::{Calendar, Tick};
@@ -200,6 +201,10 @@ pub enum SimEvent {
     Undone {
         refund_cents: i64,
     },
+    /// Une parcelle a été achetée.
+    LandBought {
+        cost_cents: i64,
+    },
     /// Des chantiers de route se sont achevés : les routes sont ouvertes.
     RoadsOpened {
         count: u32,
@@ -247,6 +252,8 @@ pub struct World {
     /// au-delà de la zone jouable (décor jusqu'à l'horizon). `None` pour un
     /// terrain fourni à la main (tests, scénarios plats).
     worldgen: Option<WorldGen>,
+    /// Parcelles possédées ; `None` : toute la carte.
+    territory: Option<Territory>,
     zoning: Zoning,
     roads: RoadNetwork,
     road_access: Vec<bool>,
@@ -333,6 +340,7 @@ impl World {
             terrain_revision: 0,
             history: History::default(),
             worldgen: None,
+            territory: None,
             zoning,
             roads: RoadNetwork::new(),
             road_access,
@@ -376,6 +384,17 @@ impl World {
     #[must_use]
     pub const fn worldgen(&self) -> Option<&WorldGen> {
         self.worldgen.as_ref()
+    }
+
+    /// Territoire de la ville, s'il y en a un.
+    #[must_use]
+    pub const fn territory(&self) -> Option<&Territory> {
+        self.territory.as_ref()
+    }
+
+    /// Territoire de départ (scénarios).
+    pub fn set_territory(&mut self, territory: Territory) {
+        self.territory = Some(territory);
     }
 
     /// Active ou coupe les chantiers routiers pour les routes tracées ensuite
@@ -561,6 +580,9 @@ impl World {
                 Command::ZoneRect { rect, zone } => {
                     let mut changed = 0u32;
                     for tile in rect.tiles(width, height) {
+                        if !self.owns_tile(tile.raw() % width, tile.raw() / width) {
+                            continue;
+                        }
                         // Un bâtiment existant fige sa tuile : changer la zone
                         // sous un bâtiment créerait un état incohérent.
                         if self.buildings.at(tile).is_some() {
@@ -614,6 +636,16 @@ impl World {
                         Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Terraform(error) }),
                     }
                 }
+                Command::BuyLand { column, row } => match self.check_parcel(column, row) {
+                    Ok(cost_cents) => {
+                        if let Some(territory) = &mut self.territory {
+                            territory.add(column, row);
+                        }
+                        self.treasury.pay_works(cost_cents);
+                        self.events.push(SimEvent::LandBought { cost_cents });
+                    }
+                    Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Land(error) }),
+                },
                 Command::Undo => self.undo(),
                 Command::SetTaxes { residential_percent, business_percent } => {
                     self.treasury.set_tax_percent(residential_percent, business_percent);
@@ -692,6 +724,11 @@ impl World {
             self.events.push(SimEvent::CommandRejected { error: CommandError::OutOfBounds });
             return;
         }
+        let sides = [Point::new(reach.x, -reach.y), Point::new(-reach.x, reach.y)].map(|d| Point::new(center.x + d.x, center.y + d.y));
+        if !corners.iter().chain(&sides).all(|p| self.owns_point(*p)) {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::NotOwned });
+            return;
+        }
         match self.roads.add_roundabout(center, radius_m, spec) {
             Ok(segments) => {
                 for segment in &segments {
@@ -741,6 +778,15 @@ impl World {
                 error: CommandError::OutOfBounds,
             });
             return;
+        }
+        if self.territory.is_some() {
+            let curve = BezierCubic::from_handles(from, from_handle, to, to_handle);
+            let mut samples = Vec::new();
+            curve.sample_into(curve.suggested_steps().max(8), &mut samples);
+            if !samples.iter().all(|p| self.owns_point(*p)) {
+                self.events.push(SimEvent::CommandRejected { error: CommandError::NotOwned });
+                return;
+            }
         }
         let snap = self.config.road_snap_radius_m;
         let (a, a_is_new) = self.node_on_network(from, snap, spec);
