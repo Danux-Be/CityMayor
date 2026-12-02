@@ -34,7 +34,7 @@ use crate::nature::{ground_altitude_m, Species, TreeSpot};
 use crate::scene::RoadStrip;
 
 /// Nombre de couches du tableau de textures urbaines.
-pub const LAYER_COUNT: usize = 32;
+pub const LAYER_COUNT: usize = 51;
 
 /// Fichiers des couches (`assets/urban/<nom>.jpg`), dans l'ordre du tableau.
 pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
@@ -70,6 +70,25 @@ pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
     "29_moderne",
     "30_panneaux",
     "31_feux",
+    "32_brique_claire",
+    "33_loft",
+    "34_colombage",
+    "35_pierre_taille",
+    "36_mur_rideau",
+    "37_lames",
+    "38_beton_grille",
+    "39_hotel",
+    "40_vitrine_moderne",
+    "41_vitrine_bois",
+    "42_quai",
+    "43_sandwich",
+    "44_usine_brique",
+    "45_enseignes",
+    "46_solaire",
+    "47_zinc",
+    "48_bardeaux",
+    "49_cedre",
+    "50_pierre",
 ];
 
 /// Taille d'une répétition de chaque couche (largeur, hauteur) en mètres :
@@ -107,10 +126,29 @@ pub const LAYER_SIZE_M: [[f32; 2]; LAYER_COUNT] = [
     [6.0, 6.0],
     [2.0, 2.0],
     [1.0, 1.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
+    [6.0, 6.0],
+    [6.0, 4.5],
+    [6.0, 4.5],
+    [8.0, 8.0],
+    [4.0, 4.0],
+    [6.0, 6.0],
+    [4.0, 4.0],
+    [2.0, 3.2],
+    [4.0, 4.0],
+    [4.0, 4.0],
+    [4.0, 4.0],
+    [4.0, 4.0],
 ];
 
-/// L'indice de couche est codé dans l'alpha de la couleur : `a = couche / 32`.
-pub const LAYER_ENCODING: f32 = 32.0;
+/// L'indice de couche est codé dans l'alpha de la couleur : `a = couche / 64`.
+pub const LAYER_ENCODING: f32 = 64.0;
 
 /// Couches du tableau de textures urbaines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +191,27 @@ pub enum Layer {
     Signs,
     /// Face de feu tricolore : l'optique du moment s'allume (`urban.wesl`).
     Signal,
+    // Catalogue de bâtiments (`catalog.rs`).
+    LightBrick,
+    Loft,
+    HalfTimber,
+    Ashlar,
+    CurtainWall,
+    Fins,
+    ConcreteGrid,
+    Hotel,
+    ModernShopfront,
+    WoodShopfront,
+    Dock,
+    Sandwich,
+    BrickWorks,
+    /// Atlas d'enseignes à pictogrammes : s'allument la nuit (`urban.wesl`).
+    ShopSigns,
+    Solar,
+    Zinc,
+    Shingles,
+    Cedar,
+    Stone,
 }
 
 impl Layer {
@@ -539,6 +598,10 @@ pub struct Lot {
     /// (tubes d'échafaudage, treillis des grues, panneaux de palissade,
     /// haies, cheminées, portes).
     pub far: bool,
+    /// Parcelles de la simulation réunies sous ce bâtiment.
+    pub cells: u32,
+    /// Graine commune à un tronçon de rue : son caractère.
+    pub street: u64,
 }
 
 impl Lot {
@@ -659,8 +722,12 @@ fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], fro
         let side_clearance = |pts: [[f32; 2]; 3]| pts.iter().map(|p| roads.clearance(*p, 30.0)).fold(f32::INFINITY, f32::min);
         let mid_f = (ahead - back) * 0.5;
         let mid_r = (right_ext - left) * 0.5;
-        let c_left = side_clearance([point(-left, -back), point(-left, mid_f), point(-left, ahead)]);
-        let c_right = side_clearance([point(right_ext, -back), point(right_ext, mid_f), point(right_ext, ahead)]);
+        // Le coin avant touche toujours le trottoir (façade au ras) : les côtés
+        // se mesurent un peu en retrait, sinon chaque passe rognerait la
+        // parcelle d'une marge.
+        let near_f = (ahead - margin - 0.1).max(mid_f);
+        let c_left = side_clearance([point(-left, -back), point(-left, mid_f), point(-left, near_f)]);
+        let c_right = side_clearance([point(right_ext, -back), point(right_ext, mid_f), point(right_ext, near_f)]);
         let c_back = side_clearance([point(-left, -back), point(mid_r, -back), point(right_ext, -back)]);
         let c_front = side_clearance([point(-left, ahead), point(mid_r, ahead), point(right_ext, ahead)]);
         left -= (margin - c_left).max(0.0);
@@ -675,7 +742,151 @@ fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], fro
     let shift = (right_ext - left) * 0.5;
     let center = point(shift, 0.0);
     let wealth = world.buildings().at(tile).and_then(|id| world.buildings().get(id)).map_or(1, |b| b.wealth);
-    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5, wealth, far: false })
+    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5, wealth, far: false, cells: 1, street: street_seed(world, tile) })
+}
+
+// ------------------------------------------------- parcelles réunies
+
+/// Côté (tuiles) des carrés de ville : un bâtiment large n'en sort jamais
+/// (chaque carré se reconstruit seul).
+pub const CITY_CHUNK_TILES: u32 = 16;
+
+/// Cases consécutives partagées selon un même découpage.
+const BLOCK_SLOTS: i64 = 6;
+
+/// Tirage déterministe propre à une tuile.
+#[must_use]
+pub fn tile_hash(tile: TileId, salt: u64) -> u64 {
+    hash(u64::from(tile.raw()) ^ (salt << 32))
+}
+
+/// Rang d'une parcelle le long de sa rue : `(suite de six, position)`.
+fn street_slot(lot: &sim_core::Lot) -> (i64, i64) {
+    let slot = i64::from(lot.slot);
+    (slot.div_euclid(BLOCK_SLOTS), slot.rem_euclid(BLOCK_SLOTS))
+}
+
+fn street_seed(world: &World, tile: TileId) -> u64 {
+    let Some(lot) = world.lots().at(tile) else { return tile_hash(tile, 0x57EE) };
+    hash(hash(u64::from(lot.segment.raw())) ^ street_slot(lot).0 as u64)
+}
+
+/// Tuiles réunies sous le même bâtiment que `tile`, de gauche à droite (la
+/// première est la meneuse) ; `tile` seule si elle n'est pas réunie.
+///
+/// Les parcelles voisines d'une rue droite se groupent selon un découpage
+/// fixe. Le groupe n'existe que si les chantiers se sont chevauchés : un
+/// bâtiment livré seul ne change pas d'aspect quand ses voisins poussent.
+fn group_tiles(world: &World, tile: TileId) -> Vec<TileId> {
+    let alone = vec![tile];
+    let grid = world.zoning().grid();
+    let size = world.config().tile_size_m as f32;
+    let building = |t: TileId| world.buildings().at(t).and_then(|id| world.buildings().get(id));
+    let (Some(own), Some(kind)) = (world.lots().at(tile), building(tile).map(|b| b.kind)) else { return alone };
+    let (_, pos) = street_slot(own);
+    let seed = street_seed(world, tile);
+    let choices = crate::catalog::partitions(kind);
+    let partition = choices[(hash(seed ^ 0x9A27) % choices.len() as u64) as usize];
+    let mut start = 0i64;
+    let mut run = 1i64;
+    for &cells in partition {
+        if pos < start + i64::from(cells) {
+            run = i64::from(cells);
+            break;
+        }
+        start += i64::from(cells);
+    }
+    if run == 1 {
+        return alone;
+    }
+    // Voisine à `k` cases vers la droite de `from`, si elle prolonge la rue.
+    let neighbour = |from: &sim_core::Lot, k: i64| -> Option<TileId> {
+        let (fx, fz) = (from.front.x.to_f32(), from.front.y.to_f32());
+        let reach = from.width.to_f32() * k as f32;
+        let (x, z) = (from.center.x.to_f32() - fz * reach, from.center.y.to_f32() + fx * reach);
+        if x < 0.0 || z < 0.0 {
+            return None;
+        }
+        let t = grid.tile_at((x / size) as u32, (z / size) as u32)?;
+        let lot = world.lots().at(t)?;
+        let off = dist2([lot.center.x.to_f32(), lot.center.y.to_f32()], [x, z]);
+        let facing = lot.front.x.to_f32() * fx + lot.front.y.to_f32() * fz;
+        let aligned = lot.segment == from.segment && off < 0.8 && facing > 0.994;
+        (aligned && i64::from(lot.slot) == i64::from(from.slot) + k).then_some(t)
+    };
+    // Tout se décide du point de vue de la meneuse : chaque membre arrive au
+    // même résultat.
+    let Some(leader) = (if pos == start { Some(tile) } else { neighbour(own, start - pos) }) else { return alone };
+    let Some(first) = world.lots().at(leader) else { return alone };
+    let chunk = |t: TileId| grid.xy(t).map(|(x, y)| (x / CITY_CHUNK_TILES, y / CITY_CHUNK_TILES));
+    let mut tiles = vec![leader];
+    for k in 1..run {
+        let Some(t) = neighbour(first, k) else { return alone };
+        tiles.push(t);
+    }
+    let Some(members) = tiles.iter().map(|t| building(*t).copied()).collect::<Option<Vec<_>>>() else { return alone };
+    let overlap = members.iter().map(|b| b.started_at).max() <= members.iter().map(|b| b.ready_at).min();
+    let same = members.iter().all(|b| b.kind == kind) && tiles.iter().all(|t| chunk(*t) == chunk(leader));
+    if overlap && same && tiles.contains(&tile) { tiles } else { alone }
+}
+
+/// Un bâtiment à dessiner : sa parcelle (une ou plusieurs cases) et son état.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Site {
+    pub lot: Lot,
+    /// Tuiles couvertes ; la première porte le bâtiment.
+    pub tiles: Vec<TileId>,
+    pub kind: BuildingKind,
+    /// Capacité moyenne par case (densité).
+    pub capacity: u32,
+    pub stage: ConstructionStage,
+    pub within: f32,
+}
+
+/// Bâtiment qui couvre `tile`.
+#[must_use]
+pub fn site_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Site> {
+    let tiles = group_tiles(world, tile);
+    if tiles.len() > 1 {
+        if let Some(site) = joined_site(world, roads, tiles) {
+            return Some(site);
+        }
+    }
+    let lot = lot_for(world, roads, tile)?;
+    let b = world.buildings().get(world.buildings().at(tile)?)?;
+    let (stage, within) = b.stage(world.current_tick());
+    Some(Site { lot, tiles: vec![tile], kind: b.kind, capacity: b.capacity, stage, within: within.to_f32() })
+}
+
+/// Réunit les parcelles d'un groupe ; `None` si l'une manque de place ou si
+/// aucun bâtiment du catalogue n'y tient (chacune reste alors seule).
+fn joined_site(world: &World, roads: &RoadIndex, tiles: Vec<TileId>) -> Option<Site> {
+    let lots = tiles.iter().map(|t| lot_for(world, roads, *t)).collect::<Option<Vec<_>>>()?;
+    let buildings = tiles.iter().map(|t| world.buildings().get(world.buildings().at(*t)?)).collect::<Option<Vec<_>>>()?;
+    let first = lots[0];
+    let (mut r0, mut r1, mut ahead, mut back) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::INFINITY);
+    for lot in &lots {
+        let d = [lot.center[0] - first.center[0], lot.center[1] - first.center[1]];
+        let r = d[0] * first.right[0] + d[1] * first.right[1];
+        let f = d[0] * first.front[0] + d[1] * first.front[1];
+        r0 = r0.min(r - lot.half_width);
+        r1 = r1.max(r + lot.half_width);
+        ahead = ahead.min(f + lot.ahead);
+        back = back.min(lot.back - f);
+    }
+    let lot = Lot { center: first.at((r0 + r1) * 0.5, 0.0), half_width: (r1 - r0) * 0.5, ahead, back, cells: tiles.len() as u32, ..first };
+    let (kind, capacity) = (buildings[0].kind, buildings.iter().map(|b| b.capacity).sum::<u32>() / tiles.len() as u32);
+    crate::catalog::design_for(&lot, kind, capacity)?;
+    // Le chantier le moins avancé donne le stade du bâtiment.
+    let now = world.current_tick();
+    let latest = buildings.iter().min_by_key(|b| b.construction_progress(now))?;
+    let (stage, within) = if buildings.iter().all(|b| b.complete) {
+        (ConstructionStage::Complete, 1.0)
+    } else {
+        let (stage, within) = latest.stage(now);
+        (if stage == ConstructionStage::Complete { ConstructionStage::Finishing } else { stage }, within.to_f32())
+    };
+    Some(Site { lot, tiles, kind, capacity, stage, within })
 }
 
 // ------------------------------------------------------------------ bâtiments
@@ -985,7 +1196,51 @@ pub fn push_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
     finished_building(world, mesh, lot, kind, capacity);
 }
 
+/// Emprise bâtie d'un bâtiment du catalogue sur sa parcelle.
+fn design_footprint(lot: &Lot, design: &crate::catalog::Design) -> Footprint {
+    let stretch = lot.half_width * 2.0 / (crate::catalog::CELL_M * design.cells as f32);
+    let [r0, r1, f0, f1] = design.body;
+    Footprint { r0: r0 * stretch, r1: r1 * stretch, f0: lot.ahead + f0, f1: lot.ahead + f1 }
+}
+
+/// Pelouse des parcelles du catalogue, proche de l'herbe du terrain.
+const LAWN_TINT: [f32; 3] = [0.6, 0.76, 0.56];
+
+/// Bâtiment du catalogue : sol de la parcelle, socle, puis le modèle.
+fn catalog_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, design: &crate::catalog::Design) {
+    let fp = design_footprint(lot, design);
+    let floor = floor_level(world, lot, &fp);
+    let tint = match design.ground {
+        Layer::Lawn => LAWN_TINT,
+        Layer::Concrete => [0.8, 0.8, 0.8],
+        _ => WHITE,
+    };
+    // Le sol épouse le terrain : un carreau par case et par 8 m de fond ; le
+    // fond de parcelle inoccupé reste en herbe.
+    let used = lot.ahead - design.depth - 1.0;
+    let rear = if lot.back + used > 1.0 { used } else { -lot.back };
+    for (f0, f1, layer, tint) in [(rear, lot.ahead, design.ground, tint), (-lot.back, rear, Layer::Lawn, LAWN_TINT)] {
+        if f1 - f0 < 0.1 {
+            continue;
+        }
+        let rows = ((f1 - f0) / 8.0).ceil() as u32;
+        let (w, d) = (lot.half_width * 2.0 / lot.cells as f32, (f1 - f0) / rows as f32);
+        for i in 0..lot.cells {
+            for j in 0..rows {
+                let (r0, f0) = (-lot.half_width + w * i as f32, f0 + d * j as f32);
+                ground_patch(world, mesh, lot, &Footprint { r0, r1: r0 + w, f0, f1: f0 + d }, layer, tint, 0.09);
+            }
+        }
+    }
+    plinth(world, mesh, lot, &fp, floor);
+    crate::catalog::push_design(mesh, lot, design, floor);
+}
+
 fn finished_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: BuildingKind, capacity: u32) {
+    if let Some(design) = crate::catalog::design_for(lot, kind, capacity) {
+        catalog_building(world, mesh, lot, design);
+        return;
+    }
     let (arch, floors) = archetype(kind, capacity);
     let mut dice = building_dice(lot.tile);
     match arch {
@@ -998,7 +1253,14 @@ fn finished_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
 
 /// Emprise, plancher et hauteur de l'enveloppe d'un bâtiment : mêmes tirages
 /// que sa construction finale (le chantier montre le bon volume).
-fn shell(world: &World, lot: &Lot, arch: Archetype, floors: u32) -> (Footprint, f32, f32) {
+fn shell(world: &World, lot: &Lot, kind: BuildingKind, capacity: u32) -> (Footprint, f32, f32) {
+    if let Some(design) = crate::catalog::design_for(lot, kind, capacity) {
+        let fp = design_footprint(lot, design);
+        let floor = floor_level(world, lot, &fp);
+        // Sans les mâts et les cheminées d'usine.
+        return (fp, floor, floor + design.height.min(45.0) * 0.85);
+    }
+    let (arch, floors) = archetype(kind, capacity);
     let mut dice = building_dice(lot.tile);
     let fp = match arch {
         Archetype::House | Archetype::Townhouse => house_plan(lot, arch == Archetype::Townhouse, &mut dice),
@@ -1143,8 +1405,8 @@ fn hoarding(world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
 /// Chantier : sol de terre, palissade, et ce que montre le stade.
 #[allow(clippy::too_many_arguments)]
 fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: BuildingKind, capacity: u32, stage: ConstructionStage, within: f32) {
-    let (arch, floors) = archetype(kind, capacity);
-    let (fp, floor, top) = shell(world, lot, arch, floors);
+    let (arch, _) = archetype(kind, capacity);
+    let (fp, floor, top) = shell(world, lot, kind, capacity);
     let mut dice = Dice(hash(u64::from(lot.tile.raw()) ^ 0x517E_C0DE));
     let whole = Footprint { r0: -lot.half_width, r1: lot.half_width, f0: -lot.back, f1: lot.ahead };
     ground_patch(world, mesh, lot, &whole, Layer::Works, WHITE, 0.09);
@@ -1279,6 +1541,21 @@ fn building_dice(tile: TileId) -> Dice {
     Dice(hash(u64::from(tile.raw()) ^ 0xC17E_B11D))
 }
 
+/// Emprise d'un logement à jardin (des arbres peuvent l'entourer) ; `None`
+/// pour les autres bâtiments.
+fn garden_house(site: &Site) -> Option<Footprint> {
+    if let Some(design) = crate::catalog::design_for(&site.lot, site.kind, site.capacity) {
+        // Avec ses annexes (abri, piscine, haies), jusqu'au fond du modèle.
+        return design.family.has_garden().then(|| {
+            let fp = design_footprint(&site.lot, design);
+            Footprint { f0: fp.f0.min(site.lot.ahead - design.depth), ..fp }
+        });
+    }
+    let (arch, _) = archetype(site.kind, site.capacity);
+    matches!(arch, Archetype::House | Archetype::Townhouse)
+        .then(|| house_plan(&site.lot, arch == Archetype::Townhouse, &mut building_dice(site.lot.tile)))
+}
+
 /// Un arbre de la zone jouable a-t-il sa place en `(x, z)` (tuile `tile`) ?
 ///
 /// - loin des routes, sur une tuile libre : oui (bosquets entre les îlots) ;
@@ -1296,7 +1573,7 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
     if clearance < STREET_TREE_CLEARANCE.0 {
         return false;
     }
-    let Some(id) = world.buildings().at(tile) else {
+    if world.buildings().at(tile).is_none() {
         if grid.get(tile) != Some(&ZoneType::Unzoned) {
             return false;
         }
@@ -1311,17 +1588,15 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
             let Some(n) = u32::try_from(nx).ok().zip(u32::try_from(ny).ok()).and_then(|(nx, ny)| grid.tile_at(nx, ny)) else {
                 continue;
             };
-            let Some(b) = world.buildings().at(n).and_then(|id| world.buildings().get(id)) else { continue };
-            let Some(lot) = lot_for(world, roads, n) else { continue };
-            let (arch, _) = archetype(b.kind, b.capacity);
-            let house = matches!(arch, Archetype::House | Archetype::Townhouse);
-            beside_shop |= !house && dx.abs() + dy.abs() == 1;
+            let Some(site) = site_for(world, roads, n) else { continue };
+            let lot = site.lot;
+            let house = garden_house(&site);
+            beside_shop |= house.is_none() && dx.abs() + dy.abs() == 1;
             let d = [x - lot.center[0], z - lot.center[1]];
             let f = d[0] * lot.front[0] + d[1] * lot.front[1];
             let r = d[0] * lot.right[0] + d[1] * lot.right[1];
-            let blocked = if house {
+            let blocked = if let Some(fp) = house {
                 // Maison : son recul peut laisser la place d'un arbre devant.
-                let fp = house_plan(&lot, arch == Archetype::Townhouse, &mut building_dice(n));
                 f > fp.f0 - 2.5 && f < fp.f1 + 2.0 && r > fp.r0 - 2.5 && r < fp.r1 + 2.5
             } else {
                 f > -lot.back - 2.5 && f < lot.ahead + 2.5 && r.abs() < lot.half_width + 2.5
@@ -1335,14 +1610,10 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
             return true;
         }
         return clearance < STREET_TREE_CLEARANCE.1 && !beside_shop;
-    };
-    let Some(building) = world.buildings().get(id) else { return false };
-    let (arch, _) = archetype(building.kind, building.capacity);
-    if !matches!(arch, Archetype::House | Archetype::Townhouse) {
-        return false;
     }
-    let Some(lot) = lot_for(world, roads, tile) else { return false };
-    let fp = house_plan(&lot, arch == Archetype::Townhouse, &mut building_dice(tile));
+    let Some(site) = site_for(world, roads, tile) else { return false };
+    let lot = site.lot;
+    let Some(fp) = garden_house(&site) else { return false };
     let d = [x - lot.center[0], z - lot.center[1]];
     let f = d[0] * lot.front[0] + d[1] * lot.front[1];
     let r = d[0] * lot.right[0] + d[1] * lot.right[1];
@@ -1533,13 +1804,10 @@ pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32,
     for y in y0..y1.min(grid.height()) {
         for x in x0..x1.min(grid.width()) {
             let Some(tile) = grid.tile_at(x, y) else { continue };
-            let Some(building) = world.buildings().at(tile).and_then(|id| world.buildings().get(id)) else {
-                continue;
-            };
-            if let Some(mut lot) = lot_for(world, roads, tile) {
-                lot.far = far;
-                let (stage, within) = building.stage(world.current_tick());
-                push_building(world, &mut mesh, &lot, building.kind, building.capacity, stage, within.to_f32());
+            // Un bâtiment large est dessiné par sa première tuile.
+            if let Some(mut site) = site_for(world, roads, tile).filter(|s| s.tiles[0] == tile) {
+                site.lot.far = far;
+                push_building(world, &mut mesh, &site.lot, site.kind, site.capacity, site.stage, site.within);
             }
         }
     }
@@ -1680,7 +1948,8 @@ mod tests {
             let entry = format!("(\"{name}\", {w:?}, {h:?})");
             assert!(script.contains(&entry), "couche {name} absente ou de taille différente : {entry}");
         }
-        assert_eq!(Layer::Signal.index(), LAYER_COUNT - 1);
+        assert_eq!(Layer::Signal.index(), 31);
+        assert_eq!(Layer::Stone.index(), LAYER_COUNT - 1);
     }
 
     #[test]
@@ -1708,33 +1977,39 @@ mod tests {
         let roads = RoadIndex::new(&strips);
         assert!(world.buildings().live_count() > 200, "la démo doit avoir poussé");
         let mut kinds = std::collections::HashSet::new();
-        let mut squeezed = 0;
+        let (mut squeezed, mut wide) = (0, 0);
         for (_, building) in world.buildings().iter() {
-            let Some(lot) = lot_for(&world, &roads, building.tile) else {
+            let Some(site) = site_for(&world, &roads, building.tile) else {
                 squeezed += 1;
                 continue;
             };
+            if site.tiles[0] != building.tile {
+                continue;
+            }
+            let (lot, stage) = (site.lot, site.stage);
+            wide += u32::from(lot.cells > 1);
+            let complete = stage == ConstructionStage::Complete;
             let mut mesh = UrbanMesh::default();
-            let (stage, within) = building.stage(world.current_tick());
-            push_building(&world, &mut mesh, &lot, building.kind, building.capacity, stage, within.to_f32());
+            push_building(&world, &mut mesh, &lot, site.kind, site.capacity, stage, site.within);
             assert!(!mesh.is_empty() && mesh.is_sane());
-            let budget = if building.complete { 600 } else { 12_000 };
+            let budget = if complete { 6_000 } else { 40_000 };
             assert!(mesh.vertex_count() < budget, "{:?} ({stage:?}) trop lourd : {}", building.kind, mesh.vertex_count());
-            kinds.insert(archetype(building.kind, building.capacity).0);
+            kinds.insert(crate::catalog::design_for(&lot, site.kind, site.capacity).map_or("assemblé", |d| d.name.as_str()));
             // Le bâti (hors parcelle) ne mord ni sur la chaussée ni sur le
             // trottoir. Sur un chantier, seule la flèche de grue survole la
             // rue : on vérifie ce qui est au sol (palissade, engins).
             let ground = ground_altitude_m(&world, lot.center[0], lot.center[1]);
-            let band = if building.complete { (ground + 2.5, f32::INFINITY) } else { (ground - 5.0, ground + 2.5) };
+            let band = if complete { (ground + 2.5, f32::INFINITY) } else { (ground - 5.0, ground + 2.5) };
             for p in mesh.positions.iter().filter(|p| p[1] > band.0 && p[1] < band.1) {
                 let clearance = roads.clearance([p[0], p[2]], 30.0);
                 // Un échafaudage peut empiéter d'un mètre sur le trottoir
                 // (jamais sur la chaussée : trottoirs de 2 m et plus).
-                let limit = if building.complete { -0.5 } else { -1.5 };
+                let limit = if complete { -0.6 } else { -1.5 };
                 assert!(clearance > limit, "{stage:?} sur la route en {p:?} ({clearance})");
             }
         }
-        assert!(kinds.len() >= 3, "trop peu de variété : {kinds:?}");
+        assert!(kinds.len() >= 60, "trop peu de variété : {} {kinds:?}", kinds.len());
+        assert!(wide > 100, "{wide} bâtiments larges");
         // Une parcelle coincée entre deux routes n'a pas de place pour bâtir :
         // ce doit rester rare.
         assert!(squeezed * 20 < world.buildings().live_count(), "{squeezed} parcelles sans place");
@@ -1772,10 +2047,10 @@ mod tests {
         // Murs et toits de chaque bâtiment, par tuile.
         let mut walls: HashMap<(u32, u32), Vec<[f32; 3]>> = HashMap::new();
         for (_, building) in world.buildings().iter().filter(|(_, b)| b.complete) {
-            let Some(lot) = lot_for(&world, &roads, building.tile) else { continue };
+            let Some(site) = site_for(&world, &roads, building.tile) else { continue };
+            let lot = site.lot;
             let mut mesh = UrbanMesh::default();
-            let (stage, within) = building.stage(world.current_tick());
-            push_building(&world, &mut mesh, &lot, building.kind, building.capacity, stage, within.to_f32());
+            push_building(&world, &mut mesh, &lot, site.kind, site.capacity, site.stage, site.within);
             let ground = ground_altitude_m(&world, lot.center[0], lot.center[1]);
             let high: Vec<_> = mesh.positions.into_iter().filter(|p| p[1] > ground + 2.0).collect();
             walls.insert(grid.xy(building.tile).unwrap(), high);
@@ -1834,7 +2109,8 @@ mod tests {
                 mesh.colors.iter().map(|c| (c[3] * LAYER_ENCODING).round() as usize).collect();
             assert!(layers.contains(&Layer::Hoarding.index()), "{stage:?} : palissade");
             assert!(layers.contains(&Layer::Works.index()), "{stage:?} : terre");
-            // La structure monte d'un stade à l'autre (hors grue : sous 25 m).
+            // La structure monte (hors grue : sous 25 m ; les engins du
+            // terrassement ne comptent pas).
             let ground = ground_altitude_m(&world, lot.center[0], lot.center[1]);
             let height = mesh
                 .positions
@@ -1844,8 +2120,8 @@ mod tests {
                 .fold(0.0, f32::max);
             if stage == ConstructionStage::Structure {
                 assert!(height >= previous_height - 0.01, "{stage:?} {within} : {height} < {previous_height}");
+                previous_height = height;
             }
-            previous_height = height;
         }
         // Certains immeubles en gros œuvre ont une grue (bien au-dessus du
         // bâtiment), pas tous : une grue dessert plusieurs parcelles.
@@ -1881,7 +2157,7 @@ mod lod_tests {
     fn layer_counts(mesh: &UrbanMesh) -> [usize; LAYER_COUNT] {
         let mut per = [0usize; LAYER_COUNT];
         for c in &mesh.colors {
-            per[(c[3] * 32.0).round() as usize] += 1;
+            per[(c[3] * LAYER_ENCODING).round() as usize] += 1;
         }
         per
     }

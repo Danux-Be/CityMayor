@@ -2,7 +2,7 @@
 //
 // Une seule texture-tableau (`urban::LAYER_NAMES`, rendue par Blender). Par
 // sommet : uv = coordonnées en répétitions de la couche, couleur RGB = teinte
-// (variété des enduits, bardages, tuiles), alpha = indice de couche / 32.
+// (variété des enduits, bardages, tuiles), alpha = indice de couche / 64.
 //
 // La nuit (`params.lighting.x`), les vitres s'allument — pas toutes : chaque
 // fenêtre tire au sort son état d'après sa position, et le tirage change de
@@ -53,6 +53,13 @@ const LAYER_INDUSTRIAL: i32 = 9;
 const LAYER_DOOR: i32 = 19;
 const LAYER_LAMP: i32 = 26;
 const LAYER_SIGNAL: i32 = 31;
+const LAYER_CURTAIN: i32 = 36;
+const LAYER_CONCRETE_GRID: i32 = 38;
+const LAYER_MODERN_SHOP: i32 = 40;
+const LAYER_WOOD_SHOP: i32 = 41;
+const LAYER_DOCK: i32 = 42;
+const LAYER_SIGNS: i32 = 45;
+const LAYER_SOLAR: i32 = 46;
 
 fn hash(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
@@ -65,7 +72,7 @@ fn fragment(
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
-    let layer = i32(round(in.color.a * 32.0));
+    let layer = i32(round(in.color.a * 64.0));
     let texel = textureSample(layers, layers_sampler, in.uv, layer).rgb;
     let detail = textureSample(details, details_sampler, in.uv, layer).rgb;
     let albedo = texel * in.color.rgb;
@@ -86,20 +93,23 @@ fn fragment(
     if (night > 0.001) {
         if (layer == LAYER_LAMP) {
             emissive = vec3<f32>(1.0, 0.78, 0.5) * 40.0;
-        } else if (in.world_normal.y < 0.5) {
+        } else if (layer == LAYER_SIGNS) {
+            // Enseignes lumineuses : le pictogramme clair domine.
+            emissive = texel * 3.0;
+        } else if (layer != LAYER_SOLAR && in.world_normal.y < 0.5) {
             // Une « fenêtre » = une case de 1,5 m × 3 m de la façade.
             let cell = floor(in.world_position.xyz / vec3<f32>(1.5, 3.0, 1.5));
             let epoch = floor(params.lighting.y / 45.0 + hash(cell) * 7.0);
             let roll = hash(cell + vec3<f32>(epoch * 0.37, 0.0, 0.0));
             var chance = 0.45;
             var tint = vec3<f32>(1.0, 0.72, 0.42);
-            if (layer == LAYER_SHOPFRONT) {
+            if (layer == LAYER_SHOPFRONT || layer == LAYER_MODERN_SHOP || layer == LAYER_WOOD_SHOP) {
                 chance = 0.9;
                 tint = vec3<f32>(1.0, 0.88, 0.7);
-            } else if (layer == LAYER_OFFICE) {
+            } else if (layer == LAYER_OFFICE || (layer >= LAYER_CURTAIN && layer <= LAYER_CONCRETE_GRID)) {
                 chance = 0.6;
                 tint = vec3<f32>(0.85, 0.92, 1.0);
-            } else if (layer == LAYER_INDUSTRIAL || layer == LAYER_DOOR) {
+            } else if (layer == LAYER_INDUSTRIAL || layer == LAYER_DOOR || layer == LAYER_DOCK) {
                 chance = 0.3;
                 tint = vec3<f32>(0.95, 0.9, 0.75);
             } else if (layer == LAYER_APARTMENT) {

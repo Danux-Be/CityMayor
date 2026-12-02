@@ -358,7 +358,7 @@ struct Handles {
 
 /// Côté d'un morceau de ville (tuiles) : un maillage par morceau, reconstruit
 /// seulement quand ses bâtiments changent.
-const CITY_CHUNK_TILES: u32 = 16;
+use urban::CITY_CHUNK_TILES;
 
 /// Morceaux de ville reconstruits au plus par passage de `refresh_city`.
 const CITY_REBUILD_BUDGET: usize = 6;
@@ -1073,6 +1073,7 @@ fn urban_layers() -> Image {
         "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
         "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
         "30_panneaux", "31_feux",
+        "32_brique_claire", "33_loft", "34_colombage", "35_pierre_taille", "36_mur_rideau", "37_lames", "38_beton_grille", "39_hotel", "40_vitrine_moderne", "41_vitrine_bois", "42_quai", "43_sandwich", "44_usine_brique", "45_enseignes", "46_solaire", "47_zinc", "48_bardeaux", "49_cedre", "50_pierre",
     );
     texture_array("urban_layers", &SOURCES, &urban::LAYER_NAMES)
 }
@@ -1094,6 +1095,7 @@ fn urban_detail_layers() -> Image {
         "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
         "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
         "30_panneaux", "31_feux",
+        "32_brique_claire", "33_loft", "34_colombage", "35_pierre_taille", "36_mur_rideau", "37_lames", "38_beton_grille", "39_hotel", "40_vitrine_moderne", "41_vitrine_bois", "42_quai", "43_sandwich", "44_usine_brique", "45_enseignes", "46_solaire", "47_zinc", "48_bardeaux", "49_cedre", "50_pierre",
     );
     texture_array("urban_detail", &SOURCES, &urban::LAYER_NAMES)
 }
