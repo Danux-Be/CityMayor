@@ -35,6 +35,7 @@ crates/
     grid.rs                   grille dense row-major (toutes les couches partagent TileId)
     terrain.rs                heightmap cm, constructibilité par pente
     relief.rs                 érosion, affluents, part constructible garantie
+    paint.rs                  peinture du sol : plan d'un geste, annulation
     terraform.rs              terrassement : plan d'un geste, verrous, coût
     resources.rs, climate.rs  ressources naturelles, saisons et neige
     water.rs, dam.rs          surface de l'eau par tuile, crues, barrages

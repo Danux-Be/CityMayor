@@ -151,6 +151,7 @@ mod tests {
         keys.extend(sim_core::BrushKind::ALL.iter().map(|k| k.message_key()));
         keys.extend(sim_core::LandError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::Season::ALL.iter().map(|s| s.message_key()));
+        keys.extend(sim_core::Surface::ALL.iter().map(|s| s.message_key()));
         keys.extend(sim_core::Resource::ALL.iter().map(|r| r.message_key()));
         keys.extend(sim_core::DamError::ALL.iter().map(|e| e.message_key()));
         keys.push(CommandError::NotOwned.message_key());
@@ -170,6 +171,7 @@ mod tests {
             Tool::Bulldoze,
             Tool::Land,
             Tool::Dam,
+            Tool::Paint { surface: None, radius_m: 16 },
             Tool::Terrain { kind: sim_core::BrushKind::Raise, radius_m: 32, strength: 1 },
             Tool::Terrain { kind: sim_core::BrushKind::Level, radius_m: 32, strength: 1 },
             Tool::Terrain { kind: sim_core::BrushKind::Slope, radius_m: 32, strength: 1 },

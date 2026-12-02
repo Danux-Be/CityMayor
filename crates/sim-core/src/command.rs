@@ -119,6 +119,8 @@ pub enum Command {
     SetTaxes { residential_percent: u8, business_percent: u8 },
     /// Terrassement : un geste de pinceau complet.
     Terraform { stroke: TerrainStroke },
+    /// Peint le sol (ou le rend naturel).
+    Paint { stroke: crate::paint::PaintStroke },
     /// Achète une parcelle voisine du territoire.
     BuyLand { column: u32, row: u32 },
     /// Barrage en travers d'une rivière, d'une rive à l'autre.

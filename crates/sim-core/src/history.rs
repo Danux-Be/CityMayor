@@ -31,6 +31,8 @@ pub struct HeightChange {
 pub enum Change {
     /// Terrassement.
     Heights(Vec<HeightChange>),
+    /// Peinture du sol.
+    Paint(Vec<crate::paint::PaintChange>),
 }
 
 /// Un geste du joueur.

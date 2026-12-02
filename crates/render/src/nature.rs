@@ -32,11 +32,11 @@ pub const ZENITH_COLOR: [f32; 3] = [0.30, 0.50, 0.80];
 pub const SKY_RADIUS_M: f32 = 60_000.0;
 
 /// Les six couches du sol, dans l'ordre du tableau de textures.
-pub const LAYER_COUNT: usize = 6;
+pub const LAYER_COUNT: usize = 8;
 /// Taille d'une répétition de texture au sol, en mètres, par couche.
-pub const LAYER_SCALE_M: [f32; LAYER_COUNT] = [55.0, 38.0, 16.0, 42.0, 22.0, 70.0];
+pub const LAYER_SCALE_M: [f32; LAYER_COUNT] = [55.0, 38.0, 16.0, 42.0, 22.0, 70.0, 9.0, 7.0];
 /// Noms des couches (même ordre que les textures embarquées).
-pub const LAYER_NAMES: [&str; LAYER_COUNT] = ["prairie", "herbe sèche", "sous-bois", "roche", "sable", "neige"];
+pub const LAYER_NAMES: [&str; LAYER_COUNT] = ["prairie", "herbe sèche", "sous-bois", "roche", "sable", "neige", "terre", "gravier"];
 
 // ------------------------------------------------------------- relief
 
@@ -185,6 +185,8 @@ pub struct GroundChunk {
     pub colors: Vec<[f32; 4]>,
     /// Poids des couches 4..6 (sable, neige).
     pub uvs: Vec<[f32; 2]>,
+    /// Poids des couches 6..8 (terre, gravier).
+    pub uvs_b: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
 }
 
@@ -405,32 +407,101 @@ pub fn axis_coordinates(tiles: u32, tile: f32, extent: f32) -> Vec<f32> {
     coords
 }
 
-/// Poids des six couches pour un point du sol.
+/// Biome d'une carte : ce que son climat fait au sol et à la forêt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Biome {
+    /// Part d'herbe sèche ajoutée loin de l'eau.
+    pub dry: f32,
+    /// Part de résineux en plaine, et part de pins parmi eux.
+    pub conifers: f32,
+    pub pines: f32,
+    /// Teinte de l'herbe et des sous-bois.
+    pub tint: [f32; 3],
+    /// Altitude (m) où la roche et l'herbe rase gagnent.
+    pub alpine_m: f32,
+}
+
+impl Biome {
+    const TEMPERATE: Self = Self { dry: 0.0, conifers: 0.30, pines: 0.4, tint: [1.0; 3], alpine_m: 300.0 };
+    const BOREAL: Self = Self { dry: 0.12, conifers: 0.72, pines: 0.25, tint: [0.90, 0.97, 0.95], alpine_m: 140.0 };
+    const MEDITERRANEAN: Self = Self { dry: 0.22, conifers: 0.5, pines: 0.95, tint: [1.06, 1.03, 0.86], alpine_m: 420.0 };
+
+    /// Déduit de la température moyenne ; sans climat : tempéré.
+    #[must_use]
+    pub fn of(world: &World) -> Self {
+        match world.climate().map(|c| c.params().mean_dc) {
+            Some(mean) if mean < 60 => Self::BOREAL,
+            Some(mean) if mean >= 140 => Self::MEDITERRANEAN,
+            _ => Self::TEMPERATE,
+        }
+    }
+}
+
+/// Poids des couches pour un point du sol.
 #[must_use]
-pub fn splat_weights(altitude_m: f32, above_water_m: f32, normal_y: f32, forest: f32, x: f32, z: f32) -> [f32; LAYER_COUNT] {
+pub fn splat_weights(biome: &Biome, altitude_m: f32, above_water_m: f32, normal_y: f32, forest: f32, x: f32, z: f32) -> [f32; LAYER_COUNT] {
     let slope = 1.0 - normal_y.clamp(0.0, 1.0); // 0 plat, ~0,29 à 45°
     let n1 = noise2(x * 0.004, z * 0.004);
     let n2 = noise2(x * 0.0011 + 17.0, z * 0.0011 - 5.0);
+    let n3 = noise2(x * 0.021 - 31.0, z * 0.021 + 8.0);
 
     let snow_line = 1_420.0 + n1 * 260.0;
     let snow = smoothstep(snow_line, snow_line + 160.0, altitude_m) * (1.0 - smoothstep(0.30, 0.50, slope));
-    let rock = smoothstep(0.16, 0.34, slope).max(smoothstep(1_250.0, 1_650.0, altitude_m) * 0.75);
+    // La roche affleure plus tôt là où le bruit l'aide : pas de limite nette.
+    let outcrop = (n3 - 0.5) * 0.05;
+    let rock = smoothstep(0.15 + outcrop, 0.31 + outcrop, slope).max(smoothstep(1_250.0, 1_650.0, altitude_m) * 0.75);
+    // Éboulis : gravier au pied de la roche.
+    let scree = smoothstep(0.07, 0.14, slope) * (1.0 - smoothstep(0.18, 0.30, slope)) * smoothstep(0.50, 0.95, n3) * smoothstep(15.0, 60.0, altitude_m);
     // Sable : berges et fonds seulement (la ville borde le fleuve à 1–3 m).
-    let sand = 1.0 - smoothstep(0.35, 1.2, above_water_m);
-    let dry = (smoothstep(0.60, 0.85, n2) * 0.7 + smoothstep(300.0, 1_000.0, altitude_m) * 0.5).min(1.0);
+    let shore = 1.0 - smoothstep(0.35, 1.2 + (n3 - 0.5) * 0.7, above_water_m);
+    // Galets sur les rives en pente, en plaques ailleurs.
+    let pebbles = (smoothstep(0.01, 0.05, slope) * 0.6 + smoothstep(0.55, 0.8, n1) * 0.7).min(1.0);
+    // Près de l'eau, l'herbe reste verte.
+    let parched = smoothstep(1.5, 14.0, above_water_m);
+    let dry = (smoothstep(0.60 - biome.dry, 0.85 - biome.dry * 0.6, n2) * (0.7 + biome.dry * 0.5) * (0.3 + 0.7 * parched)
+        + smoothstep(biome.alpine_m, biome.alpine_m * 3.3, altitude_m) * 0.5)
+        .min(1.0);
+    // Terre nue : petites plaques dans l'herbe sèche et sur les talus doux.
+    let bare = smoothstep(0.74, 0.92, n3) * (0.15 + 0.5 * dry + smoothstep(0.03, 0.10, slope) * 0.35);
 
     let mut rest = 1.0;
-    let w_snow = snow;
-    rest *= 1.0 - snow;
-    let w_rock = rock * rest;
-    rest *= 1.0 - rock;
-    let w_sand = sand * rest;
-    rest *= 1.0 - sand;
-    let w_forest = forest * 0.9 * rest;
-    rest -= w_forest;
-    let w_dry = dry * rest;
-    let w_lush = rest - w_dry;
-    [w_lush.max(0.0), w_dry, w_forest, w_rock, w_sand, w_snow]
+    let mut take = |share: f32| {
+        let part = share.clamp(0.0, 1.0) * rest;
+        rest -= part;
+        part
+    };
+    let w_snow = take(snow);
+    let w_rock = take(rock);
+    let w_shore = take(shore);
+    let w_scree = take(scree * 0.6);
+    let w_forest = take(forest * 0.9);
+    let w_bare = take(bare);
+    let w_dry = take(dry);
+    let w_lush = rest;
+    [w_lush, w_dry, w_forest, w_rock, w_shore * (1.0 - pebbles), w_snow, w_bare, w_scree + w_shore * pebbles]
+}
+
+/// Couche d'un revêtement peint.
+const fn surface_layer(surface: sim_core::Surface) -> usize {
+    use sim_core::Surface as S;
+    match surface {
+        S::Meadow => 0,
+        S::DryGrass => 1,
+        S::ForestFloor => 2,
+        S::Rock => 3,
+        S::Sand => 4,
+        S::Soil => 6,
+        S::Gravel => 7,
+    }
+}
+
+/// Revêtement peint au point (m), s'il y en a un.
+fn painted(world: &World, x: f32, z: f32) -> Option<sim_core::Surface> {
+    let tile = world.config().tile_size_m as f32;
+    if x < 0.0 || z < 0.0 {
+        return None;
+    }
+    world.paint().get_xy((x / tile) as u32, (z / tile) as u32).copied().flatten()
 }
 
 /// Sol complet (zone jouable + décor), découpé en morceaux de
@@ -441,6 +512,7 @@ pub fn splat_weights(altitude_m: f32, above_water_m: f32, normal_y: f32, forest:
 pub fn ground_chunks(world: &World, chunk_cells: usize, carve: Option<&RoadCarve>, only: &dyn Fn([f32; 4]) -> bool) -> Vec<GroundChunk> {
     let tile = world.config().tile_size_m as f32;
     let terrain = world.terrain();
+    let biome = Biome::of(world);
     let xs = axis_coordinates(terrain.width(), tile, DECOR_EXTENT_M);
     let zs = axis_coordinates(terrain.height(), tile, DECOR_EXTENT_M);
     let (nx, nz) = (xs.len(), zs.len());
@@ -487,11 +559,16 @@ pub fn ground_chunks(world: &World, chunk_cells: usize, carve: Option<&RoadCarve
                     let (x, z, y) = (xs[i], zs[j], height(i, j));
                     let n = normal(i, j);
                     let forest = forest_density(world, x, z, y) * smoothstep(0.86, 0.94, n[1]);
-                    let w = splat_weights(y, above_water_m(world, x, z, y), n[1], forest, x, z);
+                    let mut w = splat_weights(&biome, y, above_water_m(world, x, z, y), n[1], forest, x, z);
+                    if let Some(surface) = painted(world, x, z) {
+                        w = [0.0; LAYER_COUNT];
+                        w[surface_layer(surface)] = 1.0;
+                    }
                     chunk.positions.push([x, y, z]);
                     chunk.normals.push(n);
                     chunk.colors.push([w[0], w[1], w[2], w[3]]);
                     chunk.uvs.push([w[4], w[5]]);
+                    chunk.uvs_b.push([w[6], w[7]]);
                 }
             }
             for j in 0..(j1 - j0) {
@@ -847,6 +924,7 @@ pub fn spots_center(spots: &[TreeSpot]) -> [f32; 3] {
 /// de forêt. `spacing_at` renvoie l'espacement local (ou `None` : interdit).
 fn plant(world: &World, region: Region, spacing_at: impl Fn(f32, f32) -> Option<f32>) -> Vec<TreeSpot> {
     let mut spots = Vec::new();
+    let biome = Biome::of(world);
     let base = 8.0f32;
     let mut gz = (region.z0 / base).floor() as i64;
     while (gz as f32) * base < region.z1 {
@@ -889,9 +967,9 @@ fn plant(world: &World, region: Region, spacing_at: impl Fn(f32, f32) -> Option<
             // Essence : les résineux gagnent avec l'altitude, les bouleaux
             // aiment les berges, les chênes la plaine.
             let pick = hash3(ix, iz, 5);
-            let conifer_share = 0.30 + smoothstep(250.0, 900.0, y) * 0.65;
+            let conifer_share = biome.conifers + smoothstep(biome.alpine_m * 0.8, biome.alpine_m * 3.0, y) * (0.95 - biome.conifers);
             let species = if pick < conifer_share {
-                if hash3(ix, iz, 8) < 0.6 { Species::Spruce } else { Species::Pine }
+                if hash3(ix, iz, 8) < 1.0 - biome.pines { Species::Spruce } else { Species::Pine }
             } else if hash3(ix, iz, 8) < 0.25 + (1.0 - smoothstep(2.0, 12.0, y)) * 0.5 {
                 Species::Birch
             } else {
@@ -1327,15 +1405,38 @@ mod tests {
     #[test]
     fn splat_weights_sum_to_one_and_follow_nature() {
         for (alt, ny, forest) in [(0.0, 1.0, 0.0), (5.0, 1.0, 0.8), (40.0, 0.6, 0.0), (2_000.0, 0.98, 0.0), (300.0, 0.97, 0.0)] {
-            let w = splat_weights(alt, alt, ny, forest, 123.0, 456.0);
+            let w = splat_weights(&Biome::TEMPERATE, alt, alt, ny, forest, 123.0, 456.0);
             let sum: f32 = w.iter().sum();
             assert!((sum - 1.0).abs() < 1e-4, "somme {sum} pour {alt} m");
             assert!(w.iter().all(|v| *v >= 0.0));
         }
-        assert!(splat_weights(0.0, 0.0, 1.0, 0.0, 0.0, 0.0)[4] > 0.9, "rivage en sable");
-        assert!(splat_weights(40.0, 40.0, 0.6, 0.0, 0.0, 0.0)[3] > 0.9, "falaise en roche");
-        assert!(splat_weights(2_000.0, 2_000.0, 0.98, 0.0, 0.0, 0.0)[5] > 0.9, "sommet enneigé");
-        assert!(splat_weights(5.0, 5.0, 1.0, 0.8, 0.0, 0.0)[2] > 0.5, "sous-bois en forêt");
+        let shore = splat_weights(&Biome::TEMPERATE, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0);
+        assert!(shore[4] + shore[7] > 0.9, "rivage en sable ou galets");
+        assert!(splat_weights(&Biome::TEMPERATE, 40.0, 40.0, 0.6, 0.0, 0.0, 0.0)[3] > 0.9, "falaise en roche");
+        assert!(splat_weights(&Biome::TEMPERATE, 2_000.0, 2_000.0, 0.98, 0.0, 0.0, 0.0)[5] > 0.9, "sommet enneigé");
+        assert!(splat_weights(&Biome::TEMPERATE, 5.0, 5.0, 1.0, 0.8, 0.0, 0.0)[2] > 0.5, "sous-bois en forêt");
+    }
+
+    #[test]
+    fn warm_biomes_are_drier_except_near_water() {
+        let mean = |biome: &Biome, above: f32| {
+            let n = 400;
+            (0..n).map(|i| splat_weights(biome, 30.0, above, 1.0, 0.0, (i * 173) as f32, (i * 311) as f32)[1]).sum::<f32>() / n as f32
+        };
+        assert!(mean(&Biome::MEDITERRANEAN, 30.0) > mean(&Biome::TEMPERATE, 30.0) + 0.08);
+        assert!(mean(&Biome::MEDITERRANEAN, 1.6) < mean(&Biome::MEDITERRANEAN, 30.0) * 0.7);
+    }
+
+    #[test]
+    fn painted_tiles_show_their_surface() {
+        let mut world = demo_city();
+        let point = sim_core::Point::new(sim_core::Fixed::from_int(404), sim_core::Fixed::from_int(404));
+        let stroke = sim_core::PaintStroke { surface: Some(sim_core::Surface::Gravel), radius_m: 16, points: vec![point] };
+        world.queue(sim_core::Command::Paint { stroke });
+        world.tick();
+        let chunks = ground_chunks(&world, 128, None, &|b| b[0] <= 404.0 && b[2] >= 404.0 && b[1] <= 404.0 && b[3] >= 404.0);
+        let gravel = chunks.iter().flat_map(|c| c.positions.iter().zip(&c.uvs_b)).find(|(p, _)| p[0] == 404.0 && p[2] == 404.0).unwrap().1[1];
+        assert_eq!(gravel, 1.0);
     }
 
     #[test]
@@ -1348,6 +1449,7 @@ mod tests {
             assert_eq!(chunk.normals.len(), n);
             assert_eq!(chunk.colors.len(), n);
             assert_eq!(chunk.uvs.len(), n);
+            assert_eq!(chunk.uvs_b.len(), n);
             assert!(chunk.indices.iter().all(|&i| (i as usize) < n));
             assert!(chunk.positions.iter().flatten().all(|v| v.is_finite()));
         }
