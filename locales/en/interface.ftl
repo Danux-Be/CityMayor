@@ -40,6 +40,7 @@ tool-roundabout = Roundabout
 tool-zoning = Zoning
 tool-bulldoze = Bulldoze
 tool-land = Land
+tool-dam = Dam
 tool-terrain = Terrain
 terrain-raise = Raise
 terrain-lower = Lower
@@ -73,6 +74,11 @@ tool-hint-bulldoze = Click a road, or drag over buildings.
 
 tool-hint-land = Click a blue parcel next to your city to buy it.
 land-price = Price: { $price }
+tool-hint-dam-start = Click one bank of a river, high above the water.
+tool-hint-dam-end = Click the opposite bank.
+dam-details = Lake { $area } ha, +{ $rise } m
+    Cost: { $cost }
+    Floods −{ $cut } %
 tool-hint-terrain = Hold to shape the ground. Right-click to cancel.
 tool-hint-level = Hold to bring the ground to the height where you started.
 tool-hint-slope-start = Press where the slope starts, then drag.
@@ -106,6 +112,8 @@ tool-info-views = Info views
 overlay-off = Off
 legend-low = Low
 legend-high = High
+legend-flood-none = Dry
+legend-flood-deep = Deep water
 legend-traffic-free = Free-flowing
 legend-traffic-jammed = Congested
 legend-served = Served by a road

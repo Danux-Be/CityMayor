@@ -22,7 +22,7 @@
 //!        − fleuve (vallée creusée le long d'une ligne méandreuse)
 //!        → érosion et affluents autour de la zone jouable ([`crate::relief`])
 //! ```
-//! Le niveau de l'eau est unique (`WATER_LEVEL_CM`) : tout point creusé sous ce
+//! La mer et le fleuve sont à `WATER_LEVEL_CM` (rivières en pente : [`crate::water`]) : tout point creusé sous ce
 //! niveau est de l'eau, ce que `Terrain::is_buildable` sait déjà refuser.
 
 use crate::relief::{ErosionParams, Relief};
@@ -544,6 +544,12 @@ impl WorldGen {
             .map(|river| self.river_distance_cm(x_cm, y_cm, &river))
     }
 
+    /// Part de la crue du fleuve (Q16) : nulle à la mer, entière à 900 m à
+    /// l'intérieur des terres.
+    pub(crate) fn sea_distance_share_q16(&self, x_cm: i64, y_cm: i64) -> i64 {
+        self.params.sea.as_ref().map_or(ONE, |sea| smoothstep(0, 90_000, self.inland_cm(sea, x_cm, y_cm)))
+    }
+
     /// Tenue du sol près du fleuve (Q16) : 1 sur les berges, dont le profil
     /// doit rester net, et au bord des rives extérieures (falaises).
     pub(crate) fn bank_hold_q16(&self, x_cm: i64, y_cm: i64) -> i64 {
@@ -718,7 +724,7 @@ fn river_profile_cm(river: &RiverParams, distance_cm: i64, natural_cm: i64, moun
 // ------------------------------------------------------------ bruit entier
 
 /// Hachage 2D → `0..65536` (finaliseur SplitMix64).
-fn hash(seed: u64, ix: i64, iy: i64, salt: u64) -> i64 {
+pub(crate) fn hash(seed: u64, ix: i64, iy: i64, salt: u64) -> i64 {
     let mut h = seed
         ^ (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (iy as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)

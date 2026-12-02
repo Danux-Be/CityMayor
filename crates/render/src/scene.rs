@@ -801,6 +801,30 @@ const FOUNDATION_DEPTH_M: f32 = 3.0;
 /// marche ni talus visible sur terrain plat.
 const ROAD_LIFT_M: f32 = 0.08;
 
+/// Deux rives où un barrage est possible chez la ville, celui qui retient le
+/// plus d'eau (captures de vérification).
+#[must_use]
+pub fn dam_site(world: &World) -> Option<(Point, Point)> {
+    let heights = world.terrain().heights();
+    let size = world.config().tile_size_m;
+    let mut best: Option<(i64, (Point, Point))> = None;
+    for (tile, _) in heights.iter() {
+        let (x, y) = heights.xy(tile)?;
+        if x % 5 != 0 || y % 5 != 0 || !world.owns_tile(x, y) || world.terrain().water_level_cm(tile).is_none_or(|cm| cm < 100) {
+            continue;
+        }
+        for (dx, dy) in [(9, 0), (0, 9), (7, 7), (7, -7), (16, 0), (0, 16), (12, 12), (12, -12)] {
+            let at = |s: i32| Point::new(Fixed::from_int((x as i32 + dx * s) * size), Fixed::from_int((y as i32 + dy * s) * size));
+            if let Ok(dam) = world.plan_dam(at(-1), at(1)) {
+                if best.as_ref().is_none_or(|(m, _)| dam.storage_m3 > *m) {
+                    best = Some((dam.storage_m3, (dam.from, dam.to)));
+                }
+            }
+        }
+    }
+    best.map(|(_, site)| site)
+}
+
 /// Altitude du sol, en mètres, à une position monde (mètres) : la même
 /// surface que le maillage du sol (bilinéaire), prolongée hors carte.
 pub(crate) fn altitude_at(world: &World, x: f32, z: f32) -> f32 {

@@ -25,6 +25,7 @@ overlay-pollution = Pollution
 overlay-service-coverage = Service coverage
 overlay-electricity = Electricity
 overlay-water = Water
+overlay-flood-risk = Flood risk
 
 ## City statistics
 
@@ -66,6 +67,12 @@ construction-complete = Completed
 construction-progress = { $stage } ({ $percent }%)
 event-household-emptied = A home was abandoned
 event-land-bought = New land bought ({ $cost })
+event-flood-announced = Flood warning: rivers will rise about { $rise } m tomorrow
+event-flood-started = Rivers are rising
+event-flood-ended = Rivers are back to normal
+event-flood-damage = Flood: { $buildings } buildings hit, { $people } people evacuated, cleanup { $cost }
+event-dam-built = Dam built ({ $cost })
+event-dam-removed = Dam removed
 event-terrain-changed = Ground reshaped ({ $cost })
 event-undone = Undone, { $refund } refunded
 event-budget-settled = Budget for month { $month }: +${ $income } / -${ $expenses } → ${ $funds }

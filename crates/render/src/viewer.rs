@@ -192,10 +192,10 @@ pub fn run() {
     } else if let Some(name) = std::env::var_os("CITYMAYOR_NEWGAME") {
         // Raccourci de développement : nouvelle partie sans passer par le menu
         // (`CITYMAYOR_NEWGAME=coast:12` : type et graine ; `blank` : relief
-        // d'origine).
+        // d'origine ; `CITYMAYOR_TICKS` : avance d'autant, pour voir une crue).
         let name = name.to_string_lossy().into_owned();
         let scenario = if name == "blank" || name.contains(':') { name } else { crate::session::map_scenario(sim_core::MapType::Valley, 3) };
-        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario, ticks: 2 }))
+        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario, ticks: std::env::var("CITYMAYOR_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(2) }))
     } else if tour {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "demo".into(), ticks: PRESIMULATION_TICKS }))
     } else {
@@ -254,6 +254,7 @@ pub fn run() {
             day_night,
             adapt_fog,
             refresh_city,
+            (trial_dam, stream_rivers).chain(),
             animate_traffic,
             stream_forest,
             (auto_screenshot, screenshot_on_key).chain(),
@@ -645,37 +646,48 @@ impl Ground {
     }
 }
 
-/// Eaux au-dessus de 0 m, par morceaux ; refaites quand leur surface change.
+/// Eaux au-dessus de 0 m, par morceaux, et murs des barrages ; refaits quand
+/// l'eau ou les barrages changent, quelques morceaux par image.
 #[derive(Resource)]
 struct Rivers {
     material: Handle<WaterMaterial>,
+    concrete: Handle<StandardMaterial>,
     revision: u32,
     chunks: Vec<RiverChunk>,
+    /// Morceaux à revoir.
+    pending: Vec<usize>,
+    dams: Vec<(u32, Entity, Handle<Mesh>)>,
 }
 
 /// Coin (tuiles), géométrie affichée et entité d'un morceau d'eau.
 type RiverChunk = ((i64, i64), nature::WaterChunk, Option<(Entity, Handle<Mesh>)>);
 
+/// Morceaux d'eau refaits au plus par image.
+const RIVER_CHUNKS_PER_FRAME: usize = 12;
+
 impl Rivers {
-    fn new(world: &World, material: Handle<WaterMaterial>, commands: &mut Commands, meshes: &mut Assets<Mesh>) -> Self {
-        let chunks = nature::water_chunk_origins(world).into_iter().map(|o| (o, nature::WaterChunk::default(), None)).collect();
-        let mut rivers = Self { material, revision: world.water_revision(), chunks };
-        rivers.rebuild(world, commands, meshes);
+    fn new(world: &World, material: Handle<WaterMaterial>, concrete: Handle<StandardMaterial>, commands: &mut Commands, meshes: &mut Assets<Mesh>) -> Self {
+        let chunks: Vec<RiverChunk> = nature::water_chunk_origins(world).into_iter().map(|o| (o, nature::WaterChunk::default(), None)).collect();
+        let pending = (0..chunks.len()).collect();
+        let mut rivers = Self { material, concrete, revision: world.water_revision(), chunks, pending, dams: Vec::new() };
+        rivers.refresh(world, commands, meshes, usize::MAX);
         rivers
     }
 
-    fn refresh(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
-        if self.revision != world.water_revision() {
-            self.revision = world.water_revision();
-            self.rebuild(world, commands, meshes);
-        }
-    }
-
-    fn rebuild(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+    fn refresh(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>, budget: usize) {
         if disabled("eau") {
             return;
         }
-        for (origin, built, shown) in &mut self.chunks {
+        if self.revision != world.water_revision() {
+            self.revision = world.water_revision();
+            let (w, h) = (i64::from(world.terrain().width()), i64::from(world.terrain().height()));
+            // Le décor ne change pas : seulement ce qui touche la carte.
+            let touches = |o: (i64, i64)| o.0 < w && o.1 < h && o.0 + 70 > 0 && o.1 + 70 > 0;
+            self.pending = (0..self.chunks.len()).filter(|k| touches(self.chunks[*k].0)).collect();
+        }
+        for _ in 0..budget {
+            let Some(k) = self.pending.pop() else { break };
+            let (origin, built, shown) = &mut self.chunks[k];
             let chunk = nature::water_chunk(world, *origin);
             if chunk == *built {
                 continue;
@@ -693,6 +705,56 @@ impl Rivers {
             }
             *built = chunk;
         }
+        self.refresh_dams(world, commands, meshes);
+    }
+
+    fn refresh_dams(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        let ids = world.dams().iter().map(|d| d.id);
+        if ids.eq(self.dams.iter().map(|d| d.0)) {
+            return;
+        }
+        for (_, entity, handle) in self.dams.drain(..) {
+            commands.entity(entity).despawn();
+            meshes.remove(&handle);
+        }
+        for dam in world.dams() {
+            let p = |q: sim_core::Point| [q.x.to_f32(), q.y.to_f32()];
+            let mut data = urban::UrbanMesh::default();
+            nature::dam_wall(world, p(dam.from), p(dam.to), dam.crest_cm as f32 / 100.0, [1.0; 4], &mut data);
+            let mut wall = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+            wall.insert_attribute(Mesh::ATTRIBUTE_POSITION, data.positions);
+            wall.insert_indices(Indices::U32(data.indices));
+            wall.compute_normals();
+            let handle = meshes.add(wall);
+            let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(self.concrete.clone()), Transform::default())).id();
+            self.dams.push((dam.id, entity, handle));
+        }
+    }
+}
+
+/// Emprise (m) d'un barrage et de sa retenue.
+fn reservoir_rect(world: &World, dam: &sim_core::Dam) -> [f32; 4] {
+    let (w, size) = (world.terrain().width(), world.config().tile_size_m as f32);
+    dam.wall.iter().chain(&dam.reservoir).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, i| {
+        let (x, z) = ((i % w) as f32 * size, (i / w) as f32 * size);
+        [r[0].min(x), r[1].min(z), r[2].max(x + size), r[3].max(z + size)]
+    })
+}
+
+/// `CITYMAYOR_DAM` : construit un barrage là où la vallée s'y prête (captures).
+fn trial_dam(mut sim: ResMut<Sim>, mut done: Local<bool>) {
+    if *done || std::env::var_os("CITYMAYOR_DAM").is_none() {
+        return;
+    }
+    *done = true;
+    if let Some((from, to)) = scene::dam_site(&sim.world) {
+        sim.world.queue(sim_core::Command::BuildDam { from, to });
+    }
+}
+
+fn stream_rivers(sim: Res<Sim>, rivers: Option<ResMut<Rivers>>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    if let Some(mut rivers) = rivers {
+        rivers.refresh(&sim.world, &mut commands, &mut meshes, RIVER_CHUNKS_PER_FRAME);
     }
 }
 
@@ -1376,7 +1438,8 @@ fn setup(
         },
     });
     handles.water = water_mat.clone();
-    let rivers = Rivers::new(world, water_mat.clone(), &mut commands, &mut meshes);
+    let concrete = materials.add(StandardMaterial { base_color: Color::srgb(0.62, 0.61, 0.58), perceptual_roughness: 0.9, cull_mode: None, double_sided: true, ..default() });
+    let rivers = Rivers::new(world, water_mat.clone(), concrete, &mut commands, &mut meshes);
     commands.insert_resource(rivers);
     if !disabled("eau") {
     commands.spawn((
@@ -1605,7 +1668,7 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
             use sim_core::SimEvent as E;
             let notable = matches!(
                 event,
-                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::LandBought { .. } | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
+                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::LandBought { .. } | E::FloodAnnounced { .. } | E::FloodStarted | E::FloodEnded | E::FloodDamage { .. } | E::DamBuilt { .. } | E::DamRemoved | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
             );
             if notable {
                 if let Some(message) = city_ui::text::event(&texts, event, month as u32) {
@@ -1845,8 +1908,8 @@ fn refresh_city(
     mut city: ResMut<City>,
     mut forest: ResMut<Forest>,
     ground: Option<ResMut<Ground>>,
-    rivers: Option<ResMut<Rivers>>,
     mut commands: Commands,
+    mut dams: Local<Vec<(u32, [f32; 4])>>,
     mut built_signature: Local<Option<(u32, u32, u32)>>,
     mut since_last: Local<f32>,
 ) {
@@ -1859,12 +1922,15 @@ fn refresh_city(
     *built_signature = Some(sim.current_signature());
     *since_last = 0.0;
     let world = &sim.world;
-    let changed = city.refresh(world, &mut commands, &mut meshes, &handles);
+    let mut changed = city.refresh(world, &mut commands, &mut meshes, &handles);
+    // Retenue créée ou vidée : ses arbres disparaissent ou reviennent.
+    if !world.dams().iter().map(|d| d.id).eq(dams.iter().map(|d| d.0)) {
+        let now: Vec<(u32, [f32; 4])> = world.dams().iter().map(|d| (d.id, reservoir_rect(world, d))).collect();
+        changed.extend(dams.iter().chain(&now).map(|d| d.1));
+        *dams = now;
+    }
     if let Some(mut ground) = ground {
         ground.refresh(world, &mut commands, &mut meshes);
-    }
-    if let Some(mut rivers) = rivers {
-        rivers.refresh(world, &mut commands, &mut meshes);
     }
     // Forêt : seules les cellules de la ville dont les arbres ont changé. Les
     // niveaux streamés sont libérés ; `stream_forest` les reconstruit.
@@ -2059,6 +2125,16 @@ impl Tour {
             let start = Vec3::from(scene::start_focus(world));
             views.push(("territoire".to_owned(), start, 0.8, 0.75, 2_600.0));
             views.push(("depart".to_owned(), start, 0.8, 0.62, 420.0));
+        }
+        if std::env::var_os("CITYMAYOR_DAM").is_some() {
+            if let Some((a, b)) = scene::dam_site(world) {
+                let (x, z) = ((a.x.to_f32() + b.x.to_f32()) * 0.5, (a.y.to_f32() + b.y.to_f32()) * 0.5);
+                let at = Vec3::new(x, nature::ground_altitude_m(world, x, z) + 8.0, z);
+                let yaw = (b.y.to_f32() - a.y.to_f32()).atan2(b.x.to_f32() - a.x.to_f32());
+                for (name, turn) in [("barrage-aval", 0.5), ("barrage-amont", 3.6)] {
+                    views.push((name.to_owned(), at, turn - yaw, 0.35, 260.0));
+                }
+            }
         }
         // Relief érodé : embouchures des affluents, et la pente la plus raide.
         if let Some(relief) = world.worldgen().and_then(sim_core::WorldGen::relief) {

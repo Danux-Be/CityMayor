@@ -1101,7 +1101,19 @@ pub fn water_chunk(world: &World, origin: (i64, i64)) -> WaterChunk {
                         (Some(a), Some(b)) => (a - b) / (2.0 * tile),
                         _ => 0.0,
                     };
-                    let (fx, fz) = (slope(1, 0), slope(0, 1));
+                    // Le courant suit le lit naturel (pas le bord d'une crue),
+                    // et s'arrête dans une retenue, plate.
+                    let natural = |x: i64, y: i64| {
+                        let size = (tile * 100.0) as i64;
+                        let generator = world.worldgen()?;
+                        generator.raised_level_cm((origin.0 + x) * size + size / 2, (origin.1 + y) * size + size / 2).map(|cm| cm as f32 / 100.0)
+                    };
+                    let bed = |dx: i64, dy: i64| match (natural(cx - dx, cy - dy), natural(cx + dx, cy + dy)) {
+                        (Some(a), Some(b)) => (a - b) / (2.0 * tile),
+                        _ => 0.0,
+                    };
+                    let still = slope(1, 0).hypot(slope(0, 1)) < 1e-4;
+                    let (fx, fz) = if still { (0.0, 0.0) } else { (bed(1, 0), bed(0, 1)) };
                     // Vitesse en racine de la pente, comme un vrai cours d'eau.
                     let grade = fx.hypot(fz);
                     let speed = if grade > 1e-4 { (grade.sqrt() * 14.0).min(4.0) / grade } else { 0.0 };
@@ -1114,6 +1126,47 @@ pub fn water_chunk(world: &World, origin: (i64, i64)) -> WaterChunk {
         }
     }
     chunk
+}
+
+/// Mur d'un barrage, couronnement plat et fruit des deux côtés, posé sur le
+/// relief. Remplit positions, couleurs et indices (sommets non partagés entre
+/// faces : les normales se calculent par face).
+pub fn dam_wall(world: &World, from: [f32; 2], to: [f32; 2], crest_m: f32, color: [f32; 4], data: &mut crate::urban::UrbanMesh) {
+    const CREST_HALF_M: f32 = 3.5;
+    const BATTER: f32 = 0.35;
+    const STEP_M: f32 = 4.0;
+    let (dx, dz) = (to[0] - from[0], to[1] - from[1]);
+    let len = dx.hypot(dz).max(0.1);
+    let (ux, uz) = (dx / len, dz / len);
+    // Les deux bouts s'ancrent dans la rive.
+    const ANCHOR_M: f32 = 6.0;
+    let n = ((len + 2.0 * ANCHOR_M) / STEP_M).ceil().max(1.0) as usize;
+    let section = |k: usize| -> [[f32; 3]; 4] {
+        let s = (len + 2.0 * ANCHOR_M) * k as f32 / n as f32 - ANCHOR_M;
+        let (cx, cz) = (from[0] + ux * s, from[1] + uz * s);
+        let foot = |side: f32| {
+            let mut half = CREST_HALF_M;
+            let mut y = crest_m;
+            // Pied du talus : deux passes suffisent sur un sol régulier.
+            for _ in 0..2 {
+                let (x, z) = (cx - uz * half * side, cz + ux * half * side);
+                y = (ground_altitude_m(world, x, z) - 1.0).min(crest_m);
+                half = CREST_HALF_M + (crest_m - y) * BATTER;
+            }
+            [cx - uz * half * side, y, cz + ux * half * side]
+        };
+        let top = |side: f32| [cx - uz * CREST_HALF_M * side, crest_m, cz + ux * CREST_HALF_M * side];
+        [foot(1.0), top(1.0), top(-1.0), foot(-1.0)]
+    };
+    for k in 0..n {
+        let (a, b) = (section(k), section(k + 1));
+        for face in 0..3 {
+            let base = data.positions.len() as u32;
+            data.positions.extend_from_slice(&[a[face], b[face], b[face + 1], a[face + 1]]);
+            data.colors.extend_from_slice(&[color; 4]);
+            data.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
 }
 
 /// Dôme de ciel (sphère unité, à mettre à l'échelle) avec dégradé
