@@ -222,6 +222,9 @@ pub fn run() {
     } else if std::env::var_os("CITYMAYOR_SERVICES").is_some() {
         // Tous les services le long de quelques rues (vérification visuelle).
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "services".into(), ticks: 4 }))
+    } else if std::env::var_os("CITYMAYOR_CORNERS").is_some() {
+        // Quartier en damier : les bâtiments d'angle (vérification visuelle).
+        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "corners".into(), ticks: 4_000 }))
     } else if tour {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "demo".into(), ticks: PRESIMULATION_TICKS }))
     } else {
@@ -2319,6 +2322,18 @@ impl Tour {
                 let p = ground((x as f32 + 0.5) * tile, (z as f32 + 0.5) * tile);
                 views.push(("falaise".into(), p, 0.8, 0.25, 180.0));
                 views.push(("falaise-face".into(), p, 3.9, 0.25, 180.0));
+            }
+        }
+        // Le quartier, puis quelques coins vus de la rue, et rien d'autre.
+        if std::env::var_os("CITYMAYOR_CORNERS").is_some() {
+            let roads = urban::RoadIndex::new(&scene::roads(world));
+            views.clear();
+            views.push(("angles-quartier".to_owned(), Vec3::new(300.0, nature::ground_altitude_m(world, 300.0, 300.0), 300.0), 0.8, 0.6, 320.0));
+            for (k, site) in crate::corners::corner_sites(world, &roads).iter().step_by(7).enumerate() {
+                let lot = &site.lot;
+                let [x, z] = lot.at(lot.half_width * lot.corner * 0.5, lot.ahead * 0.5);
+                let out = [lot.front[0] + lot.right[0] * lot.corner, lot.front[1] + lot.right[1] * lot.corner];
+                views.push((format!("angle-{k:02}"), Vec3::new(x, nature::ground_altitude_m(world, x, z) + 5.0, z), out[0].atan2(out[1]), 0.2, 26.0));
             }
         }
         // Une vue par service déjà posé (`CITYMAYOR_SERVICES=1`), et rien d'autre.
