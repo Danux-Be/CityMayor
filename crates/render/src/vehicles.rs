@@ -22,7 +22,8 @@ use std::sync::OnceLock;
 
 use sim_core::{BuildingId, BuildingKind, SegmentId, World};
 
-use crate::roads::{merge_with_pieces, road_mesh_with_caps, EndCap, Path, Profile};
+use crate::roads::{merge_with_pieces, road_network, EndCap, Path, Profile};
+use crate::pedestrians::WalkNetwork;
 use crate::scene::RoadStrip;
 use crate::urban::UrbanMesh;
 
@@ -210,11 +211,13 @@ pub struct LaneNetwork {
 }
 
 impl LaneNetwork {
-    /// Voirie et voies, calculées ensemble.
+    /// Voirie, voies et trottoirs, calculés ensemble.
     #[must_use]
-    pub fn with_mesh(world: &World, strips: &[RoadStrip]) -> (UrbanMesh, Self) {
-        let (mesh, merged, caps) = road_mesh_with_caps(world, strips);
-        (mesh, Self::build(world, strips, &merged, &caps))
+    pub fn with_mesh(world: &World, strips: &[RoadStrip]) -> (UrbanMesh, Self, WalkNetwork) {
+        let roads = road_network(world, strips);
+        let lanes = Self::build(world, strips, &roads.strips, &roads.caps);
+        let walks = WalkNetwork::build(&roads);
+        (roads.mesh, lanes, walks)
     }
 
     fn build(world: &World, strips: &[RoadStrip], merged: &[RoadStrip], caps: &[[EndCap; 2]]) -> Self {
@@ -1055,7 +1058,7 @@ mod tests {
             world.tick();
         }
         let strips = crate::scene::roads(&world);
-        let (_, network) = LaneNetwork::with_mesh(&world, &strips);
+        let (_, network, _) = LaneNetwork::with_mesh(&world, &strips);
         let mut view = TrafficView::default();
         view.set_network(network);
         let dt = 0.05;

@@ -1,0 +1,562 @@
+{
+ "adolescent": {
+  "taille_m": 1.671,
+  "triangles": [
+   3200,
+   999,
+   319
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0,
+    "images": 30,
+    "vitesse_m_s": 1.45,
+    "foulee_m": 1.45
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.127
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "adolescente": {
+  "taille_m": 1.592,
+  "triangles": [
+   3200,
+   1000,
+   319
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 0.9667,
+    "images": 29,
+    "vitesse_m_s": 1.4,
+    "foulee_m": 1.353
+   },
+   "course": {
+    "duree_s": 0.7,
+    "images": 21,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.03
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "femme_casual": {
+  "taille_m": 1.662,
+  "triangles": [
+   3199,
+   1000,
+   319
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 0.9667,
+    "images": 29,
+    "vitesse_m_s": 1.35,
+    "foulee_m": 1.305
+   },
+   "course": {
+    "duree_s": 0.7,
+    "images": 21,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.03
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "femme_sport": {
+  "taille_m": 1.637,
+  "triangles": [
+   3200,
+   999,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 0.9667,
+    "images": 29,
+    "vitesse_m_s": 1.45,
+    "foulee_m": 1.402
+   },
+   "course": {
+    "duree_s": 0.7,
+    "images": 21,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.03
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "femme_tailleur": {
+  "taille_m": 1.698,
+  "triangles": [
+   3200,
+   999,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 0.9667,
+    "images": 29,
+    "vitesse_m_s": 1.35,
+    "foulee_m": 1.305
+   },
+   "course": {
+    "duree_s": 0.7,
+    "images": 21,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.03
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "femme_ville": {
+  "taille_m": 1.718,
+  "triangles": [
+   3199,
+   1000,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0,
+    "images": 30,
+    "vitesse_m_s": 1.35,
+    "foulee_m": 1.35
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.127
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "fille": {
+  "taille_m": 1.329,
+  "triangles": [
+   3199,
+   999,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 0.8667,
+    "images": 26,
+    "vitesse_m_s": 1.15,
+    "foulee_m": 0.997
+   },
+   "course": {
+    "duree_s": 0.6333,
+    "images": 19,
+    "vitesse_m_s": 2.6,
+    "foulee_m": 1.647
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "garcon": {
+  "taille_m": 1.445,
+  "triangles": [
+   3200,
+   1000,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 0.9,
+    "images": 27,
+    "vitesse_m_s": 1.15,
+    "foulee_m": 1.035
+   },
+   "course": {
+    "duree_s": 0.6667,
+    "images": 20,
+    "vitesse_m_s": 2.6,
+    "foulee_m": 1.733
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "homme_chemise": {
+  "taille_m": 1.777,
+  "triangles": [
+   3199,
+   999,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0333,
+    "images": 31,
+    "vitesse_m_s": 1.4,
+    "foulee_m": 1.447
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.127
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "homme_costume": {
+  "taille_m": 1.758,
+  "triangles": [
+   3199,
+   1000,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0,
+    "images": 30,
+    "vitesse_m_s": 1.45,
+    "foulee_m": 1.45
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.127
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "homme_decontracte": {
+  "taille_m": 1.767,
+  "triangles": [
+   3199,
+   1000,
+   319
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0333,
+    "images": 31,
+    "vitesse_m_s": 1.4,
+    "foulee_m": 1.447
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.127
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "homme_sweat": {
+  "taille_m": 1.772,
+  "triangles": [
+   3199,
+   1000,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0333,
+    "images": 31,
+    "vitesse_m_s": 1.45,
+    "foulee_m": 1.498
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.127
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "homme_veste": {
+  "taille_m": 1.808,
+  "triangles": [
+   3200,
+   1000,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0333,
+    "images": 31,
+    "vitesse_m_s": 1.35,
+    "foulee_m": 1.395
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.127
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "ouvrier": {
+  "taille_m": 1.821,
+  "triangles": [
+   3199,
+   999,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0333,
+    "images": 31,
+    "vitesse_m_s": 1.35,
+    "foulee_m": 1.395
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.9,
+    "foulee_m": 2.127
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "senior_femme": {
+  "taille_m": 1.642,
+  "triangles": [
+   3199,
+   999,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0333,
+    "images": 31,
+    "vitesse_m_s": 1.0,
+    "foulee_m": 1.033
+   },
+   "course": {
+    "duree_s": 0.7,
+    "images": 21,
+    "vitesse_m_s": 2.0,
+    "foulee_m": 1.4
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ },
+ "senior_homme": {
+  "taille_m": 1.734,
+  "triangles": [
+   3199,
+   1000,
+   320
+  ],
+  "os": 23,
+  "mouvements": {
+   "marche": {
+    "duree_s": 1.0667,
+    "images": 32,
+    "vitesse_m_s": 1.05,
+    "foulee_m": 1.12
+   },
+   "course": {
+    "duree_s": 0.7333,
+    "images": 22,
+    "vitesse_m_s": 2.0,
+    "foulee_m": 1.467
+   },
+   "attente": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "telephone": {
+    "duree_s": 4.0,
+    "images": 24
+   },
+   "assis": {
+    "duree_s": 4.0,
+    "images": 24
+   }
+  }
+ }
+}

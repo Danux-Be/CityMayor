@@ -46,7 +46,7 @@ use sim_core::{FixedStepClock, World, ZoneType};
 
 use std::collections::HashMap;
 
-use crate::{hud, nature, roads, scene, screens, urban, vehicles};
+use crate::{hud, nature, pedestrians, roads, scene, screens, urban, vehicles};
 
 /// Ticks simulés avant d'ouvrir la fenêtre : la ville est déjà peuplée.
 const PRESIMULATION_TICKS: u64 = crate::session::NEW_GAME_TICKS;
@@ -55,6 +55,7 @@ type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExtension>;
 type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExtension>;
 type UrbanMaterial = ExtendedMaterial<StandardMaterial, UrbanExtension>;
 type VehicleMaterial = ExtendedMaterial<StandardMaterial, VehicleExtension>;
+type PersonMaterial = ExtendedMaterial<StandardMaterial, PersonExtension>;
 type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeExtension>;
 
 /// Feuillage : matériau standard (atlas détouré par l'alpha), mais **hors
@@ -165,8 +166,7 @@ impl MaterialExtension for UrbanExtension {
 }
 
 /// Véhicules : peinture teintée par instance, roues animées
-/// (`shaders/vehicle.wesl`). Hors pré-passe : ses sommets de roues bougent
-/// dans la passe principale seulement.
+/// (`shaders/vehicle.wesl`), dans toutes les passes.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 struct VehicleExtension {
     #[texture(100, dimension = "2d_array")]
@@ -195,8 +195,47 @@ impl MaterialExtension for VehicleExtension {
         "embedded://city_render/shaders/vehicle.wesl".into()
     }
 
-    fn enable_prepass() -> bool {
-        false
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://city_render/shaders/vehicle.wesl".into()
+    }
+}
+
+/// Habitants : squelette posé par le vertex shader (`shaders/person.wesl`),
+/// y compris dans les ombres.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+struct PersonExtension {
+    #[texture(100, dimension = "2d_array")]
+    #[sampler(101)]
+    layers: Handle<Image>,
+    /// Luminance moyenne du haut et des cheveux de chaque modèle.
+    #[uniform(102)]
+    shade: [Vec4; 16],
+    #[uniform(102)]
+    tops: [Vec4; 16],
+    #[uniform(102)]
+    hairs: [Vec4; 8],
+    #[texture(103, dimension = "2d_array")]
+    #[sampler(104)]
+    masks: Handle<Image>,
+    #[texture(105, filterable = false, visibility(vertex))]
+    bones: Handle<Image>,
+}
+
+impl MaterialExtension for PersonExtension {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://city_render/shaders/person.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://city_render/shaders/person.wesl".into()
+    }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://city_render/shaders/person.wesl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://city_render/shaders/person.wesl".into()
     }
 }
 
@@ -248,12 +287,14 @@ pub fn run() {
     embedded_asset!(app, "shaders/water.wesl");
     embedded_asset!(app, "shaders/urban.wesl");
     embedded_asset!(app, "shaders/vehicle.wesl");
+    embedded_asset!(app, "shaders/person.wesl");
     app.insert_resource(Texts(texts)).add_plugins((
         MaterialPlugin::<TerrainMaterial>::default(),
         MaterialPlugin::<WaterMaterial>::default(),
         MaterialPlugin::<UrbanMaterial>::default(),
         MaterialPlugin::<TreeMaterial>::default(),
         MaterialPlugin::<VehicleMaterial>::default(),
+        MaterialPlugin::<PersonMaterial>::default(),
         screens::ScreensPlugin { start, request },
         hud::HudPlugin,
     ))
@@ -261,6 +302,7 @@ pub fn run() {
     .insert_resource(Handles::default())
     .insert_resource(City::default())
     .insert_resource(Cars::default())
+    .insert_resource(Crowd::default())
     .insert_resource(Tour::inactive())
     .init_resource::<Graphics>()
     .init_resource::<CurrentSky>()
@@ -281,6 +323,7 @@ pub fn run() {
             refresh_city,
             (trial_dam, trial_paint, stream_rivers).chain(),
             animate_traffic,
+            animate_crowd,
             stream_forest,
             (auto_screenshot, screenshot_on_key).chain(),
         )
@@ -317,6 +360,7 @@ pub(crate) fn reset_game_resources(commands: &mut Commands) {
     commands.insert_resource(Handles::default());
     commands.insert_resource(City::default());
     commands.insert_resource(Cars::default());
+    commands.insert_resource(Crowd::default());
     commands.insert_resource(Tour::inactive());
     commands.remove_resource::<Forest>();
     commands.remove_resource::<Ground>();
@@ -324,7 +368,7 @@ pub(crate) fn reset_game_resources(commands: &mut Commands) {
     commands.insert_resource(ClearColor(Color::BLACK));
 }
 
-/// Diagnostic de performance : `CITYMAYOR_DISABLE=arbres,ombres,eau,sol,msaa,vehicules`
+/// Diagnostic de performance : `CITYMAYOR_DISABLE=arbres,ombres,eau,sol,msaa,vehicules,pietons`
 /// retire des éléments du rendu pour mesurer leur coût (avec le tour).
 fn disabled(feature: &str) -> bool {
     std::env::var("CITYMAYOR_DISABLE").is_ok_and(|list| list.split(',').any(|f| f.trim() == feature))
@@ -407,6 +451,8 @@ struct City {
     /// Voies reconstruites, à remettre aux véhicules, et l'empreinte du
     /// réseau correspondant (segments, routes ouvertes, nœuds).
     lanes: Option<vehicles::LaneNetwork>,
+    /// Trottoirs reconstruits en même temps, à remettre aux piétons.
+    walks: Option<pedestrians::WalkNetwork>,
     lane_signature: (u32, u32, u32, u32),
     /// Relief du dernier passage : version et altitudes (cm), pour savoir où
     /// il a changé, et les rubans de route qui en découlent.
@@ -538,13 +584,14 @@ impl City {
             }
             self.roads = urban::RoadIndex::new(&strips);
             self.road_signature = signature;
-            let (road_mesh, lanes) = vehicles::LaneNetwork::with_mesh(world, &strips);
+            let (road_mesh, lanes, walks) = vehicles::LaneNetwork::with_mesh(world, &strips);
             // L'avancement d'un chantier ne change rien pour les véhicules.
             let open = world.roads().segments().filter(|(_, s)| s.is_open(now)).count() as u32;
             let lane_signature = (world.roads().live_segments(), open, world.roads().node_count(), world.terrain_revision());
             if lane_signature != self.lane_signature {
                 self.lane_signature = lane_signature;
                 self.lanes = Some(lanes);
+                self.walks = Some(walks);
             }
             if let Some(mut mesh) = meshes.get_mut(&handles.roads) {
                 *mesh = urban_mesh(road_mesh, RenderAssetUsages::default());
@@ -925,10 +972,13 @@ fn apply_graphics(
     city_levels: Query<(Entity, &CityLevel)>,
     city: Option<ResMut<City>>,
     mut cars: ResMut<Cars>,
+    mut crowd: ResMut<Crowd>,
 ) {
     let profile = graphics.0;
     cars.view.limit = profile.vehicles;
     cars.detail_m = profile.vehicle_detail_m;
+    crowd.view.limit = profile.pedestrians;
+    crowd.detail_m = profile.pedestrian_detail_m;
     if let Some(mut city) = city {
         city.lod_m = profile.building_detail_m;
     }
@@ -1117,17 +1167,7 @@ fn animate_traffic(
     if let Some(lanes) = city.lanes.take() {
         cars.view.set_network(lanes);
     }
-    let hour = std::env::var("CITYMAYOR_HOUR")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| crate::daylight::hour_of(sim.world.current_tick().raw(), sim.world.config().ticks_per_day));
-    let factor = match sim.speed {
-        0 => 0.0,
-        1 => 1.0,
-        2 => 2.0,
-        _ => 4.0,
-    };
-    cars.view.step(&sim.world, hour, time.delta_secs().min(0.1) * factor);
+    cars.view.step(&sim.world, hour_shown(&sim), time.delta_secs().min(0.1) * time_factor(&sim));
     let sky = &sky.0;
     if let Some(mut material) = materials.get_mut(&cars.material) {
         material.extension.lighting.x = sky.night;
@@ -1204,6 +1244,120 @@ fn animate_traffic(
         }
     }
 }
+
+/// Piétons visibles et leurs entités.
+#[derive(Resource, Default)]
+struct Crowd {
+    view: pedestrians::CrowdView,
+    /// Distance du modèle complet (m).
+    detail_m: f32,
+    material: Handle<PersonMaterial>,
+    meshes: Vec<[Handle<Mesh>; pedestrians::LOD_COUNT]>,
+    /// Entités réutilisées : piéton, (modèle, niveau) affichés.
+    pool: Vec<(Entity, (usize, usize))>,
+}
+
+/// Ce qui change chaque image chez un piéton affiché.
+type ShownPerson = (&'static mut Transform, &'static mut Visibility, &'static mut Mesh3d, &'static mut bevy::mesh::MeshTag);
+
+/// Portée d'affichage des piétons, en multiples de la distance du modèle
+/// complet : fin du modèle allégé, fin de l'affichage.
+const PERSON_RANGE: [f32; 2] = [3.0, 12.0];
+
+/// Fait marcher les piétons et met à jour leurs entités.
+#[allow(clippy::too_many_arguments)]
+fn animate_crowd(
+    mut commands: Commands,
+    time: Res<Time>,
+    sim: Res<Sim>,
+    mut city: ResMut<City>,
+    mut crowd: ResMut<Crowd>,
+    camera: Query<&Transform, With<OrbitCamera>>,
+    mut shown: Query<ShownPerson, (With<Pedestrian>, Without<OrbitCamera>)>,
+) {
+    if disabled("pietons") || crowd.meshes.is_empty() {
+        return;
+    }
+    let crowd = &mut *crowd;
+    if let Some(walks) = city.walks.take() {
+        crowd.view.set_network(walks);
+    }
+    crowd.view.step(&sim.world, hour_shown(&sim), time.delta_secs().min(0.1) * time_factor(&sim));
+    let eye = camera.iter().next().map_or(Vec3::ZERO, |t| t.translation);
+    let detail = crowd.detail_m.max(10.0);
+    for (index, walker) in crowd.view.walkers().iter().enumerate() {
+        let pose = crowd.view.pose(walker);
+        let position = Vec3::from(pose.position);
+        let distance = eye.distance(position);
+        let lod = if distance < detail {
+            0
+        } else if distance < detail * PERSON_RANGE[0] {
+            1
+        } else {
+            2
+        };
+        let visible = distance < detail * PERSON_RANGE[1];
+        let transform = Transform {
+            translation: position,
+            rotation: Quat::from_rotation_y(pose.direction[0].atan2(pose.direction[1])),
+            scale: Vec3::splat(pose.scale.max(0.01)),
+        };
+        let tag = pedestrians::instance_tag(walker, &pose);
+        let visibility = if visible { Visibility::Inherited } else { Visibility::Hidden };
+        if index >= crowd.pool.len() {
+            let entity = commands
+                .spawn((
+                    Mesh3d(crowd.meshes[walker.model][lod].clone()),
+                    MeshMaterial3d(crowd.material.clone()),
+                    bevy::mesh::MeshTag::new(tag),
+                    transform,
+                    visibility,
+                    Pedestrian,
+                ))
+                .id();
+            crowd.pool.push((entity, (walker.model, lod)));
+            continue;
+        }
+        let (entity, current) = &mut crowd.pool[index];
+        let Ok((mut t, mut v, mut mesh3d, mut mesh_tag)) = shown.get_mut(*entity) else { continue };
+        v.set_if_neq(visibility);
+        if visible {
+            *t = transform;
+            mesh_tag.value = tag;
+            if *current != (walker.model, lod) {
+                *current = (walker.model, lod);
+                mesh3d.0 = crowd.meshes[walker.model][lod].clone();
+            }
+        }
+    }
+    for (entity, _) in &crowd.pool[crowd.view.walkers().len().min(crowd.pool.len())..] {
+        if let Ok((_, mut v, _, _)) = shown.get_mut(*entity) {
+            v.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+/// Heure affichée (forcée par `CITYMAYOR_HOUR`).
+fn hour_shown(sim: &Sim) -> f32 {
+    std::env::var("CITYMAYOR_HOUR")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| crate::daylight::hour_of(sim.world.current_tick().raw(), sim.world.config().ticks_per_day))
+}
+
+/// Vitesse des habitants et véhicules selon celle du jeu.
+fn time_factor(sim: &Sim) -> f32 {
+    match sim.speed {
+        0 => 0.0,
+        1 => 1.0,
+        2 => 2.0,
+        _ => 4.0,
+    }
+}
+
+/// Un piéton affiché.
+#[derive(Component)]
+struct Pedestrian;
 
 /// Tache des phares d'un véhicule.
 #[derive(Component)]
@@ -1325,7 +1479,42 @@ fn vehicle_layers() -> (Image, Image) {
     )
 }
 
-/// Tableau de textures JPEG 1024² en couleur (sRGB).
+/// Couleur et masque des habitants (`pedestrians::PERSON_NAMES`).
+fn person_layers() -> (Image, Image) {
+    macro_rules! layers {
+        ($suffix:literal, $($name:literal),* $(,)?) => {
+            [$(include_bytes!(concat!("../assets/people/", $name, $suffix)).as_slice()),*]
+        };
+    }
+    const COLORS: [&[u8]; pedestrians::PERSON_NAMES.len()] = layers!(
+        ".jpg", "homme_chemise", "homme_sweat", "homme_veste", "homme_decontracte", "homme_costume", "ouvrier", "femme_casual", "femme_ville",
+        "femme_tailleur", "femme_sport", "adolescent", "adolescente", "garcon", "fille", "senior_homme", "senior_femme",
+    );
+    const MASKS: [&[u8]; pedestrians::PERSON_NAMES.len()] = layers!(
+        "_masque.jpg", "homme_chemise", "homme_sweat", "homme_veste", "homme_decontracte", "homme_costume", "ouvrier", "femme_casual", "femme_ville",
+        "femme_tailleur", "femme_sport", "adolescent", "adolescente", "garcon", "fille", "senior_homme", "senior_femme",
+    );
+    (
+        texture_array("person_layers", &COLORS, &pedestrians::PERSON_NAMES),
+        texture_array_as("person_masks", &MASKS, &pedestrians::PERSON_NAMES, TextureFormat::Rgba8Unorm),
+    )
+}
+
+/// Texture d'os : une ligne par image de mouvement.
+fn bone_texture() -> Image {
+    let people = pedestrians::people();
+    let mut image = Image::new(
+        Extent3d { width: pedestrians::BONE_TEXELS as u32, height: people.rows() as u32, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        people.bones.iter().flatten().flat_map(|x| x.to_le_bytes()).collect(),
+        TextureFormat::Rgba32Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::nearest();
+    image
+}
+
+/// Tableau de textures JPEG carrées en couleur (sRGB).
 fn texture_array(label: &'static str, sources: &[&[u8]], names: &[&str]) -> Image {
     texture_array_as(label, sources, names, TextureFormat::Rgba8UnormSrgb)
 }
@@ -1333,8 +1522,7 @@ fn texture_array(label: &'static str, sources: &[&[u8]], names: &[&str]) -> Imag
 /// Tableau de textures JPEG 1024², mipmaps calculés au chargement. Avec un
 /// format linéaire, les octets sont des données brutes.
 fn texture_array_as(label: &'static str, sources: &[&[u8]], names: &[&str], format: TextureFormat) -> Image {
-    const SIZE: u32 = 1024;
-    let mip_levels = SIZE.ilog2() + 1;
+    let mut side = 0;
     let mut data = Vec::new();
     for (index, bytes) in sources.iter().enumerate() {
         let decoded = Image::from_buffer(
@@ -1346,10 +1534,13 @@ fn texture_array_as(label: &'static str, sources: &[&[u8]], names: &[&str], form
             RenderAssetUsages::RENDER_WORLD,
         )
         .unwrap_or_else(|e| panic!("texture {} illisible : {e}", names[index]));
+        if index == 0 {
+            side = decoded.width();
+        }
         let rgba = decoded.convert(TextureFormat::Rgba8UnormSrgb).expect("conversion RGBA8");
         let mut level = rgba.data.expect("pixels");
-        assert_eq!(level.len(), (SIZE * SIZE * 4) as usize, "les couches doivent faire 1024²");
-        let mut size = SIZE;
+        assert_eq!(level.len(), (side * side * 4) as usize, "{} : les couches doivent avoir la même taille, carrée", names[index]);
+        let mut size = side;
         data.extend_from_slice(&level);
         while size > 1 {
             level = downsample(&level, size);
@@ -1363,11 +1554,11 @@ fn texture_array_as(label: &'static str, sources: &[&[u8]], names: &[&str], form
         texture_descriptor: TextureDescriptor {
             label: Some(label),
             size: Extent3d {
-                width: SIZE,
-                height: SIZE,
+                width: side,
+                height: side,
                 depth_or_array_layers: sources.len() as u32,
             },
-            mip_level_count: mip_levels,
+            mip_level_count: side.ilog2() + 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
             format,
@@ -1470,6 +1661,7 @@ fn setup(
     graphics: Res<Graphics>,
     mut tree_materials: ResMut<Assets<TreeMaterial>>,
     mut vehicle_materials: ResMut<Assets<VehicleMaterial>>,
+    mut person_materials: ResMut<Assets<PersonMaterial>>,
 ) {
     // Un seul passage, à la fin de l'écran de chargement.
     commands.remove_resource::<screens::BuildScene>();
@@ -1586,6 +1778,39 @@ fn setup(
         ..default()
     });
     commands.insert_resource(cars);
+
+    // --- habitants : même principe, squelette posé par le shader
+    let (layers, masks) = person_layers();
+    let mut crowd = Crowd::default();
+    crowd.view.limit = graphics.0.pedestrians;
+    crowd.detail_m = graphics.0.pedestrian_detail_m;
+    crowd.material = person_materials.add(PersonMaterial {
+        base: StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.85,
+            // Mèches découpées ; les ombres ont alors accès à la texture d'os.
+            alpha_mode: AlphaMode::Mask(0.5),
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        },
+        extension: PersonExtension {
+            layers: images.add(layers),
+            shade: pedestrians::SHADES.map(|[top, hair]| Vec4::new(top, hair, 0.0, 0.0)),
+            tops: pedestrians::TOP_TINTS.map(|c| Vec3::from(c).extend(0.0)),
+            hairs: pedestrians::HAIR_TINTS.map(|c| Vec3::from(c).extend(0.0)),
+            masks: images.add(masks),
+            bones: images.add(bone_texture()),
+        },
+    });
+    crowd.meshes = pedestrians::people()
+        .models
+        .iter()
+        .map(|m| {
+            m.lods.clone().map(|l| meshes.add(mesh(l.positions, l.normals, Some(l.weights), Some(l.uvs), l.indices, static_usage)))
+        })
+        .collect();
+    commands.insert_resource(crowd);
 
     // --- forêts du décor (une entité par cellule de 1 km : culling)
     // Arbres : un seul matériau, l'atlas (cartes de feuillage, écorces,
@@ -2206,7 +2431,9 @@ pub(crate) struct Tour {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 14] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 16] = [
+    ("pietons", 2.4, 0.3, 25.0),
+    ("pietons-rue", 2.4, 0.4, 35.0),
     ("voitures", 0.7, 0.45, 24.0),
     ("voitures-feux", 2.4, 0.9, 30.0),
     ("pont", 0.6, 0.22, 110.0),
@@ -2293,6 +2520,7 @@ impl Tour {
                 "feux" | "voitures-feux" => "carrefour-artere",
                 "voitures" => "rond-point-route",
                 "pont-dessous" => "pont",
+                "pietons-rue" => "pietons",
                 _ => name,
             };
             if let Some((_, p)) = marks.iter().find(|(n, _)| *n == key) {
