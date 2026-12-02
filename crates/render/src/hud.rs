@@ -1524,7 +1524,7 @@ fn border(world: &World, a: [f32; 2], b: [f32; 2], data: &mut urban::UrbanMesh) 
     for k in 0..=n {
         let t = k as f32 / n as f32;
         let (x, z) = (a[0] + dx * t, a[1] + dz * t);
-        let y = ground_altitude_m(world, x, z).max(0.0) + 1.0;
+        let y = crate::nature::surface_altitude_m(world, x, z) + 1.0;
         for s in [1.0, -1.0] {
             data.positions.push([x + nx * s, y, z + nz * s]);
             data.colors.push([1.0, 0.82, 0.3, 0.9]);
@@ -1545,7 +1545,7 @@ fn parcel_fill(world: &World, column: u32, row: u32, color: [f32; 4], data: &mut
         for i in 0..=CELLS {
             let x = (column as f32 + i as f32 / CELLS as f32) * side;
             let z = (row as f32 + j as f32 / CELLS as f32) * side;
-            data.positions.push([x, ground_altitude_m(world, x, z).max(0.0) + 0.8, z]);
+            data.positions.push([x, crate::nature::surface_altitude_m(world, x, z) + 0.8, z]);
             data.colors.push(color);
         }
     }

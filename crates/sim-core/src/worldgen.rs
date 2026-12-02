@@ -206,7 +206,7 @@ impl WorldGenParams {
     #[must_use]
     pub fn large_map(map: MapType, seed: u64) -> Self {
         let base = Self::map(map, seed);
-        let erosion = base.erosion.map(|e| ErosionParams { tributaries: 12, ..e });
+        let erosion = base.erosion.map(|e| ErosionParams { tributaries: 12, sloped: true, ..e });
         match map {
             MapType::Plain => Self { play_hill_amplitude_cm: 2_200, rim_m: 400, erosion, ..base },
             MapType::Valley => Self { rim_m: 1_500, erosion, ..base },
@@ -416,6 +416,12 @@ impl WorldGen {
         self.relief.as_ref().and_then(|r| r.altitude_cm(x_cm, y_cm)).unwrap_or_else(|| self.formula_cm(x_cm, y_cm))
     }
 
+    /// Surface de l'eau (cm) d'une rivière en pente ou d'un lac perché.
+    #[must_use]
+    pub fn raised_level_cm(&self, x_cm: i64, y_cm: i64) -> Option<i32> {
+        self.relief.as_ref().and_then(|r| r.level_cm(x_cm, y_cm))
+    }
+
     /// Altitude (cm) de la formule seule, sans érosion.
     pub(crate) fn formula_cm(&self, x_cm: i64, y_cm: i64) -> i32 {
         let p = &self.params;
@@ -606,7 +612,12 @@ impl WorldGen {
     /// au-dessus de la limite des arbres. La pente est laissée au rendu.
     #[must_use]
     pub fn forest_density_q16(&self, x_cm: i64, y_cm: i64, altitude_cm: i32) -> i64 {
+        // Au-dessus de l'eau la plus proche : pas d'arbre sur une rive.
+        let near = self.relief.as_ref().and_then(|r| r.level_near_cm(x_cm, y_cm));
         let altitude = i64::from(altitude_cm);
+        if near.is_some_and(|level| altitude <= i64::from(level) + 90) {
+            return 0;
+        }
         if altitude <= i64::from(WATER_LEVEL_CM) + 150 {
             return 0;
         }
@@ -1013,6 +1024,21 @@ mod tests {
                     let least = params.erosion.unwrap().min_buildable_percent;
                     assert!(g.relief().unwrap().buildable_percent((819_200, 819_200)) >= least, "{map:?}");
                     assert!(g.relief().unwrap().tributaries().len() >= 4, "{map:?}");
+                    // Rivières en pente : elles montent, et leurs rives les tiennent.
+                    let level = |x: i64, y: i64| g.raised_level_cm(x * 800 + 400, y * 800 + 400);
+                    let mut highest = 0;
+                    for y in 0..1_024 {
+                        for x in 0..1_024 {
+                            let Some(here) = level(x, y) else { continue };
+                            highest = highest.max(here);
+                            assert!(g.altitude_cm(x * 800 + 400, y * 800 + 400) < here, "{map:?} sans eau en ({x}, {y})");
+                            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                                let bank = g.altitude_cm((x + dx) * 800 + 400, (y + dy) * 800 + 400);
+                                assert!(level(x + dx, y + dy).is_some() || bank <= 0 || bank > here, "{map:?} fuit en ({x}, {y})");
+                            }
+                        }
+                    }
+                    assert!(highest > 1_000, "{map:?} : {highest} cm");
                     // L'ébauche montre la même forme que la carte finie.
                     let draft = WorldGen::draft(params, 8_192, 8_192);
                     let same = (0..400).filter(|k| {

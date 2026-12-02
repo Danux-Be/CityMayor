@@ -478,15 +478,14 @@ fn in_bounds(world: &World, p: [f32; 2]) -> bool {
     p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= grid.width() as f32 * size && p[1] <= grid.height() as f32 * size
 }
 
-/// Sol sous le niveau de la mer (fleuve, lac) : pas encore de ponts.
+/// Sol sous l'eau (mer, fleuve, rivière, lac).
 fn under_water(world: &World, p: [f32; 2]) -> bool {
     let size = world.config().tile_size_m as f32;
     world
         .zoning()
         .grid()
         .tile_at((p[0] / size) as u32, (p[1] / size) as u32)
-        .and_then(|t| world.terrain().altitude_cm(t))
-        .is_some_and(|cm| cm <= 0)
+        .is_some_and(|t| world.terrain().water_level_cm(t).is_some())
 }
 
 /// Emprise circulaire constructible : dans la carte, hors de l'eau.

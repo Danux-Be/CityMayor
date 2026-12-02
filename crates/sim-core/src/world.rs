@@ -244,6 +244,10 @@ pub struct World {
     rng: Pcg32,
 
     terrain: Terrain,
+    /// Surface naturelle des rivières en pente, par tuile ; vide sans elles.
+    natural_water: Vec<i32>,
+    /// Change quand la surface de l'eau change.
+    water_revision: u32,
     /// Change à chaque modification du relief (le rendu sait quoi refaire).
     terrain_revision: u32,
     /// Gestes annulables.
@@ -337,6 +341,8 @@ impl World {
             calendar,
             rng: Pcg32::new(seed, 0),
             terrain,
+            natural_water: Vec::new(),
+            water_revision: 0,
             terrain_revision: 0,
             history: History::default(),
             worldgen: None,
@@ -378,6 +384,8 @@ impl World {
             .unwrap_or_else(|_| Terrain::flat(width.max(1), height.max(1)));
         let mut world = Self::new(config, seed, terrain);
         world.worldgen = Some(generator);
+        world.natural_water = world.natural_levels().unwrap_or_default();
+        world.settle_water();
         world
     }
 
@@ -427,6 +435,12 @@ impl World {
     #[must_use]
     pub const fn terrain_revision(&self) -> u32 {
         self.terrain_revision
+    }
+
+    /// Numéro de version de la surface de l'eau.
+    #[must_use]
+    pub const fn water_revision(&self) -> u32 {
+        self.water_revision
     }
 
     /// Gestes annulables.
@@ -673,8 +687,23 @@ impl World {
         self.history.push(Edit { changes: vec![Change::Heights(plan.changes)], cost_cents: plan.cost_cents });
     }
 
+    /// Remet l'eau à son équilibre sur le relief actuel.
+    fn settle_water(&mut self) {
+        if self.natural_water.is_empty() {
+            return;
+        }
+        let surface = crate::water::settle(self.terrain.heights(), &self.natural_water);
+        if let Ok(grid) = Grid::from_vec(self.terrain.width(), self.terrain.height(), surface) {
+            if self.terrain.water() != Some(&grid) {
+                self.terrain.set_water(grid);
+                self.water_revision = self.water_revision.wrapping_add(1);
+            }
+        }
+    }
+
     /// Le relief a changé : constructibilité et rendu à revoir.
     fn relief_changed(&mut self) {
+        self.settle_water();
         self.terrain_revision = self.terrain_revision.wrapping_add(1);
         self.growth_candidates_dirty = true;
     }

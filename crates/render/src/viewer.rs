@@ -294,6 +294,7 @@ pub(crate) fn reset_game_resources(commands: &mut Commands) {
     commands.insert_resource(Tour::inactive());
     commands.remove_resource::<Forest>();
     commands.remove_resource::<Ground>();
+    commands.remove_resource::<Rivers>();
     commands.insert_resource(ClearColor(Color::BLACK));
 }
 
@@ -641,6 +642,57 @@ impl Ground {
         }
         self.chunks = kept;
         self.spawn(world, &carve, commands, meshes, &inside);
+    }
+}
+
+/// Eaux au-dessus de 0 m, par morceaux ; refaites quand leur surface change.
+#[derive(Resource)]
+struct Rivers {
+    material: Handle<WaterMaterial>,
+    revision: u32,
+    chunks: Vec<RiverChunk>,
+}
+
+/// Coin (tuiles), géométrie affichée et entité d'un morceau d'eau.
+type RiverChunk = ((i64, i64), nature::WaterChunk, Option<(Entity, Handle<Mesh>)>);
+
+impl Rivers {
+    fn new(world: &World, material: Handle<WaterMaterial>, commands: &mut Commands, meshes: &mut Assets<Mesh>) -> Self {
+        let chunks = nature::water_chunk_origins(world).into_iter().map(|o| (o, nature::WaterChunk::default(), None)).collect();
+        let mut rivers = Self { material, revision: world.water_revision(), chunks };
+        rivers.rebuild(world, commands, meshes);
+        rivers
+    }
+
+    fn refresh(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        if self.revision != world.water_revision() {
+            self.revision = world.water_revision();
+            self.rebuild(world, commands, meshes);
+        }
+    }
+
+    fn rebuild(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        if disabled("eau") {
+            return;
+        }
+        for (origin, built, shown) in &mut self.chunks {
+            let chunk = nature::water_chunk(world, *origin);
+            if chunk == *built {
+                continue;
+            }
+            if let Some((entity, handle)) = shown.take() {
+                commands.entity(entity).despawn();
+                meshes.remove(&handle);
+            }
+            if !chunk.indices.is_empty() {
+                let normals = vec![[0.0, 1.0, 0.0]; chunk.positions.len()];
+                let data = mesh(chunk.positions.clone(), normals, None, Some(chunk.flow.clone()), chunk.indices.clone(), RenderAssetUsages::RENDER_WORLD);
+                let handle = meshes.add(data);
+                let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(self.material.clone()), Transform::default(), bevy::light::NotShadowCaster)).id();
+                *shown = Some((entity, handle));
+            }
+            *built = chunk;
+        }
     }
 }
 
@@ -1324,6 +1376,8 @@ fn setup(
         },
     });
     handles.water = water_mat.clone();
+    let rivers = Rivers::new(world, water_mat.clone(), &mut commands, &mut meshes);
+    commands.insert_resource(rivers);
     if !disabled("eau") {
     commands.spawn((
         Mesh3d(meshes.add(mesh(water_positions, water_normals, None, None, water_indices, static_usage))),
@@ -1642,7 +1696,7 @@ fn camera_controls(
         camera.target_pitch = camera.target_pitch.clamp(b.min_pitch, b.max_pitch);
         camera.target_distance = camera.target_distance.clamp(b.min_distance, b.max_distance);
         let (fx, fz) = b.clamp_focus(camera.target_focus.x, camera.target_focus.z);
-        camera.target_focus = Vec3::new(fx, nature::ground_altitude_m(&sim.world, fx, fz).max(0.0), fz);
+        camera.target_focus = Vec3::new(fx, nature::surface_altitude_m(&sim.world, fx, fz), fz);
 
         // Amortissement exponentiel, indépendant du framerate.
         let k = 1.0 - (-10.0 * dt).exp();
@@ -1664,7 +1718,7 @@ fn orbit_transform(camera: &OrbitCamera, world: &World) -> Transform {
         horizontal * camera.yaw.cos(),
     );
     let mut eye = camera.focus + offset;
-    let ground = nature::ground_altitude_m(world, eye.x, eye.z).max(0.0);
+    let ground = nature::surface_altitude_m(world, eye.x, eye.z);
     eye.y = eye.y.max(ground + camera.bounds.ground_clearance);
     Transform::from_translation(eye).looking_at(camera.focus, Vec3::Y)
 }
@@ -1791,6 +1845,7 @@ fn refresh_city(
     mut city: ResMut<City>,
     mut forest: ResMut<Forest>,
     ground: Option<ResMut<Ground>>,
+    rivers: Option<ResMut<Rivers>>,
     mut commands: Commands,
     mut built_signature: Local<Option<(u32, u32, u32)>>,
     mut since_last: Local<f32>,
@@ -1807,6 +1862,9 @@ fn refresh_city(
     let changed = city.refresh(world, &mut commands, &mut meshes, &handles);
     if let Some(mut ground) = ground {
         ground.refresh(world, &mut commands, &mut meshes);
+    }
+    if let Some(mut rivers) = rivers {
+        rivers.refresh(world, &mut commands, &mut meshes);
     }
     // Forêt : seules les cellules de la ville dont les arbres ont changé. Les
     // niveaux streamés sont libérés ; `stream_forest` les reconstruit.
@@ -1857,7 +1915,7 @@ fn city_spots(
         .iter()
         .filter_map(|(s, t)| t.map(|t| (*s, t)))
         // Pas d'arbre dans l'eau d'un terrain creusé.
-        .filter(|(s, _)| s.base[1] > 0.0)
+        .filter(|(s, t)| s.base[1] > 0.0 && world.terrain().water_level_cm(*t).is_none())
         .filter(|(s, t)| urban::tree_allowed(world, roads, s.base[0], s.base[2], *t))
         .map(|(s, _)| s)
         .collect()
@@ -2007,7 +2065,16 @@ impl Tour {
             let ground = |x: f32, z: f32| Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
             for (k, [mouth, source]) in relief.tributaries().iter().enumerate() {
                 let (a, b) = ((mouth.0 as f32 / 100.0, mouth.1 as f32 / 100.0), (source.0 as f32 / 100.0, source.1 as f32 / 100.0));
-                views.push((format!("affluent-{k}"), ground(a.0 * 0.6 + b.0 * 0.4, a.1 * 0.6 + b.1 * 0.4), 0.8, 0.5, 420.0));
+                let middle = (a.0 * 0.6 + b.0 * 0.4, a.1 * 0.6 + b.1 * 0.4);
+                let tile = world.config().tile_size_m as f32;
+                let (tx, ty) = ((middle.0 / tile) as i64, (middle.1 / tile) as i64);
+                let near = (-40..=40i64)
+                    .flat_map(|dy| (-40..=40i64).map(move |dx| (dx, dy)))
+                    .filter(|(dx, dy)| world.water_at_tile(tx + dx, ty + dy).is_some_and(|cm| cm > 0))
+                    .min_by_key(|(dx, dy)| dx * dx + dy * dy)
+                    .unwrap_or((0, 0));
+                let p = (middle.0 + near.0 as f32 * tile, middle.1 + near.1 as f32 * tile);
+                views.push((format!("affluent-{k}"), ground(p.0, p.1), 0.8, 0.5, 420.0));
             }
             let tile = world.config().tile_size_m as f32;
             let steepest = world.terrain().heights().iter().filter(|(_, h)| **h > 0).max_by_key(|(t, _)| world.terrain().max_slope_cm(*t));

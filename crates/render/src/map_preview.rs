@@ -39,6 +39,7 @@ pub fn preview(world: &World) -> MapPreview {
         step,
         |x, z| crate::nature::ground_altitude_m(world, x, z),
         |x, z, a| crate::nature::forest_density(world, x, z, a),
+        |x, z| crate::nature::water_level_m(world, x, z),
     );
     draw_roads(world, step, &mut pixels);
     draw_territory(world, step, &mut pixels);
@@ -56,12 +57,13 @@ pub fn draft(map: MapType, seed: u64) -> MapPreview {
         step,
         |x, z| generator.altitude_cm(cm(x), cm(z)) as f32 / 100.0,
         |x, z, a| generator.forest_density_q16(cm(x), cm(z), (a * 100.0) as i32) as f32 / 65_536.0,
+        |_, _| None,
     );
     MapPreview { pixels, stats: None }
 }
 
 /// Relief ombré : eau, plages, roche, herbe et forêts.
-fn relief(step: [f32; 2], altitude: impl Fn(f32, f32) -> f32, forest: impl Fn(f32, f32, f32) -> f32) -> Vec<u8> {
+fn relief(step: [f32; 2], altitude: impl Fn(f32, f32) -> f32, forest: impl Fn(f32, f32, f32) -> f32, water: impl Fn(f32, f32) -> Option<f32>) -> Vec<u8> {
     let heights: Vec<f32> = (0..SIZE * SIZE)
         .map(|i| altitude(((i % SIZE) as f32 + 0.5) * step[0], ((i / SIZE) as f32 + 0.5) * step[1]))
         .collect();
@@ -73,8 +75,9 @@ fn relief(step: [f32; 2], altitude: impl Fn(f32, f32) -> f32, forest: impl Fn(f3
             let dx = (height(px + 1, py) - a) / step[0];
             let dz = (height(px, py + 1) - a) / step[1];
             let slope = dx.hypot(dz);
-            let color = if a <= 0.0 {
-                let depth = (-a / 8.0).clamp(0.0, 1.0);
+            let level = water((px as f32 + 0.5) * step[0], (py as f32 + 0.5) * step[1]).or((a <= 0.0).then_some(0.0));
+            let color = if let Some(level) = level {
+                let depth = ((level - a) / 8.0).clamp(0.0, 1.0);
                 [0.36 - 0.22 * depth, 0.60 - 0.26 * depth, 0.72 - 0.20 * depth]
             } else {
                 let x = (px as f32 + 0.5) * step[0];
@@ -156,7 +159,7 @@ fn stats(world: &World) -> MapStats {
     let (mut water, mut flat, mut forest, mut highest) = (0usize, 0usize, 0usize, 0);
     for (id, &cm) in heights.iter() {
         highest = highest.max(cm);
-        if cm <= 0 {
+        if world.terrain().water_level_cm(id).is_some() {
             water += 1;
             continue;
         }

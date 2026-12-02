@@ -33,6 +33,8 @@ pub enum Structure {
 pub const PROFILE_STEP_M: f32 = 4.0;
 /// Hauteur minimale du tablier au-dessus de l'eau (m).
 pub const WATER_CLEARANCE_M: f32 = 7.0;
+/// Idem au-dessus d'une rivière en pente : on n'y navigue pas.
+pub const STREAM_CLEARANCE_M: f32 = 2.8;
 /// Hauteur minimale d'une route qui en enjambe une autre (m, de chaussée
 /// à chaussée).
 pub const OVERPASS_CLEARANCE_M: f32 = 7.5;
@@ -95,8 +97,11 @@ pub fn profile_pinned(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f3
     }
     let ground: Vec<f32> = plan.iter().map(|p| ground_altitude_m(world, p[0], p[1])).collect();
     let water_level = sim_core::terrain::WATER_LEVEL_CM as f32 / 100.0;
-    let wet: Vec<bool> = ground.iter().map(|g| *g < water_level + 0.3).collect();
-    let mut h: Vec<f32> = ground.iter().map(|g| g.max(water_level) + lift).collect();
+    // Surface de la rivière en pente ou du lac franchi, au-dessus de 0 m.
+    let raised: Vec<Option<f32>> = plan.iter().map(|p| crate::nature::water_level_m(world, p[0], p[1]).filter(|l| *l > water_level)).collect();
+    let wet: Vec<bool> = ground.iter().zip(&raised).map(|(g, r)| r.is_some() || *g < water_level + 0.3).collect();
+    let level = |i: usize| raised[i].unwrap_or(water_level);
+    let mut h: Vec<f32> = ground.iter().enumerate().map(|(i, g)| g.max(level(i)) + lift).collect();
     if let Some(y) = ends[0] {
         h[0] = y;
     }
@@ -106,7 +111,7 @@ pub fn profile_pinned(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f3
     let g = max_grade(spec);
 
     // Contraintes dures : tirant d'air et passages supérieurs.
-    let mut hard: Vec<(f32, f32)> = (0..n).filter(|&i| wet[i]).map(|i| (s[i], water_level + WATER_CLEARANCE_M)).collect();
+    let mut hard: Vec<(f32, f32)> = (0..n).filter(|&i| wet[i]).map(|i| (s[i], level(i) + if raised[i].is_some() { STREAM_CLEARANCE_M } else { WATER_CLEARANCE_M })).collect();
     hard.extend_from_slice(above);
 
     let mut y = vec![0.0f32; n];
@@ -131,7 +136,7 @@ pub fn profile_pinned(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f3
     let mut kind: Vec<Structure> = (0..n)
         .map(|i| {
             let above_ground = y[i] - (ground[i] + lift);
-            if (wet[i] && y[i] > water_level + 1.0) || above_ground > BRIDGE_ABOVE_M {
+            if (wet[i] && y[i] > level(i) + 1.0) || above_ground > BRIDGE_ABOVE_M {
                 Structure::Bridge
             } else if above_ground < -TUNNEL_BELOW_M {
                 Structure::Tunnel

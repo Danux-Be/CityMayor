@@ -67,6 +67,7 @@ pub mod territory;
 pub mod terrain;
 pub mod time;
 pub mod traffic;
+pub mod water;
 pub mod world;
 pub mod worldgen;
 pub mod zoning;

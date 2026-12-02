@@ -48,6 +48,8 @@ pub struct ErosionParams {
     /// Part minimale (%) de la zone jouable hors d'eau et à moins de 10 % de
     /// pente : les collines sont adoucies jusqu'à l'obtenir.
     pub min_buildable_percent: usize,
+    /// Affluents en pente et lacs perchés ; sinon, des bras plats à 0 m.
+    pub sloped: bool,
 }
 
 /// Une échelle d'érosion.
@@ -64,6 +66,7 @@ impl Default for ErosionParams {
             valley: ErosionPass { passes: 18, strength_q16: 2_300, creep_q16: 5_500 },
             gully: ErosionPass { passes: 8, strength_q16: 160, creep_q16: 5_000 },
             tributaries: 4, min_buildable_percent: 60,
+            sloped: false,
         }
     }
 }
@@ -74,6 +77,21 @@ const STREAM_MIN_CELLS: usize = 48;
 /// Un affluent ne remonte pas au-delà de cette altitude (cm) : plus haut,
 /// son lit serait un canyon jusqu'au niveau de l'eau.
 const STREAM_MAX_CM: i64 = 1_700;
+/// Altitude maximale d'un affluent en pente (cm).
+const SLOPED_MAX_CM: i64 = 12_000;
+/// Enfoncement de l'eau d'un affluent en pente sous le sol naturel (cm), et
+/// rive minimale au-dessus de l'eau.
+const SLOPED_INCISION_CM: i64 = 130;
+const SLOPED_FREEBOARD_CM: i64 = 40;
+/// Lac perché : demi-longueur (cellules) et demi-largeur ajoutée (cm).
+const LAKE_HALF_CELLS: usize = 22;
+const LAKE_HALF_CM: i64 = 9_000;
+/// Montée d'eau maximale remplacée par un lac (cm) : pas au flanc d'un versant.
+const LAKE_MAX_RISE_CM: i64 = 400;
+
+/// Pas d'eau.
+pub(crate) const DRY: i32 = i32::MIN;
+
 /// Embouchures écartées d'au moins (cellules).
 const STREAM_SPACING: i64 = 40;
 /// Demi-largeur en eau (cm) à la source et à l'embouchure ; profondeur.
@@ -94,6 +112,9 @@ pub struct Relief {
     width: i64,
     height: i64,
     heights: Vec<i32>,
+    /// Surface (cm) des rivières en pente et des lacs perchés, [`DRY`]
+    /// ailleurs ; vide sans rivière en pente.
+    levels: Vec<i32>,
     /// Embouchure et source (cm) de chaque affluent.
     tributaries: Vec<[(i64, i64); 2]>,
 }
@@ -114,6 +135,40 @@ impl Relief {
         Some((top * (CELL_CM - fy) + bottom * fy).div_euclid(CELL_CM * CELL_CM) as i32)
     }
 
+    /// Surface (cm) de la rivière en pente ou du lac perché au nœud le plus
+    /// proche ; `None` sans eau de ce genre.
+    #[must_use]
+    pub fn level_cm(&self, x_cm: i64, y_cm: i64) -> Option<i32> {
+        let (ix, iy) = ((x_cm - self.origin_cm + CELL_CM / 2).div_euclid(CELL_CM), (y_cm - self.origin_cm + CELL_CM / 2).div_euclid(CELL_CM));
+        if self.levels.is_empty() || ix < 0 || iy < 0 || ix >= self.width || iy >= self.height {
+            return None;
+        }
+        Some(self.levels[(iy * self.width + ix) as usize]).filter(|l| *l != DRY)
+    }
+
+    /// Surface (cm) la plus haute d'une rivière en pente à deux mailles au plus.
+    #[must_use]
+    pub fn level_near_cm(&self, x_cm: i64, y_cm: i64) -> Option<i32> {
+        if self.levels.is_empty() {
+            return None;
+        }
+        (-2..=2).flat_map(|dy| (-2..=2).map(move |dx| (dx, dy))).filter_map(|(dx, dy)| self.level_cm(x_cm + dx * CELL_CM, y_cm + dy * CELL_CM)).max()
+    }
+
+    /// Des rivières en pente existent-elles ici ?
+    #[must_use]
+    pub fn is_sloped(&self) -> bool {
+        !self.levels.is_empty()
+    }
+
+    /// Nœuds `[x0, x1] × [y0, y1]` (tuiles, peut dépasser la zone jouable)
+    /// couverts par la grille.
+    #[must_use]
+    pub fn tile_bounds(&self) -> [i64; 4] {
+        let first = (self.origin_cm - CELL_CM / 2) / CELL_CM;
+        [first, first, first + self.width - 1, first + self.height - 1]
+    }
+
     /// Embouchure et source (cm) de chaque affluent.
     #[must_use]
     pub fn tributaries(&self) -> &[[(i64, i64); 2]] {
@@ -131,7 +186,8 @@ impl Relief {
             for x in 0..w {
                 let here = at(x, y);
                 let flat = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|(dx, dy)| (at(x + dx, y + dy) - here).abs() <= 80);
-                good += usize::from(here > 0 && flat);
+                let dry = self.levels.is_empty() || self.levels[((y + first) * self.width + x + first) as usize] == DRY;
+                good += usize::from(here > 0 && flat && dry);
             }
         }
         good * 100 / ((w * h).max(1) as usize)
@@ -149,6 +205,9 @@ impl Relief {
         );
         let formula = work.sample(world);
         work.h = formula.iter().map(|h| h * Q).collect();
+        if params.sloped {
+            work.level = vec![DRY; work.h.len()];
+        }
         work.widen_valleys(world, params.valley);
 
         // Moitié des passes, affluents, puis l'autre moitié : les ravines
@@ -171,7 +230,11 @@ impl Relief {
                 found.push(path);
             }
             for path in &found {
-                work.carve(path);
+                if params.sloped {
+                    work.carve_sloped(path);
+                } else {
+                    work.carve(path);
+                }
             }
             if found.is_empty() {
                 break;
@@ -180,14 +243,15 @@ impl Relief {
         for _ in params.gully.passes / 2..params.gully.passes {
             work.pass(params.gully);
         }
-        let heights = work
+        let mut heights: Vec<i32> = work
             .h
             .iter()
             .zip(&formula)
             .zip(&work.weight)
             .map(|((h, f), w)| lerp(*f, h.div_euclid(Q), *w) as i32)
             .collect();
-        Self { origin_cm: work.origin, width: work.width, height: work.height, heights, tributaries }
+        work.contain(&mut heights);
+        Self { origin_cm: work.origin, width: work.width, height: work.height, heights, levels: work.level, tributaries }
     }
 }
 
@@ -270,6 +334,8 @@ struct Work {
     order: Vec<u32>,
     /// Cellules drainées.
     area: Vec<i64>,
+    /// Surface (cm) des rivières en pente ; vide sans elles.
+    level: Vec<i32>,
 }
 
 /// Voisines, les orthogonales d'abord.
@@ -278,7 +344,7 @@ const AROUND: [(i64, i64); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 
 impl Work {
     fn new(world: &WorldGen, origin: i64, cell: i64, size: (i64, i64)) -> Self {
         let mut work =
-            Self { width: size.0, height: size.1, origin, cell, h: Vec::new(), weight: Vec::new(), soft: Vec::new(), receiver: Vec::new(), order: Vec::new(), area: Vec::new() };
+            Self { width: size.0, height: size.1, origin, cell, h: Vec::new(), weight: Vec::new(), soft: Vec::new(), receiver: Vec::new(), order: Vec::new(), area: Vec::new(), level: Vec::new() };
         work.weight = (0..(size.0 * size.1) as usize)
             .map(|i| {
                 let (x, y) = (i as i64 % work.width, i as i64 / work.width);
@@ -355,6 +421,21 @@ impl Work {
         })
     }
 
+    /// Rivière en pente ou lac perché ?
+    fn sloped(&self, i: usize) -> bool {
+        !self.level.is_empty() && self.level[i] != DRY
+    }
+
+    fn is_wet(&self, i: usize) -> bool {
+        self.h[i] <= 0 || self.sloped(i)
+    }
+
+    /// Altitude (cm × 256) vers laquelle l'érosion abaisse l'amont de `i` :
+    /// son sol, ou la rive d'une rivière en pente.
+    fn base(&self, i: usize) -> i64 {
+        if self.sloped(i) { (i64::from(self.level[i]) + SLOPED_FREEBOARD_CM) * Q } else { self.h[i] }
+    }
+
     fn is_border(&self, i: usize) -> bool {
         let (x, y) = (i as i64 % self.width, i as i64 / self.width);
         x == 0 || y == 0 || x == self.width - 1 || y == self.height - 1
@@ -370,9 +451,9 @@ impl Work {
         self.order.clear();
         self.receiver = (0..n as u32).collect();
         for i in 0..n {
-            if self.h[i] <= 0 || self.is_border(i) {
-                filled[i] = self.h[i];
-                heap.push(self.h[i], i as u32);
+            if self.is_wet(i) || self.is_border(i) {
+                filled[i] = if self.sloped(i) { i64::from(self.level[i]) * Q } else { self.h[i] };
+                heap.push(filled[i], i as u32);
             }
         }
         while let Some((level, i)) = heap.pop() {
@@ -394,7 +475,7 @@ impl Work {
         }
         self.area = vec![1; n];
         for i in 0..n {
-            if self.h[i] <= 0 || self.is_border(i) {
+            if self.is_wet(i) || self.is_border(i) {
                 continue;
             }
             let mut best = (0, i);
@@ -422,23 +503,24 @@ impl Work {
         for k in 0..self.order.len() {
             let i = self.order[k] as usize;
             let r = self.receiver[i] as usize;
-            if r == i || self.h[i] <= self.h[r] {
+            let base = self.base(r);
+            if r == i || self.h[i] <= base {
                 continue;
             }
             // Implicite : stable quel que soit le débit.
             let force = mul(isqrt(self.area[i] * 256) * params.strength_q16 / 16, self.soft[i]);
-            let target = (self.h[i] * ONE + self.h[r].max(Q * FLOOR_CM) * force) / (ONE + force);
+            let target = (self.h[i] * ONE + base.max(Q * FLOOR_CM) * force) / (ONE + force);
             self.h[i] = target.max((Q * FLOOR_CM).min(self.h[i]));
         }
         let before = self.h.clone();
         for i in 0..before.len() {
-            if before[i] <= 0 || self.is_border(i) {
+            if before[i] <= 0 || self.sloped(i) || self.is_border(i) {
                 continue;
             }
             let mut sum = 0;
             for (k, diagonal) in self.neighbours(i) {
                 // Berges : l'eau ne tire pas la rive vers le bas.
-                if !diagonal && before[k] > 0 {
+                if !diagonal && before[k] > 0 && !self.sloped(k) {
                     sum += before[k] - before[i];
                 }
             }
@@ -452,7 +534,7 @@ impl Work {
         for &i in &self.order {
             let r = self.receiver[i as usize];
             let best = upstream[r as usize];
-            if r != i && self.h[i as usize] > 0 && (best == r || self.area[i as usize] > self.area[best as usize]) {
+            if r != i && !self.is_wet(i as usize) && (best == r || self.area[i as usize] > self.area[best as usize]) {
                 upstream[r as usize] = i;
             }
         }
@@ -461,6 +543,7 @@ impl Work {
 
     /// Tracé (cm, de l'embouchure à la source) du meilleur affluent restant.
     fn stream(&self, seed: u64, taken: &[[(i64, i64); 2]], play: (i64, i64), water: &[usize], upstream: &[u32]) -> Option<Vec<(i64, i64)>> {
+        let highest = if self.level.is_empty() { STREAM_MAX_CM } else { SLOPED_MAX_CM };
         let in_play = |i: usize| {
             let (x, y) = self.position(i);
             x >= 0 && y >= 0 && x <= play.0 && y <= play.1
@@ -468,7 +551,7 @@ impl Work {
         let mut mouths: Vec<(i64, u32)> = (0..self.h.len())
             .filter(|&i| {
                 let r = self.receiver[i] as usize;
-                r != i && self.h[i] > 0 && self.h[r] <= 0 && water[r] >= STREAM_WATER && self.area[i] >= STREAM_AREA && in_play(i)
+                r != i && !self.is_wet(i) && self.is_wet(r) && water[r] >= STREAM_WATER && self.area[i] >= STREAM_AREA && in_play(i)
             })
             .map(|i| (self.area[i], i as u32))
             .collect();
@@ -484,7 +567,7 @@ impl Work {
                 let last = *cells.last()?;
                 let next = upstream[last as usize];
                 let i = next as usize;
-                if next == last || self.area[i] < STREAM_AREA / 4 || self.h[i] > STREAM_MAX_CM * Q || self.weight[i] < ONE {
+                if next == last || self.area[i] < STREAM_AREA / 4 || self.h[i] > highest * Q || self.weight[i] < ONE {
                     break;
                 }
                 cells.push(next);
@@ -501,7 +584,7 @@ impl Work {
     fn water_bodies(&self) -> Vec<usize> {
         let mut size = vec![0usize; self.h.len()];
         for start in 0..self.h.len() {
-            if self.h[start] > 0 || size[start] > 0 {
+            if !self.is_wet(start) || size[start] > 0 {
                 continue;
             }
             let mut body = vec![start];
@@ -509,7 +592,7 @@ impl Work {
             let mut k = 0;
             while k < body.len() {
                 for (n, _) in self.neighbours(body[k]) {
-                    if self.h[n] <= 0 && size[n] == 0 {
+                    if self.is_wet(n) && size[n] == 0 {
                         size[n] = 1;
                         body.push(n);
                     }
@@ -557,12 +640,11 @@ impl Work {
         points
     }
 
-    /// Creuse le lit, les berges et la vallée d'un affluent.
-    fn carve(&mut self, path: &[(i64, i64)]) {
+    /// Cellules à moins de `reach` (cm) du tracé : distance au carré et
+    /// avancement (Q16) du point le plus proche.
+    fn near_path(&self, path: &[(i64, i64)], reach: i64) -> std::collections::BTreeMap<usize, (i64, i64)> {
         let n = path.len();
-        let reach = STREAM_HALF_CM[1] + STREAM_BANK_CM + STREAM_VALLEY_CM;
         let cells = reach / CELL_CM + 2;
-        // Distance (cm) au tracé et avancement (Q16) du point le plus proche.
         let mut near: std::collections::BTreeMap<usize, (i64, i64)> = std::collections::BTreeMap::new();
         for k in 0..n - 1 {
             let (a, b) = (path[k], path[k + 1]);
@@ -587,6 +669,13 @@ impl Work {
                 }
             }
         }
+        near
+    }
+
+    /// Creuse le lit, les berges et la vallée d'un affluent.
+    fn carve(&mut self, path: &[(i64, i64)]) {
+        let n = path.len();
+        let near = self.near_path(path, STREAM_HALF_CM[1] + STREAM_BANK_CM + STREAM_VALLEY_CM);
         let head = path.last().copied().unwrap_or_default();
         let (hx, hy) = ((head.0 - self.origin) / CELL_CM, (head.1 - self.origin) / CELL_CM);
         let spring = (self.h[(hy.clamp(0, self.height - 1) * self.width + hx.clamp(0, self.width - 1)) as usize] / Q).max(0);
@@ -610,6 +699,138 @@ impl Work {
                 lerp(110, natural.max(110), smoothstep(bank, bank + STREAM_VALLEY_CM, d))
             };
             self.h[i] = self.h[i].min((carved + lift) * Q);
+        }
+    }
+
+    /// Niveau de l'eau (cm) le long d'un affluent en pente, de l'embouchure à
+    /// la source, et demi-largeur de lac ajoutée (cm) à chaque point.
+    ///
+    /// Le niveau ne descend jamais vers l'amont, et reste sous le sol naturel
+    /// le plus bas des deux rives : la rivière coule dans sa vallée.
+    fn river_profile(&self, path: &[(i64, i64)]) -> (Vec<i64>, Vec<i64>) {
+        let n = path.len();
+        let cell = |p: (i64, i64)| ((p.0 - self.origin + CELL_CM / 2).div_euclid(CELL_CM), (p.1 - self.origin + CELL_CM / 2).div_euclid(CELL_CM));
+        let index = |x: i64, y: i64| (y.clamp(0, self.height - 1) * self.width + x.clamp(0, self.width - 1)) as usize;
+        // Niveau de l'eau où l'affluent se jette.
+        let receiving = path
+            .iter()
+            .take(6)
+            .filter_map(|p| {
+                let i = index(cell(*p).0, cell(*p).1);
+                if self.sloped(i) { Some(i64::from(self.level[i])) } else { (self.h[i] <= 0).then_some(0) }
+            })
+            .min()
+            .unwrap_or(0);
+        let mut level: Vec<i64> = path
+            .iter()
+            .map(|p| {
+                let (cx, cy) = cell(*p);
+                let mut low = i64::MAX;
+                for dy in -3..=3 {
+                    for dx in -3..=3 {
+                        let i = index(cx + dx, cy + dy);
+                        if !self.is_wet(i) {
+                            low = low.min(self.h[i].div_euclid(Q));
+                        }
+                    }
+                }
+                if low == i64::MAX { receiving } else { (low - SLOPED_INCISION_CM).max(receiving) }
+            })
+            .collect();
+        for k in (0..n.saturating_sub(1)).rev() {
+            level[k] = level[k].min(level[k + 1]);
+        }
+        // Lissage : des rapides plutôt que des marches. Reste sous l'enveloppe.
+        let envelope = level.clone();
+        for _ in 0..3 {
+            let before = level.clone();
+            for k in 0..n {
+                let (a, b) = (k.saturating_sub(4), (k + 4).min(n - 1));
+                level[k] = (before[a..=b].iter().sum::<i64>() / (b - a + 1) as i64).min(envelope[k]);
+            }
+        }
+        for p in level.iter_mut().take(6) {
+            *p = receiving;
+        }
+        // Lac perché : le tronçon le plus plat, loin des deux bouts.
+        let mut bulge = vec![0; n];
+        let (first, last) = (LAKE_HALF_CELLS + 14, n.saturating_sub(LAKE_HALF_CELLS + STREAM_HEAD));
+        let best = (first..last).min_by_key(|k| (level[k + LAKE_HALF_CELLS] - level[k - LAKE_HALF_CELLS], *k));
+        if let Some(center) = best {
+            let (a, b) = (center - LAKE_HALF_CELLS, center + LAKE_HALF_CELLS);
+            // Au-dessus du fleuve, sinon ce n'est qu'un bras mort.
+            if level[b] - level[a] <= LAKE_MAX_RISE_CM && level[a] >= 150 {
+                let flat = level[a];
+                for k in a..=b {
+                    level[k] = flat;
+                    let t = (k as i64 - center as i64).abs() * ONE / LAKE_HALF_CELLS as i64;
+                    bulge[k] = mul(LAKE_HALF_CM, ONE - smoothstep(ONE / 5, ONE, t));
+                }
+            }
+        }
+        (level, bulge)
+    }
+
+    /// Creuse un affluent en pente : le lit, les berges et la vallée suivent le
+    /// niveau de l'eau le long du tracé.
+    fn carve_sloped(&mut self, path: &[(i64, i64)]) {
+        let n = path.len();
+        let (level, bulge) = self.river_profile(path);
+        let near = self.near_path(path, STREAM_HALF_CM[1] + LAKE_HALF_CM + STREAM_BANK_CM + STREAM_VALLEY_CM);
+        let length = (n as i64 - 1) * ONE;
+        let along_of = |list: &[i64], along: i64| {
+            let k = ((along / ONE) as usize).min(n - 1);
+            lerp(list[k], list[(k + 1).min(n - 1)], along % ONE)
+        };
+        for (i, (d2, along)) in near {
+            let d = isqrt(d2);
+            let natural = self.h[i].div_euclid(Q);
+            if self.is_wet(i) {
+                continue;
+            }
+            let water = along_of(&level, along);
+            // Les berges d'un lac ne sont pas tirées à la règle.
+            let (x, y) = self.position(i);
+            let lake = along_of(&bulge, along);
+            let lake = mul(lake, ONE * 3 / 5 + fbm(0x1A4E, x, y, 12_000, 2, 43) * 4 / 5);
+            let half = lerp(STREAM_HALF_CM[1], STREAM_HALF_CM[0], along * ONE / length.max(1)) + lake;
+            // La source : le lit remonte jusqu'à l'eau.
+            let rise = smoothstep(length - STREAM_HEAD as i64 * ONE, length, along);
+            let depth = STREAM_DEPTH_CM + lake / 45;
+            let bank = half + STREAM_BANK_CM;
+            let carved = if d <= half {
+                let t = d * ONE / half;
+                water - mul(depth, ONE - rise) + mul(mul(mul(t, t), depth * 6 / 10), ONE - rise)
+            } else if d <= bank {
+                lerp(water - mul(depth * 4 / 10, ONE - rise), water + 110, smoothstep(half, bank, d))
+            } else {
+                lerp(water + 110, natural.max(water + 110), smoothstep(bank, bank + STREAM_VALLEY_CM, d))
+            };
+            let carved = carved.min(natural);
+            self.h[i] = self.h[i].min(carved * Q);
+            // Assez d'eau pour se voir ; jamais sous la mer.
+            if d <= bank && carved < water - 20 && water > 0 {
+                self.level[i] = water as i32;
+            }
+        }
+    }
+
+    /// Rives étanches : au bord d'une rivière en pente, le sol sec dépasse
+    /// l'eau, quoi qu'ait fait l'érosion.
+    fn contain(&self, heights: &mut [i32]) {
+        if self.level.is_empty() {
+            return;
+        }
+        for i in 0..heights.len() {
+            if !self.sloped(i) {
+                continue;
+            }
+            let rim = self.level[i] + SLOPED_FREEBOARD_CM as i32;
+            for (k, _) in self.neighbours(i) {
+                if !self.is_wet(k) && heights[k] < rim {
+                    heights[k] = rim;
+                }
+            }
         }
     }
 }

@@ -71,6 +71,26 @@ pub fn ground_altitude_m(world: &World, x: f32, z: f32) -> f32 {
     top + (bottom - top) * tz
 }
 
+/// Surface de l'eau (m) en un point, carte et décor ; `None` à sec.
+#[must_use]
+pub fn water_level_m(world: &World, x: f32, z: f32) -> Option<f32> {
+    let tile = world.config().tile_size_m as f32;
+    world.water_at_tile((x / tile).floor() as i64, (z / tile).floor() as i64).map(|cm| cm as f32 / 100.0)
+}
+
+/// Sol, ou surface de l'eau qui le couvre (m).
+#[must_use]
+pub fn surface_altitude_m(world: &World, x: f32, z: f32) -> f32 {
+    let ground = ground_altitude_m(world, x, z).max(0.0);
+    water_level_m(world, x, z).map_or(ground, |level| ground.max(level))
+}
+
+/// Hauteur du sol au-dessus de l'eau la plus proche (m) : rives en sable.
+fn above_water_m(world: &World, x: f32, z: f32, y: f32) -> f32 {
+    let near = world.worldgen().and_then(sim_core::WorldGen::relief).and_then(|r| r.level_near_cm((x * 100.0) as i64, (z * 100.0) as i64));
+    near.map_or(y, |cm| y - cm as f32 / 100.0)
+}
+
 /// Densité de forêt `0..1` (0 sans générateur).
 #[must_use]
 pub fn forest_density(world: &World, x: f32, z: f32, altitude_m: f32) -> f32 {
@@ -387,7 +407,7 @@ pub fn axis_coordinates(tiles: u32, tile: f32, extent: f32) -> Vec<f32> {
 
 /// Poids des six couches pour un point du sol.
 #[must_use]
-pub fn splat_weights(altitude_m: f32, normal_y: f32, forest: f32, x: f32, z: f32) -> [f32; LAYER_COUNT] {
+pub fn splat_weights(altitude_m: f32, above_water_m: f32, normal_y: f32, forest: f32, x: f32, z: f32) -> [f32; LAYER_COUNT] {
     let slope = 1.0 - normal_y.clamp(0.0, 1.0); // 0 plat, ~0,29 à 45°
     let n1 = noise2(x * 0.004, z * 0.004);
     let n2 = noise2(x * 0.0011 + 17.0, z * 0.0011 - 5.0);
@@ -396,7 +416,7 @@ pub fn splat_weights(altitude_m: f32, normal_y: f32, forest: f32, x: f32, z: f32
     let snow = smoothstep(snow_line, snow_line + 160.0, altitude_m) * (1.0 - smoothstep(0.30, 0.50, slope));
     let rock = smoothstep(0.16, 0.34, slope).max(smoothstep(1_250.0, 1_650.0, altitude_m) * 0.75);
     // Sable : berges et fonds seulement (la ville borde le fleuve à 1–3 m).
-    let sand = 1.0 - smoothstep(0.35, 1.2, altitude_m);
+    let sand = 1.0 - smoothstep(0.35, 1.2, above_water_m);
     let dry = (smoothstep(0.60, 0.85, n2) * 0.7 + smoothstep(300.0, 1_000.0, altitude_m) * 0.5).min(1.0);
 
     let mut rest = 1.0;
@@ -467,7 +487,7 @@ pub fn ground_chunks(world: &World, chunk_cells: usize, carve: Option<&RoadCarve
                     let (x, z, y) = (xs[i], zs[j], height(i, j));
                     let n = normal(i, j);
                     let forest = forest_density(world, x, z, y) * smoothstep(0.86, 0.94, n[1]);
-                    let w = splat_weights(y, n[1], forest, x, z);
+                    let w = splat_weights(y, above_water_m(world, x, z, y), n[1], forest, x, z);
                     chunk.positions.push([x, y, z]);
                     chunk.normals.push(n);
                     chunk.colors.push([w[0], w[1], w[2], w[3]]);
@@ -1015,6 +1035,87 @@ pub fn water_plane(world: &World, cells: u32) -> (Vec<[f32; 3]>, Vec<u32>) {
     (positions, indices)
 }
 
+/// Côté d'un morceau d'eau (tuiles).
+const WATER_CHUNK_TILES: i64 = 64;
+
+/// Maillage de l'eau au-dessus de 0 m : rivières en pente, lacs, réservoirs et
+/// crues. La mer et le fleuve sont [`water_plane`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WaterChunk {
+    pub positions: Vec<[f32; 3]>,
+    /// Courant (m/s approché), vers l'aval.
+    pub flow: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+}
+
+/// Emprise (tuiles) des eaux possibles, décor compris : la grille du relief.
+fn water_bounds(world: &World) -> Option<[i64; 4]> {
+    let relief = world.worldgen()?.relief().filter(|r| r.is_sloped())?;
+    Some(relief.tile_bounds())
+}
+
+/// Morceaux d'eau possibles : coin de chacun (tuiles).
+#[must_use]
+pub fn water_chunk_origins(world: &World) -> Vec<(i64, i64)> {
+    let Some([x0, y0, x1, y1]) = water_bounds(world) else { return Vec::new() };
+    let step = WATER_CHUNK_TILES as usize;
+    (y0..y1).step_by(step).flat_map(|y| (x0..x1).step_by(step).map(move |x| (x, y))).collect()
+}
+
+/// Maillage d'un morceau : un sommet par centre de tuile.
+///
+/// Un sommet sec prend le niveau des eaux voisines : le sol, plus haut, coupe
+/// la nappe juste à la rive.
+#[must_use]
+pub fn water_chunk(world: &World, origin: (i64, i64)) -> WaterChunk {
+    const N: i64 = WATER_CHUNK_TILES;
+    let side = N + 5;
+    let levels: Vec<Option<i32>> = (0..side * side).map(|i| world.water_at_tile(origin.0 + i % side - 2, origin.1 + i / side - 2)).collect();
+    if !levels.iter().any(|l| l.is_some_and(|cm| cm > 0)) {
+        return WaterChunk::default();
+    }
+    let at = |x: i64, y: i64| levels[((y + 2) * side + x + 2) as usize];
+    let height = |x: i64, y: i64| -> Option<f32> {
+        if let Some(cm) = at(x, y) {
+            return Some(cm as f32 / 100.0);
+        }
+        let near: Vec<f32> = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))).filter_map(|(dx, dy)| at(x + dx, y + dy)).map(|cm| cm as f32 / 100.0).collect();
+        (!near.is_empty()).then(|| near.iter().sum::<f32>() / near.len() as f32)
+    };
+    let tile = world.config().tile_size_m as f32;
+    let mut chunk = WaterChunk::default();
+    let mut vertex: std::collections::HashMap<(i64, i64), u32> = std::collections::HashMap::new();
+    for y in 0..N {
+        for x in 0..N {
+            let corners = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+            if !corners.iter().any(|c| at(c.0, c.1).is_some_and(|cm| cm > 0)) {
+                continue;
+            }
+            if !corners.iter().all(|c| height(c.0, c.1).is_some()) {
+                continue;
+            }
+            let ids = corners.map(|(cx, cy)| {
+                *vertex.entry((cx, cy)).or_insert_with(|| {
+                    let y_m = height(cx, cy).unwrap_or(0.0);
+                    let slope = |dx: i64, dy: i64| match (height(cx - dx, cy - dy), height(cx + dx, cy + dy)) {
+                        (Some(a), Some(b)) => (a - b) / (2.0 * tile),
+                        _ => 0.0,
+                    };
+                    let (fx, fz) = (slope(1, 0), slope(0, 1));
+                    // Vitesse en racine de la pente, comme un vrai cours d'eau.
+                    let grade = fx.hypot(fz);
+                    let speed = if grade > 1e-4 { (grade.sqrt() * 14.0).min(4.0) / grade } else { 0.0 };
+                    chunk.positions.push([((origin.0 + cx) as f32 + 0.5) * tile, y_m, ((origin.1 + cy) as f32 + 0.5) * tile]);
+                    chunk.flow.push([fx * speed, fz * speed]);
+                    chunk.positions.len() as u32 - 1
+                })
+            });
+            chunk.indices.extend_from_slice(&[ids[0], ids[2], ids[1], ids[1], ids[2], ids[3]]);
+        }
+    }
+    chunk
+}
+
 /// Dôme de ciel (sphère unité, à mettre à l'échelle) avec dégradé
 /// horizon → zénith en couleur de sommet. Sous l'horizon : couleur d'horizon.
 #[must_use]
@@ -1173,15 +1274,15 @@ mod tests {
     #[test]
     fn splat_weights_sum_to_one_and_follow_nature() {
         for (alt, ny, forest) in [(0.0, 1.0, 0.0), (5.0, 1.0, 0.8), (40.0, 0.6, 0.0), (2_000.0, 0.98, 0.0), (300.0, 0.97, 0.0)] {
-            let w = splat_weights(alt, ny, forest, 123.0, 456.0);
+            let w = splat_weights(alt, alt, ny, forest, 123.0, 456.0);
             let sum: f32 = w.iter().sum();
             assert!((sum - 1.0).abs() < 1e-4, "somme {sum} pour {alt} m");
             assert!(w.iter().all(|v| *v >= 0.0));
         }
-        assert!(splat_weights(0.0, 1.0, 0.0, 0.0, 0.0)[4] > 0.9, "rivage en sable");
-        assert!(splat_weights(40.0, 0.6, 0.0, 0.0, 0.0)[3] > 0.9, "falaise en roche");
-        assert!(splat_weights(2_000.0, 0.98, 0.0, 0.0, 0.0)[5] > 0.9, "sommet enneigé");
-        assert!(splat_weights(5.0, 1.0, 0.8, 0.0, 0.0)[2] > 0.5, "sous-bois en forêt");
+        assert!(splat_weights(0.0, 0.0, 1.0, 0.0, 0.0, 0.0)[4] > 0.9, "rivage en sable");
+        assert!(splat_weights(40.0, 40.0, 0.6, 0.0, 0.0, 0.0)[3] > 0.9, "falaise en roche");
+        assert!(splat_weights(2_000.0, 2_000.0, 0.98, 0.0, 0.0, 0.0)[5] > 0.9, "sommet enneigé");
+        assert!(splat_weights(5.0, 5.0, 1.0, 0.8, 0.0, 0.0)[2] > 0.5, "sous-bois en forêt");
     }
 
     #[test]
