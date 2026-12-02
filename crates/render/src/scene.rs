@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use sim_core::{
     tile_center_m, BuildingKind, Command, Fixed, Point, Rect, RoadSpec, SimConfig, World,
-    WorldGenParams, ZoneType,
+    MapType, WorldGenParams, ZoneType,
 };
 #[cfg(test)]
 use sim_core::Terrain;
@@ -293,15 +293,81 @@ pub fn blank_map() -> World {
     new_map(WorldGenParams::default())
 }
 
-/// Graine de la carte des nouvelles parties.
-const VALLEY_SEED: u64 = 3;
-
-/// Carte d'une nouvelle partie : vallée érodée, affluents, falaises et
-/// plages. [`blank_map`] (relief d'origine) reste pour les sauvegardes faites
-/// avant l'érosion : leur journal se rejoue sur le relief de l'époque.
+/// Première carte érodée (scénario `valley`, sauvegardes de cette époque).
 #[must_use]
 pub fn valley_map() -> World {
-    new_map(WorldGenParams::valley(VALLEY_SEED))
+    new_map(WorldGenParams::valley(3))
+}
+
+/// Carte d'une nouvelle partie, d'un type et d'une graine choisis. Comme
+/// [`blank_map`], mais l'autoroute entre par la rangée la plus favorable.
+///
+/// Les sauvegardes ne gardent que le type et la graine : toute modification
+/// du tracé de l'entrée ou du relief les rendrait illisibles.
+#[must_use]
+pub fn map_world(map: MapType, seed: u64) -> World {
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
+    let mut world = World::generated(config, seed, WorldGenParams::map(map, seed), DEMO_MAP_TILES, DEMO_MAP_TILES);
+    let entry = best_entry(&world);
+    let at = |x: u32, y: u32| Point::new(tile_center_m(x as i32), tile_center_m(y as i32));
+    world.queue(Command::BuildRoad { from: at(entry.x0, entry.y), to: at(entry.x1, entry.y), spec: RoadSpec::HIGHWAY });
+    if entry.street != 0 {
+        let y = entry.y.saturating_add_signed(entry.street);
+        world.queue(Command::BuildRoad { from: at(entry.x1, entry.y), to: at(entry.x1, y), spec: RoadSpec::TWO_WAY });
+    }
+    world.queue(Command::SetRoadConstruction { enabled: true });
+    world
+}
+
+/// Entrée d'autoroute : rangée, début et fin (tuiles), puis la rue de départ
+/// (tuiles, vers le sud si positif).
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    y: u32,
+    x0: u32,
+    x1: u32,
+    street: i32,
+}
+
+/// Meilleure entrée depuis l'ouest : longue, plate, centrale, avec une rue
+/// qui en part ; à défaut, un pont relie l'îlot de l'ouest à la grande île.
+fn best_entry(world: &World) -> Entry {
+    const LONGEST: u32 = 60;
+    const STREET: u32 = 18;
+    let max_slope = world.config().max_slope_cm;
+    let grid = world.zoning().grid();
+    let dry = |x: u32, y: u32| grid.tile_at(x, y).is_some_and(|t| world.terrain().is_buildable(t, max_slope));
+    let height = |x: u32, y: u32| world.terrain().heights().get_xy(x, y).copied().unwrap_or(0);
+    let mut best: Option<(i64, Entry)> = None;
+    for y in (20..DEMO_MAP_TILES - 20).step_by(3) {
+        let Some(x0) = (2..40).find(|&x| dry(x, y)) else { continue };
+        let mut x1 = x0;
+        while x1 < x0 + LONGEST && dry(x1 + 1, y) {
+            x1 += 1;
+        }
+        let mut penalty = i64::from(x0) * 4;
+        if x1 - x0 < 24 {
+            // Trop court : traverser l'eau, si la terre ferme est en vue.
+            let Some(landing) = (x1 + 2..(x1 + 110).min(DEMO_MAP_TILES - 24)).find(|&x| (x..x + 12).all(|k| dry(k, y))) else { continue };
+            penalty += 60 + i64::from(landing - x1);
+            x1 = landing + 10;
+        }
+        let reach = |down: bool| (1..=STREET).take_while(|&k| dry(x1, if down { y + k } else { y - k })).count() as i32;
+        let (south, north) = (reach(true), reach(false));
+        let street = if south >= north { south } else { -north };
+        let rough: i64 = (x0..x1).map(|x| i64::from((height(x + 1, y) - height(x, y)).abs())).sum::<i64>() / i64::from(x1 - x0).max(1);
+        // De la place pour bâtir autour de l'arrivée : pas une langue de terre
+        // entre le fleuve et un lac.
+        let room: i64 = (-6i32..=6)
+            .flat_map(|dy| (-3i32..=9).map(move |dx| (dx, dy)))
+            .filter(|&(dx, dy)| dry(x1.saturating_add_signed(dx * 5), y.saturating_add_signed(dy * 5)))
+            .count() as i64;
+        let score = room + i64::from((x1 - x0).min(LONGEST)) + i64::from(street.abs()) * 4 - penalty - rough / 2 - (i64::from(y) - i64::from(DEMO_MAP_TILES / 2)).abs() / 4;
+        if best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, Entry { y, x0, x1, street: if street.abs() > 3 { street } else { 0 } }));
+        }
+    }
+    best.map_or(Entry { y: DEMO_MAP_TILES / 2, x0: 2, x1: 30, street: 0 }, |(_, e)| e)
 }
 
 fn new_map(params: WorldGenParams) -> World {
@@ -767,7 +833,8 @@ mod tests {
 
     #[test]
     fn new_maps_have_only_the_highway_entry() {
-        for world in [blank_map(), valley_map()] {
+        let maps = MapType::ALL.into_iter().flat_map(|m| [1, 2].map(|seed| map_world(m, seed)));
+        for world in [blank_map(), valley_map()].into_iter().chain(maps) {
             only_the_highway_entry(world);
         }
     }

@@ -138,6 +138,7 @@ mod tests {
         keys.extend(RoadError::ALL.iter().map(RoadError::message_key));
         keys.extend(sim_core::TerraformError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::BrushKind::ALL.iter().map(|k| k.message_key()));
+        keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));
         keys.push("road-custom");

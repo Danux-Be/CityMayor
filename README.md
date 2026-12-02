@@ -50,6 +50,7 @@ crates/
     world.rs                  état complet + pipeline de tick
     tests/vertical_slice.rs   scénarios causaux, déterminisme, échelle 256²
   render/                     présentation
+    map_preview.rs            aperçu et chiffres d'une carte (sans Bevy)
     scene.rs                  World -> blocs/ribans/maillage (testé sans GPU)
     viewer.rs                 viewer Bevy (feature `viewer`)
   app/                        binaire headless + bin `city-viewer`
