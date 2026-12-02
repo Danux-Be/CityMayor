@@ -71,6 +71,25 @@ LAYERS = [
     ("29_moderne", 6.0, 6.0),
     ("30_panneaux", 2.0, 2.0),
     ("31_feux", 1.0, 1.0),
+    ("32_brique_claire", 6.0, 6.0),
+    ("33_loft", 6.0, 6.0),
+    ("34_colombage", 6.0, 6.0),
+    ("35_pierre_taille", 6.0, 6.0),
+    ("36_mur_rideau", 6.0, 6.0),
+    ("37_lames", 6.0, 6.0),
+    ("38_beton_grille", 6.0, 6.0),
+    ("39_hotel", 6.0, 6.0),
+    ("40_vitrine_moderne", 6.0, 4.5),
+    ("41_vitrine_bois", 6.0, 4.5),
+    ("42_quai", 8.0, 8.0),
+    ("43_sandwich", 4.0, 4.0),
+    ("44_usine_brique", 6.0, 6.0),
+    ("45_enseignes", 4.0, 4.0),
+    ("46_solaire", 2.0, 3.2),
+    ("47_zinc", 4.0, 4.0),
+    ("48_bardeaux", 4.0, 4.0),
+    ("49_cedre", 4.0, 4.0),
+    ("50_pierre", 4.0, 4.0),
 ]
 
 # Taille réelle (m) des photos Poly Haven : on les répète un nombre entier de
@@ -82,6 +101,9 @@ SOURCE_SIZE = {
     "gravel_concrete": 2.12, "asphalt_02": 3.0, "square_concrete_pavers": 1.8,
     "concrete_wall_008": 2.71, "leafy_grass": 2.0, "gravel_road": 2.0, "muddy_tracks": 2.25, "asphalt_04": 4.0,
     "concrete_slab_wall": 2.3, "dark_planks": 2.0,
+    "red_bricks_04": 2.5, "factory_brick": 1.5, "plastered_wall_03": 4.0,
+    "synthetic_wood": 2.0, "rustic_stone_wall": 2.0,
+    "grey_roof_tiles": 2.0, "exterior_wall_cladding": 2.0,
 }
 
 
@@ -814,6 +836,391 @@ def layer_door(scene):
     box("marche", 0.1, 0, 0, 1.5, 0.1, 0.25, surround)
 
 
+# ------------------------------------------------ catalogue de bâtiments
+
+def bays(width=0.62, y0=0.9, y1=2.35):
+    """Fenêtres d'une façade courante : deux étages, deux travées de 3 m."""
+    return [(1.5 + 3 * b - width, 3 * f + y0, 1.5 + 3 * b + width, 3 * f + y1) for f in range(2) for b in range(2)]
+
+
+def layer_light_brick(scene):
+    """Brique rosée, fenêtres à guillotine, linteaux et bandeaux clairs."""
+    rng = random.Random(61)
+    wall = photo("factory_brick", 6, 6, tint=(1.0, 0.94, 0.85), saturation=0.6, value=1.6)
+    stone = flat("pierre", (0.84, 0.81, 0.74), 0.8)
+    frame = flat("bois_blanc", (0.93, 0.93, 0.91), 0.45)
+    pane, curtain = glass(), flat("rideau", (0.85, 0.82, 0.75), 0.9)
+    holes = bays(0.55, 0.75, 2.45)
+    wall_with_holes(6, 6, holes, wall)
+    for x0, y0, x1, y1 in holes:
+        window(x0, y0, x1, y1, frame, pane, transom=True, curtain=curtain, rng=rng)
+        sill(x0, x1, y0, stone)
+        box("linteau", x0 - 0.15, y1, -0.01, x1 + 0.15, y1 + 0.26, 0.04, stone)
+    for y in (0.0, 3.0):
+        box("bandeau", -M, y, 0, 6 + M, y + 0.16, 0.05, stone)
+
+
+def grid_window(x0, y0, x1, y1, frame, pane, nx, ny, depth=0.2, t=0.045):
+    """Châssis métallique à petits carreaux."""
+    quad("vitre", [(x0, y0, -depth), (x1, y0, -depth), (x1, y1, -depth), (x0, y1, -depth)], pane)
+    for k in range(nx + 1):
+        x = x0 + (x1 - x0) * k / nx
+        box("fer_v", max(x0, x - t / 2), y0, -depth, min(x1, x + t / 2), y1, -depth + 0.04, frame)
+    for k in range(ny + 1):
+        y = y0 + (y1 - y0) * k / ny
+        box("fer_h", x0, max(y0, y - t / 2), -depth, x1, min(y1, y + t / 2), -depth + 0.05, frame)
+
+
+def layer_loft(scene):
+    wall = photo("red_bricks_04", 6, 6, saturation=0.75, value=1.45)
+    steel = flat("acier_noir", (0.05, 0.055, 0.06), 0.45, 0.6)
+    stone = flat("beton", (0.55, 0.53, 0.50), 0.85)
+    pane = glass(top=(0.45, 0.5, 0.53), bottom=(0.1, 0.12, 0.13))
+    holes = bays(1.1, 0.55, 2.6)
+    wall_with_holes(6, 6, holes, wall, depth=0.28)
+    for x0, y0, x1, y1 in holes:
+        grid_window(x0, y0, x1, y1, steel, pane, 4, 4, 0.28)
+        sill(x0, x1, y0, stone)
+        box("linteau", x0 - 0.2, y1, -0.01, x1 + 0.2, y1 + 0.22, 0.02, steel)
+
+
+def layer_half_timber(scene):
+    """Pans de bois : enduit clair, colombes, décharges et sablières."""
+    rng = random.Random(63)
+    wall = photo("painted_plaster_wall", 6, 6, tint=(1.0, 0.96, 0.88), saturation=0.2, value=1.15)
+    wood = photo("dark_planks", 6, 6, tint=(0.75, 0.6, 0.5), saturation=0.7, value=0.9)
+    frame = flat("bois", (0.30, 0.18, 0.10), 0.6)
+    pane, curtain = glass(), flat("rideau", (0.85, 0.80, 0.72), 0.9)
+    holes = bays(0.5, 1.0, 2.35)
+    wall_with_holes(6, 6, holes, wall, depth=0.12)
+    for f in range(2):
+        y = 3.0 * f
+        box("sabliere", -M, y, 0, 6 + M, y + 0.24, 0.07, wood)
+        box("lisse", -M, y + 2.5, 0, 6 + M, y + 2.64, 0.05, wood)
+        for x in (0.0, 0.85, 2.15, 3.0, 3.85, 5.15, 6.0):
+            box("colombe", x - 0.085, y + 0.24, 0, x + 0.085, y + 2.5, 0.055, wood)
+        for b in range(2):
+            x = 3.0 * b
+            for a, c in ((x + 0.1, x + 0.6), (x + 2.75, x + 2.25)):
+                quad("decharge", [(a, y + 0.24, 0.045), (a + 0.15, y + 0.24, 0.045), (c + 0.15, y + 2.5, 0.045), (c, y + 2.5, 0.045)], wood)
+    for x0, y0, x1, y1 in holes:
+        window(x0, y0, x1, y1, frame, pane, depth=0.12, transom=True, curtain=curtain, rng=rng)
+        box("appui", x0 - 0.1, y0 - 0.09, -0.01, x1 + 0.1, y0, 0.09, wood)
+
+
+def layer_ashlar(scene):
+    """Pierre de taille : hautes fenêtres, balcon filant en fer, corniches."""
+    rng = random.Random(64)
+    wall = photo("painted_plaster_wall", 6, 6, tint=(0.96, 0.89, 0.76), saturation=0.25, value=1.1, normal_strength=0.3)
+    joint = flat("refend", (0.55, 0.50, 0.42), 0.9)
+    stone = flat("pierre_lisse", (0.82, 0.77, 0.67), 0.8)
+    frame = flat("menuiserie", (0.90, 0.89, 0.86), 0.45)
+    iron = flat("fer_forge", (0.05, 0.05, 0.06), 0.4, 0.8)
+    pane, curtain = glass(), flat("voilage", (0.88, 0.85, 0.78), 0.9)
+    holes = bays(0.6, 0.2, 2.5)
+    wall_with_holes(6, 6, holes, wall, depth=0.3)
+    for x0, y0, x1, y1 in holes:
+        window(x0, y0, x1, y1, frame, pane, depth=0.3, transom=True, curtain=curtain, rng=rng)
+        for a, b in ((x0 - 0.2, x0), (x1, x1 + 0.2)):
+            box("chambranle", a, y0, 0, b, y1 + 0.2, 0.06, stone)
+        box("linteau", x0, y1, 0, x1, y1 + 0.2, 0.06, stone)
+        box("fronton", x0 - 0.3, y1 + 0.2, 0, x1 + 0.3, y1 + 0.3, 0.16, stone)
+        box("lisse", x0 - 0.1, y0 + 0.9, 0.12, x1 + 0.1, y0 + 0.95, 0.16, iron)
+        box("lisse", x0 - 0.1, y0 + 0.06, 0.12, x1 + 0.1, y0 + 0.1, 0.16, iron)
+        for k in range(11):
+            x = x0 - 0.06 + (x1 - x0 + 0.12) * k / 10
+            box("barreau", x - 0.012, y0 + 0.1, 0.13, x + 0.012, y0 + 0.9, 0.15, iron)
+    for x0, y0, x1, y1 in ((-M, 0, 0.7, 3), (2.3, 0, 3.7, 3), (5.3, 0, 6 + M, 3)):
+        for f in range(2):
+            for k in range(1, 6):
+                y = y0 + 3 * f + 0.5 * k
+                box("refend", x0, y - 0.012, 0, x1, y + 0.012, 0.004, joint)
+    for y in (0.0, 3.0):
+        box("corniche", -M, y - 0.06, 0, 6 + M, y + 0.12, 0.22, stone)
+
+
+def layer_curtain_wall(scene):
+    rng = random.Random(65)
+    pane = glass(top=(0.42, 0.56, 0.66), bottom=(0.13, 0.20, 0.26))
+    dark = flat("allege", (0.10, 0.15, 0.19), 0.2)
+    frame = flat("profil", (0.36, 0.39, 0.42), 0.35, 0.8)
+    blind = flat("store", (0.72, 0.74, 0.74), 0.8)
+    for f in range(2):
+        y = 3.0 * f
+        for k in range(-1, 5):
+            x = 1.5 * k
+            quad("vitre", [(x, y + 0.75, 0), (x + 1.5, y + 0.75, 0), (x + 1.5, y + 3, 0), (x, y + 3, 0)], pane)
+            if 0 <= k < 4 and rng.random() < 0.35:
+                drop = rng.uniform(0.2, 1.2)
+                quad("store", [(x, y + 3 - drop, 0.005), (x + 1.5, y + 3 - drop, 0.005), (x + 1.5, y + 3, 0.005), (x, y + 3, 0.005)], blind)
+        quad("allege", [(-M, y - (M if f == 0 else 0), 0.006), (6 + M, y - (M if f == 0 else 0), 0.006), (6 + M, y + 0.75, 0.006), (-M, y + 0.75, 0.006)], dark)
+        for yy in (y, y + 0.75):
+            box("traverse", -M, yy - 0.03, 0.006, 6 + M, yy + 0.03, 0.05, frame)
+    quad("vitre_haut", [(-M, 6, 0.001), (6 + M, 6, 0.001), (6 + M, 6 + M, 0.001), (-M, 6 + M, 0.001)], dark)
+    for k in range(5):
+        box("montant", 1.5 * k - 0.03, -M, 0.006, 1.5 * k + 0.03, 6 + M, 0.08, frame)
+    box("traverse", -M, 5.97, 0.006, 6 + M, 6.03, 0.05, frame)
+
+
+def layer_fins(scene):
+    """Bureaux à brise-soleil verticaux clairs devant un vitrage continu."""
+    pane = glass(top=(0.38, 0.46, 0.5), bottom=(0.1, 0.13, 0.15))
+    fin = flat("lame", (0.90, 0.89, 0.86), 0.55)
+    slab = flat("nez", (0.82, 0.81, 0.78), 0.7)
+    for f in range(2):
+        y = 3.0 * f
+        quad("vitre", [(-M, y + 0.35, 0), (6 + M, y + 0.35, 0), (6 + M, y + 3, 0), (-M, y + 3, 0)], pane)
+        box("nez", -M, y - (M if f == 0 else 0), 0, 6 + M, y + 0.35, 0.18, slab)
+    box("nez", -M, 6, 0, 6 + M, 6 + M, 0.18, slab)
+    for k in range(9):
+        x = 0.75 * k
+        box("lame", x - 0.06, -M, 0.18, x + 0.06, 6 + M, 0.42, fin)
+
+
+def layer_concrete_grid(scene):
+    """Trame de béton profonde, une fenêtre par case de 1,5 m × 3 m."""
+    rng = random.Random(67)
+    wall = photo("concrete_wall_008", 6, 6, tint=(0.98, 0.96, 0.92), saturation=0.4, value=1.2)
+    frame = flat("alu", (0.10, 0.10, 0.11), 0.4, 0.6)
+    pane, blind = glass(), flat("store", (0.75, 0.73, 0.68), 0.9)
+    holes = [(1.5 * k + 0.2, 3 * f + 0.7, 1.5 * k + 1.3, 3 * f + 2.6) for f in range(2) for k in range(4)]
+    wall_with_holes(6, 6, holes, wall, depth=0.4)
+    for x0, y0, x1, y1 in holes:
+        window(x0, y0, x1, y1, frame, pane, depth=0.4, mullion=False, curtain=blind, rng=rng)
+        box("allege", x0 - 0.12, y0 - 0.5, 0, x1 + 0.12, y0 - 0.1, 0.06, wall)
+
+
+def layer_hotel(scene):
+    rng = random.Random(68)
+    wall = photo("painted_plaster_wall", 6, 6, tint=(1.0, 0.95, 0.88), saturation=0.2, value=1.12, normal_strength=0.4)
+    frame = flat("bronze", (0.22, 0.17, 0.12), 0.4, 0.6)
+    trim = flat("corniche", (0.92, 0.90, 0.85), 0.7)
+    pane, curtain = glass(), flat("rideau", (0.62, 0.50, 0.40), 0.9)
+    holes = bays(0.85, 0.55, 2.4)
+    wall_with_holes(6, 6, holes, wall, depth=0.2)
+    for x0, y0, x1, y1 in holes:
+        window(x0, y0, x1, y1, frame, pane, depth=0.2, curtain=curtain, rng=rng)
+        sill(x0, x1, y0, trim)
+        box("panneau", x0, y0 - 0.42, 0, x1, y0 - 0.1, 0.02, frame)
+    for y in (0.0, 3.0):
+        box("cordon", -M, y, 0, 6 + M, y + 0.1, 0.07, trim)
+
+
+def shop_goods(rng, x0, x1, y0, hmax):
+    goods = [flat(f"etal{i}", c, 0.8) for i, c in enumerate(
+        [(0.66, 0.28, 0.22), (0.82, 0.68, 0.32), (0.28, 0.42, 0.55), (0.85, 0.84, 0.80), (0.34, 0.50, 0.30), (0.45, 0.32, 0.22)])]
+    x = x0
+    while x < x1 - 0.2:
+        w = rng.uniform(0.14, 0.32)
+        box("produit", x, y0, -0.19, x + w, y0 + rng.uniform(0.25, hmax), -0.17, rng.choice(goods))
+        x += w + rng.uniform(0.02, 0.15)
+
+
+def layer_modern_shop(scene):
+    """Grande vitrine toute hauteur, bandeau nu (l'enseigne est posée à part)."""
+    rng = random.Random(69)
+    frame = flat("alu", (0.08, 0.085, 0.09), 0.4, 0.7)
+    fascia = flat("bandeau", (0.86, 0.86, 0.85), 0.6)
+    pane = glass(top=(0.5, 0.53, 0.55), bottom=(0.16, 0.16, 0.16))
+    quad("vitre", [(-M, -M, -0.2), (6 + M, -M, -0.2), (6 + M, 3.3, -0.2), (-M, 3.3, -0.2)], pane)
+    # Intérieur deviné : deux rayonnages garnis, un comptoir, des suspensions.
+    shelf = flat("rayon", (0.2, 0.18, 0.16), 0.7)
+    muted = [flat(f"article{k}", c, 0.7) for k, c in enumerate(
+        [(0.3, 0.22, 0.15), (0.36, 0.33, 0.28), (0.14, 0.2, 0.22), (0.3, 0.12, 0.1), (0.2, 0.24, 0.16), (0.42, 0.36, 0.2)])]
+    for x0, x1 in ((0.12, 1.4), (3.1, 4.1)):
+        for y in (0.2, 0.75, 1.3, 1.85):
+            box("planche", x0, y, -0.195, x1, y + 0.05, -0.17, shelf)
+            x = x0 + 0.04
+            while x < x1 - 0.12:
+                w, h = rng.uniform(0.07, 0.16), rng.uniform(0.14, 0.4)
+                box("article", x, y + 0.05, -0.195, x + w, y + 0.05 + h, -0.18, rng.choice(muted))
+                x += w + rng.uniform(0.01, 0.06)
+    box("comptoir", 1.75, 0.12, -0.195, 2.75, 1.0, -0.17, shelf)
+    box("plateau", 1.7, 1.0, -0.195, 2.8, 1.06, -0.16, flat("plateau", (0.4, 0.34, 0.26), 0.5))
+    for x in (1.95, 2.25, 2.55):
+        box("fil", x - 0.008, 2.75, -0.195, x + 0.008, 3.3, -0.18, frame)
+        box("suspension", x - 0.07, 2.62, -0.195, x + 0.07, 2.75, -0.17, flat("lampe", (0.75, 0.66, 0.45), 0.5))
+    for x in (0.0, 1.5, 3.0, 4.2, 5.4, 6.0):
+        box("montant", x - 0.04, -M, -0.2, x + 0.04, 3.3, -0.1, frame)
+    box("porte_h", 4.2, 2.35, -0.2, 5.4, 2.43, -0.1, frame)
+    box("poignee", 4.75, 0.9, -0.1, 4.85, 1.5, -0.06, fascia)
+    box("plinthe", -M, -M, -0.2, 4.2, 0.12, -0.08, frame)
+    box("plinthe", 5.4, -M, -0.2, 6 + M, 0.12, -0.08, frame)
+    box("bandeau", -M, 3.3, -0.2, 6 + M, 4.5 + M, 0.0, fascia)
+    box("filet", -M, 3.3, 0, 6 + M, 3.36, 0.03, frame)
+
+
+def layer_wood_shop(scene):
+    """Devanture de bois peint (blanche : teintée par le jeu)."""
+    rng = random.Random(70)
+    wood = flat("bois_peint", (0.88, 0.87, 0.84), 0.55)
+    pane = glass(top=(0.45, 0.47, 0.48), bottom=(0.14, 0.13, 0.12))
+    holes = [(0.35, 0.95, 2.3, 3.0), (2.5, 0.1, 3.5, 2.95), (3.7, 0.95, 5.65, 3.0)]
+    wall_with_holes(6, 4.5, holes, wood, depth=0.2)
+    for x0, x1 in ((0.45, 2.2), (3.8, 5.55)):
+        shop_goods(rng, x0, x1, 1.0, 0.9)
+    grid_window(0.35, 0.95, 2.3, 3.0, wood, pane, 3, 3, 0.2)
+    grid_window(3.7, 0.95, 5.65, 3.0, wood, pane, 3, 3, 0.2)
+    window(2.5, 0.1, 3.5, 2.95, wood, pane, depth=0.2, mullion=False, transom=True)
+    box("bas_porte", 2.57, 0.17, -0.2, 3.43, 0.8, -0.14, wood)
+    for x0, x1 in ((0.35, 2.3), (3.7, 5.65)):
+        box("soubassement", x0, 0.25, 0, x1, 0.75, 0.04, wood)
+    for x in (0.12, 2.4, 3.6, 5.88):
+        box("pilastre", x - 0.09, -M, 0, x + 0.09, 3.2, 0.08, wood)
+    box("corniche", -M, 3.2, 0, 6 + M, 3.3, 0.14, wood)
+    box("tableau", 0.2, 3.4, 0, 5.8, 4.1, 0.03, wood)
+    box("corniche_haute", -M, 4.2, 0, 6 + M, 4.4, 0.25, wood)
+
+
+def layer_dock(scene):
+    """Entrepôt : panneaux sandwich, deux portes sectionnelles, butoirs."""
+    wall = photo("exterior_wall_cladding", 8, 8, saturation=0.15, value=2.6)
+    door = flat("porte_section", (0.80, 0.81, 0.80), 0.5)
+    line = flat("joint", (0.42, 0.43, 0.44), 0.6)
+    rubber = flat("butoir", (0.03, 0.03, 0.03), 0.9)
+    yellow = flat("jaune", (0.85, 0.6, 0.05), 0.5)
+    base = photo("concrete_wall_008", 8, 8, saturation=0.3)
+    pane = glass()
+    holes = [(0.5, 0.3, 3.5, 4.0), (4.5, 0.3, 7.5, 4.0), (0.5, 5.8, 7.5, 6.7)]
+    wall_with_holes(8, 8, holes, wall, depth=0.15)
+    quad("bandeau", [(0.5, 5.8, -0.15), (7.5, 5.8, -0.15), (7.5, 6.7, -0.15), (0.5, 6.7, -0.15)], pane)
+    for k in range(6):
+        box("montant", 0.5 + 1.4 * k - 0.03, 5.8, -0.15, 0.5 + 1.4 * k + 0.03, 6.7, -0.05, line)
+    for x0, x1 in ((0.5, 3.5), (4.5, 7.5)):
+        quad("porte", [(x0, 0.3, -0.15), (x1, 0.3, -0.15), (x1, 4.0, -0.15), (x0, 4.0, -0.15)], door)
+        for k in range(1, 7):
+            y = 0.3 + 3.7 * k / 7
+            box("lame", x0, y - 0.02, -0.15, x1, y + 0.02, -0.13, line)
+        for x in (x0 - 0.15, x1):
+            box("sas", x, 0.3, 0, x + 0.15, 4.15, 0.12, rubber)
+            box("repere", x + 0.03, 0.3, 0.12, x + 0.12, 1.2, 0.13, yellow)
+        box("sas_h", x0 - 0.15, 4.0, 0, x1 + 0.15, 4.25, 0.12, rubber)
+    box("muret", -M, -M, 0, 8 + M, 0.3, 0.06, base)
+    box("couvertine", -M, 7.8, 0, 8 + M, 8 + M, 0.08, line)
+
+
+def layer_sandwich(scene):
+    wall = photo("exterior_wall_cladding", 4, 4, saturation=0.12, value=2.8)
+    line = flat("joint", (0.55, 0.56, 0.57), 0.6)
+    quad("panneau", [(-M, -M, 0), (4 + M, -M, 0), (4 + M, 4 + M, 0), (-M, 4 + M, 0)], wall)
+    for y in (0.0, 1.0, 2.0, 3.0, 4.0):
+        box("joint", -M, y - 0.012, 0, 4 + M, y + 0.012, 0.006, line)
+
+
+def layer_brick_works(scene):
+    """Manufacture : travées de brique entre pilastres, grandes verrières."""
+    wall = photo("red_bricks_04", 6, 6, saturation=0.7, value=1.4)
+    steel = flat("acier", (0.14, 0.20, 0.19), 0.5, 0.5)
+    stone = flat("pierre", (0.62, 0.58, 0.52), 0.85)
+    pane = glass(top=(0.5, 0.54, 0.52), bottom=(0.16, 0.18, 0.17))
+    holes = [(0.55 + 3 * b, 1.1, 2.45 + 3 * b, 4.7) for b in range(2)]
+    wall_with_holes(6, 6, holes, wall, depth=0.3)
+    for x0, y0, x1, y1 in holes:
+        grid_window(x0, y0, x1, y1, steel, pane, 4, 8, 0.3)
+        sill(x0, x1, y0, stone)
+        box("linteau", x0 - 0.12, y1, -0.01, x1 + 0.12, y1 + 0.3, 0.05, stone)
+    for x in (0.0, 3.0, 6.0):
+        box("pilastre", x - 0.28, -M, 0, x + 0.28, 5.5, 0.12, wall)
+    box("soubassement", -M, -M, 0, 6 + M, 0.4, 0.1, stone)
+    box("corniche", -M, 5.5, 0, 6 + M, 5.75, 0.2, wall)
+    box("dents", -M, 5.75, 0, 6 + M, 6 + M, 0.1, stone)
+
+
+def layer_shop_signs(scene):
+    """Atlas d'enseignes : seize cases d'un mètre, pictogrammes sans texte
+    (rien à traduire). Colonne puis ligne depuis le bas à gauche."""
+    white = flat("blanc", (0.94, 0.93, 0.88), 0.5)
+    cream = flat("creme", (0.93, 0.80, 0.50), 0.5)
+    colors = [(0.45, 0.10, 0.08), (0.10, 0.22, 0.40), (0.07, 0.30, 0.17), (0.20, 0.13, 0.09),
+              (0.55, 0.25, 0.05), (0.28, 0.08, 0.28), (0.05, 0.28, 0.32), (0.10, 0.10, 0.11),
+              (0.60, 0.42, 0.06), (0.35, 0.05, 0.12), (0.12, 0.16, 0.30), (0.02, 0.36, 0.14),
+              (0.40, 0.28, 0.18), (0.08, 0.35, 0.50), (0.45, 0.06, 0.22), (0.20, 0.26, 0.12)]
+    for k, color in enumerate(colors):
+        x, y = float(k % 4), float(k // 4)
+        mat = flat(f"fond{k}", tuple(c * 0.55 for c in color), 0.5)
+        # Le fond déborde sur les bords extérieurs de l'atlas (raccord).
+        quad("fond", [(x - (M if x == 0 else 0), y - (M if y == 0 else 0), 0), (x + 1 + (M if x == 3 else 0), y - (M if y == 0 else 0), 0),
+                      (x + 1 + (M if x == 3 else 0), y + 1 + (M if y == 3 else 0), 0), (x - (M if x == 0 else 0), y + 1 + (M if y == 3 else 0), 0)], mat)
+
+        # Chaque pièce se pose un peu plus haut que la précédente : jamais deux
+        # faces confondues (points noirs au rendu).
+        level = [0.0]
+
+        def lift():
+            level[0] += 0.002
+            return level[0]
+
+        def b(x0, y0, x1, y1, _z=0.0, m=white):
+            z = lift()
+            quad("picto", [(x + x0, y + y0, z), (x + x1, y + y0, z), (x + x1, y + y1, z), (x + x0, y + y1, z)], m)
+
+        def d(cx, cy, r, m=white, _z=0.0, sides=24, start=0.0):
+            ngon("picto", x + cx, y + cy, r, sides, lift(), m, start)
+
+        if k == 0:      # pain
+            d(0.36, 0.55, 0.17, cream); d(0.64, 0.55, 0.17, cream); b(0.2, 0.3, 0.8, 0.58, m=cream)
+        elif k == 1:    # tasse
+            d(0.72, 0.5, 0.14); d(0.72, 0.5, 0.08, mat, 0.014); b(0.28, 0.32, 0.7, 0.68, 0.016); b(0.2, 0.24, 0.78, 0.28)
+        elif k == 2:    # panier
+            b(0.25, 0.28, 0.75, 0.5); b(0.2, 0.5, 0.8, 0.56); b(0.34, 0.56, 0.38, 0.76); b(0.62, 0.56, 0.66, 0.76); b(0.34, 0.72, 0.66, 0.76)
+        elif k == 3:    # couverts
+            b(0.34, 0.2, 0.4, 0.8); b(0.28, 0.6, 0.31, 0.8); b(0.43, 0.6, 0.46, 0.8); b(0.28, 0.56, 0.46, 0.61); b(0.6, 0.2, 0.66, 0.8); d(0.63, 0.7, 0.08)
+        elif k == 4:    # clé
+            d(0.35, 0.5, 0.17); d(0.35, 0.5, 0.09, mat, 0.014); b(0.5, 0.46, 0.82, 0.54); b(0.7, 0.36, 0.75, 0.47); b(0.78, 0.36, 0.82, 0.47)
+        elif k == 5:    # fleur
+            for a in range(6):
+                d(0.5 + 0.17 * math.cos(a * math.pi / 3), 0.55 + 0.17 * math.sin(a * math.pi / 3), 0.11)
+            d(0.5, 0.55, 0.1, cream, 0.016)
+        elif k == 6:    # poisson
+            d(0.45, 0.5, 0.2, sides=6); d(0.74, 0.5, 0.16, sides=3, start=math.pi)
+        elif k == 7:    # pellicule
+            b(0.2, 0.28, 0.8, 0.72)
+            for q in range(5):
+                b(0.23 + 0.12 * q, 0.31, 0.29 + 0.12 * q, 0.37, 0.016, mat); b(0.23 + 0.12 * q, 0.63, 0.29 + 0.12 * q, 0.69, 0.016, mat)
+        elif k == 8:    # lit
+            b(0.18, 0.28, 0.23, 0.72); b(0.18, 0.36, 0.82, 0.48); b(0.77, 0.28, 0.82, 0.48); d(0.33, 0.56, 0.08)
+        elif k == 9:    # chemise
+            b(0.35, 0.22, 0.65, 0.74); b(0.2, 0.56, 0.35, 0.74); b(0.65, 0.56, 0.8, 0.74); d(0.5, 0.74, 0.08, mat, 0.016)
+        elif k == 10:   # livre
+            b(0.2, 0.3, 0.48, 0.7); b(0.52, 0.3, 0.8, 0.7)
+        elif k == 11:   # croix
+            b(0.42, 0.22, 0.58, 0.78); b(0.22, 0.42, 0.78, 0.58)
+        elif k == 12:   # patte
+            d(0.5, 0.42, 0.16)
+            for cx, cy in ((0.28, 0.58), (0.42, 0.7), (0.58, 0.7), (0.72, 0.58)):
+                d(cx, cy, 0.075)
+        elif k == 13:   # goutte
+            d(0.5, 0.42, 0.18); d(0.5, 0.6, 0.18, sides=3, start=math.pi / 2)
+        elif k == 14:   # note
+            d(0.38, 0.32, 0.11); b(0.44, 0.32, 0.49, 0.76); b(0.44, 0.68, 0.68, 0.76)
+        else:           # arbre
+            b(0.46, 0.2, 0.54, 0.4); d(0.5, 0.48, 0.22, sides=3, start=math.pi / 2); d(0.5, 0.65, 0.16, sides=3, start=math.pi / 2)
+
+
+def layer_solar(scene):
+    cell = flat("cellule", (0.015, 0.03, 0.09), 0.15)
+    line = flat("grille", (0.12, 0.15, 0.22), 0.3)
+    frame = flat("cadre", (0.65, 0.66, 0.68), 0.4, 0.8)
+    quad("panneau", [(-M, -M, 0), (2 + M, -M, 0), (2 + M, 3.2 + M, 0), (-M, 3.2 + M, 0)], cell)
+    for k in range(13):
+        box("ligne", k / 6 - 0.006, -M, 0, k / 6 + 0.006, 3.2 + M, 0.004, line)
+    for k in range(21):
+        quad("ligne", [(-M, 0.16 * k - 0.006, 0.006), (2 + M, 0.16 * k - 0.006, 0.006), (2 + M, 0.16 * k + 0.006, 0.006), (-M, 0.16 * k + 0.006, 0.006)], line)
+    for x in (0.0, 1.0, 2.0):
+        box("cadre", x - 0.03, -M, 0, x + 0.03, 3.2 + M, 0.02, frame)
+    for y in (0.0, 1.6, 3.2):
+        quad("cadre", [(-M, y - 0.03, 0.03), (2 + M, y - 0.03, 0.03), (2 + M, y + 0.03, 0.03), (-M, y + 0.03, 0.03)], frame)
+
+
+def layer_zinc(scene):
+    """Couverture de zinc à joints debout (les joints suivent la pente)."""
+    mat = photo("plastered_wall_03", 4, 4, tint=(0.80, 0.88, 0.95), saturation=0.1, value=1.35, roughness=0.45, normal_strength=0.2)
+    seam = flat("joint_debout", (0.42, 0.45, 0.48), 0.4, 0.5)
+    quad("zinc", [(-M, -M, 0), (4 + M, -M, 0), (4 + M, 4 + M, 0), (-M, 4 + M, 0)], mat)
+    for k in range(9):
+        box("joint", 0.5 * k - 0.02, -M, 0, 0.5 * k + 0.02, 4 + M, 0.05, seam)
+
+
 def render(scene, out, w, h, quality=90):
     tmp = out + ".png"
     scene.render.filepath = tmp
@@ -860,6 +1267,25 @@ def main():
         "29_moderne": layer_modern,
         "30_panneaux": layer_signs,
         "31_feux": layer_signal,
+        "32_brique_claire": layer_light_brick,
+        "33_loft": layer_loft,
+        "34_colombage": layer_half_timber,
+        "35_pierre_taille": layer_ashlar,
+        "36_mur_rideau": layer_curtain_wall,
+        "37_lames": layer_fins,
+        "38_beton_grille": layer_concrete_grid,
+        "39_hotel": layer_hotel,
+        "40_vitrine_moderne": layer_modern_shop,
+        "41_vitrine_bois": layer_wood_shop,
+        "42_quai": layer_dock,
+        "43_sandwich": layer_sandwich,
+        "44_usine_brique": layer_brick_works,
+        "45_enseignes": layer_shop_signs,
+        "46_solaire": layer_solar,
+        "47_zinc": layer_zinc,
+        "48_bardeaux": lambda s: layer_roof(s, "grey_roof_tiles", 4, 4, saturation=0.12, value=1.0),
+        "49_cedre": lambda s: layer_roof(s, "synthetic_wood", 4, 4, saturation=0.9, value=1.25),
+        "50_pierre": lambda s: layer_roof(s, "rustic_stone_wall", 4, 4, saturation=0.6, value=1.2),
     }
     only = set(ARGS[1:])
     for name, w, h in LAYERS:

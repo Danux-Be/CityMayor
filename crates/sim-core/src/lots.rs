@@ -49,6 +49,10 @@ pub struct Lot {
     pub depth: Fixed,
     /// Rang depuis la route (0 = en bord de route).
     pub row: u8,
+    /// Rang le long de la rue, croissant vers la droite de qui regarde depuis
+    /// la parcelle vers la route : `0, 1…` à gauche de la route, `-1, -2…` à
+    /// sa droite (les deux côtés ne se confondent pas).
+    pub slot: i32,
     /// Tuile porteuse.
     pub tile: TileId,
 }
@@ -227,6 +231,7 @@ impl LotLayer {
                             width: width_m,
                             depth,
                             row: row as u8,
+                            slot: if side > Fixed::ZERO { k } else { -1 - k },
                             tile,
                         });
                         layer.by_tile.insert(tile.raw(), index);

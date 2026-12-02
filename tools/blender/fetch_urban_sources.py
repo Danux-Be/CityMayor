@@ -16,6 +16,9 @@ ASSETS = [
     "roof_slates_02", "box_profile_metal_sheet", "gravel_concrete", "asphalt_02",
     "square_concrete_pavers", "concrete_wall_008", "leafy_grass", "gravel_road", "muddy_tracks", "asphalt_04",
     "concrete_slab_wall", "dark_planks",
+    # Catalogue de bâtiments (couches 32 et suivantes).
+    "red_bricks_04", "factory_brick", "plastered_wall_03",
+    "synthetic_wood", "rustic_stone_wall", "grey_roof_tiles", "exterior_wall_cladding",
 ]
 MAPS = {"Diffuse": "diff", "nor_gl": "nor"}
 
