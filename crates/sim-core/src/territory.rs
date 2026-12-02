@@ -107,13 +107,20 @@ impl World {
     }
 
     /// Le point (m) appartient-il à la ville ? Le bord de la carte compte avec
-    /// la parcelle qu'il longe.
+    /// la parcelle qu'il longe ; au-delà, rien n'est à elle.
     #[must_use]
     pub fn owns_point(&self, p: Point) -> bool {
         let Some(territory) = self.territory() else { return true };
-        let side = PARCEL_TILES as i32 * self.config().tile_size_m;
-        let parcel = |v: crate::fixed::Fixed, n: u32| u32::try_from(v.floor_to_int().div_euclid(side)).ok().map(|c| c.min(n - 1));
-        matches!((parcel(p.x, territory.columns()), parcel(p.y, territory.rows())), (Some(c), Some(r)) if territory.owns(c, r))
+        let tile = self.config().tile_size_m;
+        let side = PARCEL_TILES as i32 * tile;
+        let parcel = |v: crate::fixed::Fixed, tiles: u32, n: u32| {
+            if v > crate::fixed::Fixed::from_int(tiles as i32 * tile) {
+                return None;
+            }
+            u32::try_from(v.floor_to_int().div_euclid(side)).ok().map(|c| c.min(n - 1))
+        };
+        let (x, y) = (parcel(p.x, self.terrain().width(), territory.columns()), parcel(p.y, self.terrain().height(), territory.rows()));
+        matches!((x, y), (Some(c), Some(r)) if territory.owns(c, r))
     }
 
     /// Prix d'une parcelle (centimes) : la terre plate coûte plus cher, et
@@ -250,6 +257,28 @@ mod tests {
 
         let stroke = TerrainStroke { kind: BrushKind::Raise, radius_m: 16, strength: 2, points: vec![at(2_300, 1_000)] };
         assert_eq!(errors(&mut w, Command::Terraform { stroke }), [CommandError::Terraform(TerraformError::Locked)]);
+    }
+
+    #[test]
+    fn the_map_edge_is_owned_but_nothing_beyond() {
+        let mut w = world();
+        let mut t = Territory::starting(512, 512, 128);
+        for row in 0..t.rows() {
+            for column in 0..t.columns() {
+                if !t.owns(column, row) {
+                    t.add(column, row);
+                }
+            }
+        }
+        w.set_territory(t);
+        assert!(w.owns_point(at(4_096, 1_000)) && w.owns_point(at(1_000, 4_096)));
+        assert!(!w.owns_point(at(4_097, 1_000)) && !w.owns_point(at(1_000, 4_097)) && !w.owns_point(at(-1, 1_000)));
+        // Extrémités sur la carte, ventre au-delà du bord est, puis sud.
+        for (from, to, handle) in [(at(4_000, 1_000), at(4_000, 1_500), at(400, 0)), (at(1_000, 4_000), at(1_500, 4_000), at(0, 400))] {
+            let curve = Command::BuildCurve { from, to, from_handle: handle, to_handle: handle, spec: RoadSpec::TWO_WAY };
+            assert_eq!(errors(&mut w, curve), [CommandError::NotOwned]);
+        }
+        assert_eq!(w.roads().live_segments(), 0);
     }
 
     #[test]
