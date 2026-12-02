@@ -182,15 +182,18 @@ impl MaterialExtension for VehicleExtension {
 /// Déroulé : écran du studio → menu principal → chargement → partie
 /// (`screens`). Les tours de captures (`CITYMAYOR_TOUR`), le test des
 /// outils (`CITYMAYOR_TOOLTEST`) et `CITYMAYOR_NEWGAME` (nouvelle partie
-/// sur carte vierge) vont droit au chargement.
+/// sur carte vierge ; avec `CITYMAYOR_TOUR`, le tour s'y fait) vont droit au
+/// chargement.
 pub fn run() {
     let tool_test = std::env::var_os("CITYMAYOR_TOOLTEST").is_some();
     let tour = std::env::var_os("CITYMAYOR_TOUR").is_some();
     let (start, request) = if tool_test {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "block".into(), ticks: 1_500 }))
-    } else if std::env::var_os("CITYMAYOR_NEWGAME").is_some() {
-        // Raccourci de développement : nouvelle partie sans passer par le menu.
-        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "blank".into(), ticks: 2 }))
+    } else if let Some(name) = std::env::var_os("CITYMAYOR_NEWGAME") {
+        // Raccourci de développement : nouvelle partie sans passer par le menu
+        // (`CITYMAYOR_NEWGAME=blank` : le relief d'origine).
+        let scenario = if name == "blank" { "blank" } else { "valley" };
+        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: scenario.into(), ticks: 2 }))
     } else if tour {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "demo".into(), ticks: PRESIMULATION_TICKS }))
     } else {
@@ -1976,6 +1979,21 @@ impl Tour {
                 })
                 .collect();
             return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views };
+        }
+        // Relief érodé : embouchures des affluents, et la pente la plus raide.
+        if let Some(relief) = world.worldgen().and_then(sim_core::WorldGen::relief) {
+            let ground = |x: f32, z: f32| Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+            for (k, [mouth, source]) in relief.tributaries().iter().enumerate() {
+                let (a, b) = ((mouth.0 as f32 / 100.0, mouth.1 as f32 / 100.0), (source.0 as f32 / 100.0, source.1 as f32 / 100.0));
+                views.push((format!("affluent-{k}"), ground(a.0 * 0.6 + b.0 * 0.4, a.1 * 0.6 + b.1 * 0.4), 0.8, 0.5, 420.0));
+            }
+            let tile = world.config().tile_size_m as f32;
+            let steepest = world.terrain().heights().iter().filter(|(_, h)| **h > 0).max_by_key(|(t, _)| world.terrain().max_slope_cm(*t));
+            if let Some((x, z)) = steepest.and_then(|(t, _)| world.terrain().heights().xy(t)) {
+                let p = ground((x as f32 + 0.5) * tile, (z as f32 + 0.5) * tile);
+                views.push(("falaise".into(), p, 0.8, 0.25, 180.0));
+                views.push(("falaise-face".into(), p, 3.9, 0.25, 180.0));
+            }
         }
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {

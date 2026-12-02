@@ -34,6 +34,7 @@ crates/
     time.rs                   Tick, FixedStepClock, Calendar
     grid.rs                   grille dense row-major (toutes les couches partagent TileId)
     terrain.rs                heightmap cm, constructibilité par pente
+    relief.rs                 érosion, affluents, part constructible garantie
     terraform.rs              terrassement : plan d'un geste, verrous, coût
     history.rs                annulation générique (pile de gestes)
     zoning.rs                 R/C/I/Unzoned par tuile

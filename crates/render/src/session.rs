@@ -24,6 +24,7 @@ pub const SAVE_EXTENSION: &str = "cmsave";
 pub fn scenario(name: &str) -> Option<World> {
     match name {
         "blank" => Some(scene::blank_map()),
+        "valley" => Some(scene::valley_map()),
         "demo" => Some(scene::demo_city()),
         "block" => Some(scene::small_block()),
         _ => None,

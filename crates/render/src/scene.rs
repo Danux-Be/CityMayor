@@ -290,8 +290,23 @@ fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 /// Les routes du joueur passent ensuite par un chantier.
 #[must_use]
 pub fn blank_map() -> World {
+    new_map(WorldGenParams::default())
+}
+
+/// Graine de la carte des nouvelles parties.
+const VALLEY_SEED: u64 = 3;
+
+/// Carte d'une nouvelle partie : vallée érodée, affluents, falaises et
+/// plages. [`blank_map`] (relief d'origine) reste pour les sauvegardes faites
+/// avant l'érosion : leur journal se rejoue sur le relief de l'époque.
+#[must_use]
+pub fn valley_map() -> World {
+    new_map(WorldGenParams::valley(VALLEY_SEED))
+}
+
+fn new_map(params: WorldGenParams) -> World {
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
-    let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
+    let mut world = World::generated(config, 0x0C17_CAFE, params, DEMO_MAP_TILES, DEMO_MAP_TILES);
     let max_slope = world.config().max_slope_cm;
     let dry = |world: &World, x: u32, y: u32| {
         world.zoning().grid().tile_at(x, y).is_some_and(|tile| world.terrain().is_buildable(tile, max_slope))
@@ -751,8 +766,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blank_map_has_only_the_highway_entry() {
-        let mut world = blank_map();
+    fn new_maps_have_only_the_highway_entry() {
+        for world in [blank_map(), valley_map()] {
+            only_the_highway_entry(world);
+        }
+    }
+
+    fn only_the_highway_entry(mut world: World) {
         for _ in 0..3 {
             world.tick();
         }
