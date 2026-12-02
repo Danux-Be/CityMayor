@@ -912,7 +912,7 @@ fn cleanup_game(
     mut pause: ResMut<PauseMenu>,
 ) {
     for entity in scene.iter().chain(ui_roots.iter()) {
-        commands.entity(entity).despawn();
+        commands.entity(entity).try_despawn();
     }
     *pause = PauseMenu::default();
     commands.remove_resource::<Sim>();

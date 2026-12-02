@@ -8,3 +8,6 @@ citymayor-*.png
 # fichiers intermédiaires de tools/blender/make_trees.py
 crates/render/assets/trees/.tmp/
 tools/blender/sources/urban/
+
+# packs de véhicules d'origine (75 Mo, voir tools/blender/sources/vehicles/README.md)
+tools/blender/sources/vehicles/packs.blend

@@ -146,14 +146,15 @@ impl Profile {
 
 /// Polyligne d'axe ré-échantillonnable : stations (abscisse curviligne),
 /// normales en onglet (à droite du sens de marche).
-struct Path {
+#[derive(Clone, Debug)]
+pub(crate) struct Path {
     points: Vec<[f32; 3]>,
     normals: Vec<[f32; 2]>,
     arc: Vec<f32>,
 }
 
 impl Path {
-    fn new(points: &[[f32; 3]]) -> Self {
+    pub(crate) fn new(points: &[[f32; 3]]) -> Self {
         let n = points.len();
         let mut normals = Vec::with_capacity(n);
         let mut arc = Vec::with_capacity(n);
@@ -173,12 +174,12 @@ impl Path {
         Self { points: points.to_vec(), normals, arc }
     }
 
-    fn length(&self) -> f32 {
+    pub(crate) fn length(&self) -> f32 {
         *self.arc.last().unwrap_or(&0.0)
     }
 
     /// Point et normale à l'abscisse `s`.
-    fn at(&self, s: f32) -> ([f32; 3], [f32; 2]) {
+    pub(crate) fn at(&self, s: f32) -> ([f32; 3], [f32; 2]) {
         let n = self.points.len();
         let i = self.arc.partition_point(|&a| a < s).clamp(1, n - 1);
         let t = ((s - self.arc[i - 1]) / (self.arc[i] - self.arc[i - 1]).max(1e-6)).clamp(0.0, 1.0);
@@ -851,6 +852,13 @@ pub(crate) fn road_mesh_with_caps(world: &World, strips: &[RoadStrip]) -> (Urban
 /// tronçons. Les anneaux de rond-point restent séparés.
 #[must_use]
 pub(crate) fn merge_continuations(strips: &[RoadStrip]) -> Vec<RoadStrip> {
+    merge_with_pieces(strips).into_iter().map(|(strip, _)| strip).collect()
+}
+
+/// Comme [`merge_continuations`], avec pour chaque ruban fusionné les rubans
+/// d'origine qui le composent, dans l'ordre : (indice, parcouru à l'endroit).
+#[must_use]
+pub(crate) fn merge_with_pieces(strips: &[RoadStrip]) -> Vec<(RoadStrip, Vec<(usize, bool)>)> {
     let mut ends: HashMap<u32, Vec<(usize, bool)>> = HashMap::new();
     for (i, strip) in strips.iter().enumerate() {
         ends.entry(strip.nodes[0]).or_default().push((i, true));
@@ -920,6 +928,7 @@ pub(crate) fn merge_continuations(strips: &[RoadStrip]) -> Vec<RoadStrip> {
             }
         }
         let mut merged: Option<RoadStrip> = None;
+        let pieces = chain.clone();
         for (index, forward) in chain {
             let mut piece = strips[index].clone();
             if !forward {
@@ -940,7 +949,7 @@ pub(crate) fn merge_continuations(strips: &[RoadStrip]) -> Vec<RoadStrip> {
                 }
             });
         }
-        out.extend(merged);
+        out.extend(merged.map(|m| (m, pieces)));
     }
     out
 }

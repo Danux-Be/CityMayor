@@ -392,6 +392,9 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     if let Some(r) = world.roads().roundabouts().first() {
         let (x, z) = (r.center.x.to_f32(), r.center.y.to_f32());
         marks.push(("rond-point", [x, altitude_at(world, x, z), z]));
+        // Un point de l'anneau, pour voir les véhicules de près.
+        let rx = x + r.radius_m.to_f32();
+        marks.push(("rond-point-route", [rx, altitude_at(world, rx, z), z]));
     }
     let now = world.current_tick();
     if let Some((_, s)) = world.roads().segments().find(|(_, s)| !s.is_open(now)) {
