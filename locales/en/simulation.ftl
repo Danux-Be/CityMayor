@@ -25,6 +25,15 @@ overlay-pollution = Pollution
 overlay-service-coverage = Service coverage
 overlay-electricity = Electricity
 overlay-water = Water
+resource-fertile = Fertile land
+resource-ore = Ore
+resource-oil = Oil
+resource-groundwater = Groundwater
+season-spring = Spring
+season-summer = Summer
+season-autumn = Autumn
+season-winter = Winter
+event-season = { $season } begins
 overlay-flood-risk = Flood risk
 
 ## City statistics

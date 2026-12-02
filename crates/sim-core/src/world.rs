@@ -21,10 +21,11 @@ use std::collections::VecDeque;
 
 use crate::dam::{flood_cut_percent, Dam};
 use crate::water;
-use crate::building::{BuildingKind, Buildings};
+use crate::building::{Building, BuildingKind, Buildings};
+use crate::climate::{Climate, Season};
 use crate::command::{Command, CommandError, Rect};
 use crate::demand::{self, Demand, DemandParams};
-use crate::economy::{BudgetParams, BudgetReport, Treasury};
+use crate::economy::{BudgetParams, BudgetReport, NatureBudget, Treasury};
 use crate::fixed::Fixed;
 use crate::grid::Grid;
 use crate::ids::{BuildingId, NodeId, SegmentId, TileId};
@@ -33,6 +34,7 @@ use crate::metrics::{Overlay, Snapshot};
 use crate::population::Census;
 use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
 use crate::spline::BezierCubic;
+use crate::resources::{Resource, Resources, ROYALTY_PER_JOB_CENTS};
 use crate::rng::Pcg32;
 use crate::history::{Change, Edit, HeightChange, History};
 use crate::territory::Territory;
@@ -207,6 +209,9 @@ pub enum SimEvent {
     LandBought {
         cost_cents: i64,
     },
+    SeasonChanged {
+        season: Season,
+    },
     /// Une crue est prévue : hauteur attendue.
     FloodAnnounced {
         rise_cm: i32,
@@ -290,6 +295,8 @@ pub struct World {
     worldgen: Option<WorldGen>,
     /// Parcelles possédées ; `None` : toute la carte.
     territory: Option<Territory>,
+    climate: Option<Climate>,
+    resources: Option<Resources>,
     zoning: Zoning,
     roads: RoadNetwork,
     road_access: Vec<bool>,
@@ -387,6 +394,8 @@ impl World {
             history: History::default(),
             worldgen: None,
             territory: None,
+            climate: None,
+            resources: None,
             zoning,
             roads: RoadNetwork::new(),
             road_access,
@@ -427,6 +436,11 @@ impl World {
         world.natural_water = world.natural_levels().unwrap_or_default();
         world.flood_sources = world.flood_sources(&world.natural_water);
         world.settle_water();
+        world.climate = params.climate.map(|p| Climate::new(p, params.seed));
+        world.resources = params.resources.map(|p| {
+            let terrain = &world.terrain;
+            Resources::generate(p, params.seed, terrain.heights(), tile, |t| terrain.water_level_cm(t).is_some())
+        });
         world
     }
 
@@ -564,7 +578,51 @@ impl World {
     /// Budget du mois en cours si la ville restait telle qu'elle est.
     #[must_use]
     pub fn budget_estimate(&self) -> crate::economy::BudgetBreakdown {
-        self.treasury.estimate(&self.census, self.roads.live_segments(), self.buildings.live_count(), &self.config.budget)
+        self.treasury.estimate(&self.census, self.roads.live_segments(), self.buildings.live_count(), self.nature_budget(), &self.config.budget)
+    }
+
+    /// Redevances des usines sur gisement et déneigement, pour un mois.
+    fn nature_budget(&self) -> NatureBudget {
+        let snow_clearing_cents = self.climate.map_or(0, |c| c.plow_cents(self.roads.live_segments(), self.config.days_per_month));
+        let resource_income_cents = self.resources.as_ref().map_or(0, |_| self.buildings.iter().map(|(_, b)| self.royalty_cents(b)).sum());
+        NatureBudget { resource_income_cents, snow_clearing_cents }
+    }
+
+    /// Redevance mensuelle d'un bâtiment : une usine livrée, sur un gisement.
+    #[must_use]
+    pub fn royalty_cents(&self, building: &Building) -> i64 {
+        if building.kind != BuildingKind::Factory || !building.complete {
+            return 0;
+        }
+        self.industrial_resource(building.tile).map_or(0, |(_, rich)| rich.mul(Fixed::from_int(building.capacity as i32)).raw() * ROYALTY_PER_JOB_CENTS / Fixed::ONE.raw())
+    }
+
+    /// Meilleure ressource exploitable par l'industrie sur une tuile.
+    #[must_use]
+    pub fn industrial_resource(&self, tile: TileId) -> Option<(Resource, Fixed)> {
+        let (x, y) = self.zoning.grid().xy(tile)?;
+        self.resources.as_ref()?.best_industrial(x, y)
+    }
+
+    #[must_use]
+    pub const fn resources(&self) -> Option<&Resources> {
+        self.resources.as_ref()
+    }
+
+    /// Climat de la carte ; `None` : été perpétuel.
+    #[must_use]
+    pub const fn climate(&self) -> Option<&Climate> {
+        self.climate.as_ref()
+    }
+
+    /// La vue a-t-elle quelque chose à montrer sur cette carte ?
+    #[must_use]
+    pub fn has_overlay(&self, overlay: Overlay) -> bool {
+        match overlay {
+            Overlay::FloodRisk => self.has_rivers(),
+            o if o.resource().is_some() => self.resources.is_some(),
+            o => o.is_implemented(),
+        }
     }
 
     #[must_use]
@@ -606,6 +664,7 @@ impl World {
         let executed = self.tick;
         self.events.clear();
 
+        self.step_climate();
         self.apply_commands();
         self.open_finished_roads();
         for id in self.buildings.complete_due(self.tick) {
@@ -641,10 +700,12 @@ impl World {
         // Frontière de mois : budget. On utilise le tick *après* incrément pour
         // que le premier règlement tombe après un mois complet de jeu.
         if self.calendar.is_month_start(self.tick) {
+            let nature = self.nature_budget();
             let report = self.treasury.settle_month(
                 &self.census,
                 self.roads.live_segments(),
                 self.buildings.live_count(),
+                nature,
                 &self.config.budget,
             );
             self.events.push(SimEvent::BudgetSettled { report });
@@ -799,6 +860,16 @@ impl World {
                 self.terrain.set_water(grid);
                 self.water_revision = self.water_revision.wrapping_add(1);
             }
+        }
+    }
+
+    /// Temps du jour, et changement de saison.
+    fn step_climate(&mut self) {
+        let Some(climate) = &mut self.climate else { return };
+        climate.step(&self.calendar, self.tick);
+        let month = self.calendar.month(self.tick);
+        if month > 0 && self.calendar.is_month_start(self.tick) && Climate::season(month) != Climate::season(month - 1) {
+            self.events.push(SimEvent::SeasonChanged { season: Climate::season(month) });
         }
     }
 
@@ -1458,6 +1529,10 @@ impl World {
                 let depth = if calm == crate::relief::DRY { worst.saturating_sub(ground).clamp(0, 150) } else { 0 };
                 Some(Fixed::from_ratio(depth, 150))
             }
+            Overlay::FertileLand | Overlay::Ore | Overlay::Oil | Overlay::Groundwater => {
+                let (x, y) = self.zoning.grid().xy(tile)?;
+                Some(self.resources.as_ref()?.richness(overlay.resource()?, x, y))
+            }
             _ => None,
         }
     }
@@ -1612,6 +1687,42 @@ mod tests {
         world.show_water();
         assert!(!world.is_flooded(tile));
         assert_eq!(world.terrain().water().unwrap().as_slice(), world.calm_water.as_slice());
+    }
+
+    #[test]
+    fn original_maps_have_no_climate_nor_resources() {
+        let w = World::generated(config(), 3, WorldGenParams::map(crate::MapType::Valley, 3), 64, 64);
+        assert!(w.climate().is_none() && w.resources().is_none());
+        assert!(!w.has_overlay(Overlay::Ore) && !w.has_overlay(Overlay::FloodRisk));
+        assert_eq!(w.nature_budget(), NatureBudget::default());
+    }
+
+    #[test]
+    fn factories_on_a_deposit_pay_royalties() {
+        let mut w = populated_world();
+        let mut find = |percent| {
+            let params = crate::ResourceParams { percent };
+            w.resources = Some(Resources::generate(params, 5, w.terrain.heights(), 8, |_| false));
+            w.nature_budget().resource_income_cents
+        };
+        assert_eq!(find([0; 4]), 0);
+        assert_eq!(find([0, 0, 0, 100]), 0, "les nappes ne s'exploitent pas");
+        assert!(find([100, 0, 0, 0]) > 0);
+    }
+
+    #[test]
+    fn snowy_months_cost_clearing() {
+        let mut w = populated_world();
+        w.climate = Some(Climate::new(crate::ClimateParams { mean_dc: -150, amplitude_dc: 10, wet_percent: 100 }, 1));
+        let funds = |w: &World| w.budget_estimate().snow_clearing_cents;
+        assert_eq!(funds(&w), 0);
+        let month = w.calendar.ticks_per_month();
+        while w.tick.raw() % month != month - 1 {
+            w.tick();
+        }
+        assert!(funds(&w) > 0);
+        w.tick();
+        assert!(w.treasury.last_breakdown.snow_clearing_cents > 0);
     }
 
     #[test]

@@ -63,9 +63,17 @@ type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeExtension>;
 /// pas en pré-passe : un arbre effacé par le tramage y écrivait quand même
 /// sa profondeur, et le ciel apparaissait au travers.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-struct TreeExtension {}
+struct TreeExtension {
+    /// Neige à 0 m et 300 m, automne, hiver.
+    #[uniform(100)]
+    season: Vec4,
+}
 
 impl MaterialExtension for TreeExtension {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://city_render/shaders/tree.wesl".into()
+    }
+
     fn enable_prepass() -> bool {
         false
     }
@@ -82,6 +90,9 @@ struct TerrainExtension {
     scales_a: Vec4,
     #[uniform(102)]
     scales_b: Vec4,
+    /// Neige à 0 m et 300 m, automne, hiver.
+    #[uniform(102)]
+    season: Vec4,
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -129,6 +140,9 @@ struct UrbanExtension {
     /// x : nuit (0..1), y : temps (s), z : intensité des lumières.
     #[uniform(102)]
     lighting: Vec4,
+    /// Neige à 0 m et 300 m.
+    #[uniform(102)]
+    season: Vec4,
     /// Relief (normale) et rugosité de chaque couche.
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
@@ -221,6 +235,7 @@ pub fn run() {
         ..default()
     }));
     embedded_asset!(app, "shaders/terrain.wesl");
+    embedded_asset!(app, "shaders/tree.wesl");
     embedded_asset!(app, "shaders/water.wesl");
     embedded_asset!(app, "shaders/urban.wesl");
     embedded_asset!(app, "shaders/vehicle.wesl");
@@ -252,6 +267,7 @@ pub fn run() {
             camera_controls,
             follow_sky,
             day_night,
+            season_look,
             adapt_fog,
             refresh_city,
             (trial_dam, stream_rivers).chain(),
@@ -1410,6 +1426,7 @@ fn setup(
             scales_a: Vec4::new(s[0], s[1], s[2], s[3]),
             // z : détail du sol selon le préréglage (`terrain.wesl`).
             scales_b: Vec4::new(s[4], s[5], graphics.0.terrain_detail, 0.0),
+            season: Vec4::ZERO,
         },
     });
     let mut ground = Ground { material: terrain_mat.clone(), chunks: Vec::new(), signature: ground_signature(world), strips: scene::roads(world), terrain_revision: world.terrain_revision(), heights: world.terrain().heights().as_slice().to_vec() };
@@ -1461,6 +1478,7 @@ fn setup(
         extension: UrbanExtension {
             layers: images.add(urban_layers()),
             lighting: Vec4::new(0.0, 0.0, NIGHT_LIGHT_SCALE, 0.0),
+            season: Vec4::ZERO,
             detail: images.add(urban_detail_layers()),
         },
     });
@@ -1506,7 +1524,7 @@ fn setup(
     // Arbres : un seul matériau, l'atlas (cartes de feuillage, écorces,
     // imposteurs) détouré par son alpha. Pas de « double_sided » : les deux
     // faces d'une carte gardent la même normale de canopée.
-    let tree_mat = tree_materials.add(TreeMaterial { extension: TreeExtension {}, base: StandardMaterial {
+    let tree_mat = tree_materials.add(TreeMaterial { extension: TreeExtension { season: Vec4::ZERO }, base: StandardMaterial {
         base_color: Color::WHITE,
         base_color_texture: Some(images.add(tree_atlas())),
         alpha_mode: AlphaMode::Mask(nature::TREE_ALPHA_CUTOFF),
@@ -1668,7 +1686,7 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
             use sim_core::SimEvent as E;
             let notable = matches!(
                 event,
-                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::LandBought { .. } | E::FloodAnnounced { .. } | E::FloodStarted | E::FloodEnded | E::FloodDamage { .. } | E::DamBuilt { .. } | E::DamRemoved | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
+                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::LandBought { .. } | E::SeasonChanged { .. } | E::FloodAnnounced { .. } | E::FloodStarted | E::FloodEnded | E::FloodDamage { .. } | E::DamBuilt { .. } | E::DamRemoved | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
             );
             if notable {
                 if let Some(message) = city_ui::text::event(&texts, event, month as u32) {
@@ -1881,6 +1899,47 @@ fn day_night(
         material.extension.horizon = Vec4::new(sky.horizon[0], sky.horizon[1], sky.horizon[2], sky.night);
         material.extension.zenith = Vec4::new(sky.zenith[0], sky.zenith[1], sky.zenith[2], glint);
         material.extension.sun = Vec4::new(sky.sun_dir[0], sky.sun_dir[1], sky.sun_dir[2], SKY_REFLECTION_SCALE);
+    }
+}
+
+/// Neige, automne et hiver dans les matériaux du sol, de la ville et des arbres.
+#[allow(clippy::too_many_arguments)] // système Bevy : chaque ressource est un paramètre
+fn season_look(
+    time: Res<Time>,
+    sim: Res<Sim>,
+    handles: Res<Handles>,
+    ground: Option<Res<Ground>>,
+    forest: Option<Res<Forest>>,
+    mut terrain: ResMut<Assets<TerrainMaterial>>,
+    mut urban: ResMut<Assets<UrbanMaterial>>,
+    mut trees: ResMut<Assets<TreeMaterial>>,
+    mut shown: Local<Option<(crate::season::SeasonLook, AssetId<UrbanMaterial>)>>,
+) {
+    // `CITYMAYOR_SEASON=winter` (ou `autumn`) : aspect forcé (captures).
+    let target = match std::env::var("CITYMAYOR_SEASON").as_deref() {
+        Ok("winter") => crate::season::SeasonLook { snow: [1.0; 2], autumn: 0.0, winter: 1.0 },
+        Ok("autumn") => crate::season::SeasonLook { autumn: 1.0, ..Default::default() },
+        _ => crate::season::SeasonLook::of(&sim.world),
+    };
+    let id = handles.urban.id();
+    // Nouvelle partie : pas de transition depuis la précédente.
+    let look = match *shown {
+        Some((look, of)) if of == id => look.towards(target, (time.delta_secs() * 1.5).min(1.0)),
+        _ => target,
+    };
+    if *shown == Some((look, id)) {
+        return;
+    }
+    *shown = Some((look, id));
+    let season = Vec4::new(look.snow[0], look.snow[1], look.autumn, look.winter);
+    if let Some(mut m) = ground.and_then(|g| terrain.get_mut(&g.material)) {
+        m.extension.season = season;
+    }
+    if let Some(mut m) = urban.get_mut(&handles.urban) {
+        m.extension.season = season;
+    }
+    if let Some(mut m) = forest.and_then(|f| trees.get_mut(&f.material)) {
+        m.extension.season = season;
     }
 }
 

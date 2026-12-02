@@ -20,11 +20,19 @@ struct TerrainParams {
     // détail (0 = une lecture par couche, sans triplanaire : préréglage Bas).
     scales_a: vec4<f32>,
     scales_b: vec4<f32>,
+    // x, y : neige à 0 m et 300 m ; z : automne ; w : hiver.
+    season: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var layers: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var layers_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> params: TerrainParams;
+
+// --- saisons
+/// Couverture de neige à une altitude (saison : x à 0 m, y à 300 m).
+fn snow_cover(season: vec4<f32>, altitude: f32) -> f32 {
+    return mix(season.x, season.y, clamp(altitude / 300.0, 0.0, 1.0));
+}
 
 // Échantillon à deux échelles : détail proche + variation lointaine.
 fn sample_layer(layer: i32, uv: vec2<f32>, far_mix: f32) -> vec3<f32> {
@@ -94,6 +102,21 @@ fn fragment(
         albedo += colors[i] * (weights[i] / max(total, 1e-5));
     }
 
+    // Herbe : rousse en automne, terne en hiver (prairie et sous-bois).
+    let grass = (weights[0] + weights[1] + weights[2]) / max(total, 1e-5);
+    let grey = luminance(albedo);
+    albedo = mix(albedo, vec3<f32>(grey * 1.35, grey * 1.08, grey * 0.55), grass * params.season.z * 0.45);
+    albedo = mix(albedo, vec3<f32>(grey * 1.2, grey * 1.08, grey * 0.78), grass * params.season.w * 0.65);
+
+    // Neige de saison : sur le plat d'abord, moins sous les arbres, les creux
+    // de la texture les derniers ; jamais sur le bord de l'eau.
+    let canopy = weights[2] / max(total, 1e-5);
+    let drift = textureSample(layers, layers_sampler, p.xz / 190.0, 0).g;
+    let fallen = snow_cover(params.season, p.y) * smoothstep(0.55, 0.8, n.y) * smoothstep(0.1, 0.8, p.y);
+    let white = smoothstep(0.0, 0.35, fallen - luminance(albedo) * 0.6 * (1.0 - fallen)) * (1.0 - canopy * 0.3);
+    let powder = mix(c5, vec3<f32>(0.80, 0.84, 0.90), 0.5) * mix(0.90, 1.03, smoothstep(0.1, 0.5, drift));
+    albedo = mix(albedo, powder, white * mix(0.93, 1.0, smoothstep(0.1, 0.4, drift)));
+
     // Variation de très basse fréquence (prairies plus ou moins vertes),
     // indispensable vue d'avion pour éviter un tapis uniforme.
     let macro_tone = textureSample(layers, layers_sampler, p.xz / 3100.0, 0).g;
@@ -105,7 +128,7 @@ fn fragment(
 
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0);
     // La neige et la roche mouillée brillent un peu, l'herbe pas du tout.
-    let snow = weights[5] / max(total, 1e-5);
+    let snow = max(weights[5] / max(total, 1e-5), white);
     pbr_input.material.perceptual_roughness = mix(mix(0.93, 0.62, snow), 0.45, wet * 0.6);
     pbr_input.material.reflectance = vec3<f32>(mix(0.25, 0.45, snow));
 

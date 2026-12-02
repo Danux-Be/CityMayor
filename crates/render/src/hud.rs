@@ -56,6 +56,10 @@ impl Plugin for HudPlugin {
             "zone" => Some(Overlay::Zone),
             "access" => Some(Overlay::RoadAccess),
             "flood" => Some(Overlay::FloodRisk),
+            "fertile" => Some(Overlay::FertileLand),
+            "ore" => Some(Overlay::Ore),
+            "oil" => Some(Overlay::Oil),
+            "groundwater" => Some(Overlay::Groundwater),
             _ => None,
         });
         let mut tools = Tools { overlay, ..Tools::default() };
@@ -156,7 +160,7 @@ enum PanelKind {
 }
 
 /// Lignes par panneau.
-const PANEL_ROWS: usize = 9;
+const PANEL_ROWS: usize = 11;
 
 #[derive(Component)]
 struct PanelRoot(PanelKind);
@@ -275,6 +279,7 @@ enum Stat {
     Population,
     Funds,
     Date,
+    Weather,
 }
 
 #[derive(Component)]
@@ -333,6 +338,7 @@ fn setup_hud(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     texts: Res<Texts>,
+    sim: Res<Sim>,
 ) {
     let hud_font = HudFont(hud_font.0.clone());
     let t = |key: &str| texts.text(key);
@@ -399,6 +405,9 @@ fn setup_hud(
                     stat_block(stats, t("hud-population"), Stat::Population);
                     stat_block(stats, t("hud-funds"), Stat::Funds);
                     stat_block(stats, t("hud-date"), Stat::Date);
+                    if sim.world.climate().is_some() {
+                        stat_block(stats, t("hud-weather"), Stat::Weather);
+                    }
                     // Demande R / C / I : trois jauges verticales.
                     stats
                         .spawn(Node { flex_direction: FlexDirection::Column, margin: UiRect::horizontal(Val::Px(14.0)), ..default() })
@@ -496,7 +505,7 @@ fn setup_hud(
         spawn_button(p, &hud_font, t("terrain-undo"), Action::Undo, 0.0);
     });
     sub(&mut commands, Category::InfoViews, &|p| {
-        for overlay in Overlay::ALL.into_iter().filter(|o| o.is_implemented()) {
+        for overlay in Overlay::ALL.into_iter().filter(|o| sim.world.has_overlay(*o)) {
             spawn_button(p, &hud_font, t(overlay.message_key()), Action::Overlay(Some(overlay)), 0.0);
         }
         spawn_button(p, &hud_font, t("overlay-off"), Action::Overlay(None), 0.0);
@@ -1115,8 +1124,10 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     (texts.text("budget-this-month"), String::new()),
                     (texts.text("budget-residential-tax"), signed(estimate.residential_tax_cents)),
                     (texts.text("budget-business-tax"), signed(estimate.business_tax_cents)),
+                    (texts.text("budget-resources"), signed(estimate.resource_income_cents)),
                     (texts.text("budget-road-upkeep"), signed(-estimate.road_upkeep_cents)),
                     (texts.text("budget-building-upkeep"), signed(-estimate.building_upkeep_cents)),
+                    (texts.text("budget-snow"), signed(-estimate.snow_clearing_cents)),
                     (texts.text("budget-works"), signed(-estimate.works_cents)),
                     (texts.text("budget-net"), signed(estimate.net_cents())),
                     (texts.text("budget-last-month"), signed(last.net_cents())),
@@ -1141,6 +1152,12 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     rows.push((texts.text("info-jobs"), text::number(texts, i64::from(if b.complete { b.capacity } else { 0 }))));
                 }
                 rows.push((texts.text("info-land-value"), pct(land)));
+                let royalty = world.royalty_cents(b);
+                if let Some((resource, rich)) = world.industrial_resource(tile).filter(|_| royalty > 0) {
+                    let name = texts.text(resource.message_key());
+                    rows.push((texts.text("info-resource"), texts.format("info-resource-value", &[("name", Arg::from(name)), ("percent", Arg::from((rich.to_f32() * 100.0).round()))])));
+                    rows.push((texts.text("info-royalty"), text::money(texts, royalty)));
+                }
                 Some((texts.text("info-building"), rows))
             }
             Selected::Road(segment) => {
@@ -1195,6 +1212,16 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
             [0.25, 0.35, 0.95, 0.62],
             [0.35, 0.15, 0.8, 0.7],
         ],
+        // Ressources : rien (transparent) → riche.
+        o if o.resource().is_some() => {
+            let (r, g, b) = match o {
+                Overlay::FertileLand => (0.45, 0.9, 0.2),
+                Overlay::Ore => (1.0, 0.55, 0.15),
+                Overlay::Oil => (0.75, 0.3, 0.95),
+                _ => (0.2, 0.75, 1.0),
+            };
+            [0.0, 0.35, 0.5, 0.62, 0.75].map(|a| [r * (0.55 + a * 0.6), g * (0.55 + a * 0.6), b * (0.55 + a * 0.6), a])
+        }
         Overlay::RoadAccess => [
             [0.95, 0.3, 0.25, 0.35],
             [0.95, 0.3, 0.25, 0.35],
@@ -1857,6 +1884,17 @@ fn update_stats(
         let value = match stat {
             Stat::Population => text::inhabitants(&texts, snapshot.population),
             Stat::Funds => text::money(&texts, snapshot.funds_cents),
+            Stat::Weather => {
+                let Some(climate) = sim.world.climate() else { continue };
+                let key = match climate.precipitation_mm() {
+                    0 => "hud-weather-value",
+                    _ if climate.snows() => "hud-weather-snow",
+                    _ => "hud-weather-rain",
+                };
+                let degrees = (climate.temperature_dc(snapshot.hour) as f32 / 10.0).round() as i64;
+                let season = texts.text(sim_core::Climate::season(snapshot.month).message_key());
+                texts.format(key, &[("season", Arg::from(season)), ("temperature", Arg::from(degrees))])
+            }
             // Le calendrier compte depuis 0 ; on affiche mois et jour du mois depuis 1.
             Stat::Date => texts.format(
                 "hud-date-value",

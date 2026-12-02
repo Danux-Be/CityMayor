@@ -36,6 +36,7 @@ crates/
     terrain.rs                heightmap cm, constructibilité par pente
     relief.rs                 érosion, affluents, part constructible garantie
     terraform.rs              terrassement : plan d'un geste, verrous, coût
+    resources.rs, climate.rs  ressources naturelles, saisons et neige
     water.rs, dam.rs          surface de l'eau par tuile, crues, barrages
     territory.rs              parcelles possédées, achat, prix
     history.rs                annulation générique (pile de gestes)

@@ -35,6 +35,7 @@ pub mod nature;
 pub mod profile;
 pub mod roads;
 pub mod scene;
+pub mod season;
 pub mod session;
 pub mod site;
 pub mod urban;

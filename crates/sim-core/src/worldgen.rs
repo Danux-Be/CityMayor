@@ -25,6 +25,8 @@
 //! La mer et le fleuve sont à `WATER_LEVEL_CM` (rivières en pente : [`crate::water`]) : tout point creusé sous ce
 //! niveau est de l'eau, ce que `Terrain::is_buildable` sait déjà refuser.
 
+use crate::climate::ClimateParams;
+use crate::resources::ResourceParams;
 use crate::relief::{ErosionParams, Relief};
 use crate::terrain::{Terrain, TerrainError, WATER_LEVEL_CM};
 
@@ -91,6 +93,10 @@ pub struct WorldGenParams {
     /// Bordure (m) au nord, au sud et à l'est de la carte où le relief du
     /// décor commence déjà ; l'ouest, d'où vient l'autoroute, reste plat.
     pub rim_m: i64,
+    /// Saisons et neige ; `None` : été perpétuel (cartes d'origine).
+    pub climate: Option<ClimateParams>,
+    /// Ressources naturelles ; `None` : aucune (cartes d'origine).
+    pub resources: Option<ResourceParams>,
 }
 
 /// Mer : ce qui sépare la terre du large.
@@ -207,6 +213,20 @@ impl WorldGenParams {
     pub fn large_map(map: MapType, seed: u64) -> Self {
         let base = Self::map(map, seed);
         let erosion = base.erosion.map(|e| ErosionParams { tributaries: 12, sloped: true, ..e });
+        // Moyenne et amplitude (dixièmes de degré), jours humides (%) ; puis
+        // part de terre : fertile, minerai, pétrole, nappes (%).
+        let (climate, percent) = match map {
+            MapType::Plain => ([85, 140, 38], [32, 6, 8, 25]),
+            MapType::Valley => ([75, 140, 42], [22, 10, 6, 25]),
+            MapType::Coast => ([115, 80, 45], [20, 6, 10, 20]),
+            MapType::Archipelago => ([165, 60, 35], [16, 6, 12, 14]),
+            MapType::Mountain => ([45, 120, 45], [10, 18, 4, 18]),
+        };
+        let base = Self {
+            climate: Some(ClimateParams { mean_dc: climate[0], amplitude_dc: climate[1], wet_percent: i64::from(climate[2]) }),
+            resources: Some(ResourceParams { percent }),
+            ..base
+        };
         match map {
             MapType::Plain => Self { play_hill_amplitude_cm: 2_200, rim_m: 400, erosion, ..base },
             MapType::Valley => Self { rim_m: 1_500, erosion, ..base },
@@ -249,6 +269,8 @@ impl Default for WorldGenParams {
             erosion: None,
             sea: None,
             rim_m: 0,
+            climate: None,
+            resources: None,
         }
     }
 }
