@@ -479,6 +479,25 @@ pub fn service_parade() -> World {
     world
 }
 
+/// Quartier en damier, logements et commerces : des coins de rue à vérifier.
+#[must_use]
+pub fn corner_district() -> World {
+    let config = SimConfig { road_construction: false, road_access_radius_tiles: 3, ..SimConfig::default() };
+    let mut world = World::new(config, 11, Terrain::at_altitude(80, 80, 500));
+    let at = |x: i32, y: i32| Point::new(Fixed::from_int(x), Fixed::from_int(y));
+    for k in 0..5 {
+        let c = 100 + 100 * k;
+        for (from, to) in [(at(60, c), at(560, c)), (at(c, 60), at(c, 560))] {
+            world.queue(Command::BuildRoad { from, to, spec: RoadSpec::TWO_WAY });
+        }
+    }
+    for k in 0..5u32 {
+        let zone = if k % 2 == 0 { ZoneType::Residential } else { ZoneType::Commercial };
+        world.queue(Command::ZoneRect { rect: Rect::new(8, 8 + 12 * k, 70, 19 + 12 * k), zone });
+    }
+    world
+}
+
 /// Rangée (tuiles) de l'autoroute de la démo.
 pub const DEMO_HIGHWAY_ROW: u32 = 9;
 /// Rayon de l'anneau du rond-point de la démo (m).

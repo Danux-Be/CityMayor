@@ -80,6 +80,8 @@ pub struct Design {
     pub family: Family,
     /// Largeur de parcelle, en cases.
     pub cells: u32,
+    /// Profondeur d'un bâtiment d'angle, en cases (0 : pas un angle).
+    pub rows: u32,
     /// Richesses admises.
     pub levels: [bool; 3],
     /// Sol de la parcelle.
@@ -215,6 +217,8 @@ fn tree_marks(mesh: &gltf::Mesh<'_>, blob: Option<&[u8]>) -> Option<Vec<[f32; 2]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Catalog {
     pub designs: Vec<Design>,
+    /// Bâtiments d'angle (`tools/blender/make_corners.py`).
+    pub corners: Vec<Design>,
 }
 
 impl Catalog {
@@ -226,15 +230,16 @@ impl Catalog {
     pub fn get() -> &'static Self {
         static CATALOG: OnceLock<Catalog> = OnceLock::new();
         CATALOG.get_or_init(|| {
-            Self::from_glb(include_bytes!("../assets/buildings/catalogue.glb")).unwrap_or_else(|e| panic!("catalogue : {e}"))
+            let read = |bytes| Self::designs(bytes).unwrap_or_else(|e| panic!("catalogue : {e}"));
+            Self { designs: read(include_bytes!("../assets/buildings/catalogue.glb")), corners: read(include_bytes!("../assets/buildings/angles.glb")) }
         })
     }
 
-    /// Lit le catalogue exporté par Blender.
+    /// Lit un fichier de bâtiments exporté par Blender.
     ///
     /// # Errors
     /// Fichier invalide, nom mal formé ou niveau lointain absent.
-    pub fn from_glb(bytes: &[u8]) -> Result<Self, String> {
+    pub fn designs(bytes: &[u8]) -> Result<Vec<Design>, String> {
         let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
         let blob = gltf.blob.as_deref();
         let mut parts = std::collections::BTreeMap::new();
@@ -250,6 +255,8 @@ impl Catalog {
             }
             let bad = || format!("nom mal formé : {name}");
             let [family, _style, cells, levels, ground] = name.split('.').collect::<Vec<_>>().try_into().map_err(|_| bad())?;
+            // `3` : trois cases ; `3x2` : un angle de trois cases sur deux.
+            let (cells, rows) = cells.split_once('x').unwrap_or((cells, "0"));
             let far = parts.get(&format!("{name}.loin")).ok_or_else(|| format!("{name} : niveau lointain absent"))?;
             let (mut body, mut depth, mut height) = ([f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY], 0.0f32, 0.0f32);
             for p in &far.positions {
@@ -265,6 +272,7 @@ impl Catalog {
                 name: name.clone(),
                 family: Family::parse(family).ok_or_else(bad)?,
                 cells: cells.parse().map_err(|_| bad())?,
+                rows: rows.parse().map_err(|_| bad())?,
                 levels: ["0", "1", "2"].map(|l| levels.contains(l)),
                 ground: ground_layer(ground).ok_or_else(bad)?,
                 near: near.clone(),
@@ -274,7 +282,7 @@ impl Catalog {
                 height,
             });
         }
-        Ok(Self { designs })
+        Ok(designs)
     }
 }
 
@@ -307,13 +315,15 @@ pub fn partitions(kind: BuildingKind) -> &'static [&'static [u32]] {
 /// (parcelle trop étroite ou trop courte : bâtiment d'un assemblage simple).
 #[must_use]
 pub fn design_for(lot: &Lot, kind: BuildingKind, capacity: u32) -> Option<&'static Design> {
-    let designs = &Catalog::get().designs;
+    let angle = lot.rows > 0;
+    let designs = if angle { &Catalog::get().corners } else { &Catalog::get().designs };
     let stretch = lot.half_width * 2.0 / (CELL_M * lot.cells as f32);
-    if !STRETCH.contains(&stretch) {
+    // Un angle est déjà à la bonne taille (`corners`).
+    if !angle && !STRETCH.contains(&stretch) {
         return None;
     }
     let fits = |d: &Design, family: Family, strict: bool| {
-        d.family == family && d.cells == lot.cells && d.depth <= lot.depth() - 0.2 && (!strict || d.levels[lot.wealth.min(2) as usize])
+        d.family == family && d.cells == lot.cells && d.rows == lot.rows && (angle || d.depth <= lot.depth() - 0.2) && (!strict || d.levels[lot.wealth.min(2) as usize])
     };
     // À défaut du bon niveau de richesse, n'importe lequel.
     for strict in [true, false] {
@@ -365,33 +375,73 @@ fn tintable(layer: usize) -> bool {
         .any(|l| l.index() == layer)
 }
 
+/// Passage du repère d'un modèle à celui de sa parcelle.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    /// Étirement en largeur et en profondeur.
+    wide: f32,
+    pub deep: f32,
+    /// −1 : modèle retourné (angle gauche).
+    mirror: f32,
+    shift: f32,
+}
+
+impl Placement {
+    #[must_use]
+    pub fn of(lot: &Lot, design: &Design) -> Self {
+        let wide = lot.half_width * 2.0 / (CELL_M * design.cells as f32);
+        if design.rows == 0 {
+            return Self { wide, deep: 1.0, mirror: 1.0, shift: 0.0 };
+        }
+        // Calé sur les deux trottoirs ; ce qui reste est à l'intérieur.
+        let limit = crate::corners::CORNER_STRETCH.1;
+        let wide = wide.min(limit);
+        let deep = (lot.depth() / (CELL_M * design.rows as f32)).min(limit);
+        Self { wide, deep, mirror: lot.corner, shift: lot.corner * (lot.half_width - design.cells as f32 * CELL_M * 0.5 * wide) }
+    }
+
+    /// Abscisse dans la parcelle d'une abscisse du modèle.
+    #[must_use]
+    pub fn right(&self, x: f32) -> f32 {
+        self.shift + self.mirror * x * self.wide
+    }
+}
+
 /// Pose un bâtiment sur sa parcelle, plancher à l'altitude `floor`.
 pub fn push_design(mesh: &mut UrbanMesh, lot: &Lot, design: &Design, floor: f32) {
     let part = if lot.far { &design.far } else { &design.near };
-    let stretch = lot.half_width * 2.0 / (CELL_M * design.cells as f32);
+    let place = Placement::of(lot, design);
     let tint = WALL_TINTS[(crate::urban::tile_hash(lot.tile, 0x7147) % WALL_TINTS.len() as u64) as usize];
-    push_part(mesh, lot, part, stretch, tint, floor);
+    push_part(mesh, lot, part, place, tint, floor);
 }
 
 /// Pose un service sur sa parcelle.
 pub fn push_service(mesh: &mut UrbanMesh, lot: &Lot, design: &ServiceDesign, floor: f32) {
-    push_part(mesh, lot, if lot.far { &design.far } else { &design.near }, 1.0, [1.0; 3], floor);
+    push_part(mesh, lot, if lot.far { &design.far } else { &design.near }, Placement { wide: 1.0, deep: 1.0, mirror: 1.0, shift: 0.0 }, [1.0; 3], floor);
 }
 
-fn push_part(mesh: &mut UrbanMesh, lot: &Lot, part: &Part, stretch: f32, tint: [f32; 3], floor: f32) {
+fn push_part(mesh: &mut UrbanMesh, lot: &Lot, part: &Part, place: Placement, tint: [f32; 3], floor: f32) {
     let base = mesh.positions.len() as u32;
     for p in &part.positions {
-        let q = lot.at(p[0] * stretch, lot.ahead + p[2]);
+        let q = lot.at(place.right(p[0]), lot.ahead + p[2] * place.deep);
         mesh.positions.push([q[0], floor + p[1], q[1]]);
     }
     for n in &part.normals {
-        // Normale d'un plan étiré en largeur.
-        let (r, u, f) = (n[0] / stretch, n[1], n[2]);
+        // Normale d'un plan étiré.
+        let (r, u, f) = (place.mirror * n[0] / place.wide, n[1], n[2] / place.deep);
         let l = (r * r + u * u + f * f).sqrt().max(1e-6);
         let (r, u, f) = (r / l, u / l, f / l);
         mesh.normals.push([lot.right[0] * r + lot.front[0] * f, u, lot.right[1] * r + lot.front[1] * f]);
     }
-    mesh.uvs.extend_from_slice(&part.uvs);
+    let signs = [Layer::ShopSigns.index(), Layer::ServiceSigns.index()];
+    mesh.uvs.extend(part.uvs.iter().zip(&part.colors).map(|(uv, c)| {
+        // Pictogramme d'un modèle retourné : remis à l'endroit dans sa case.
+        if place.mirror < 0.0 && signs.contains(&((c[3] * LAYER_ENCODING).round() as usize)) {
+            [((uv[0] * 4.0).floor() * 2.0 + 1.0) / 4.0 - uv[0], uv[1]]
+        } else {
+            *uv
+        }
+    }));
     mesh.colors.extend(part.colors.iter().map(|c| {
         if tintable((c[3] * LAYER_ENCODING).round() as usize) {
             [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], c[3]]
@@ -399,7 +449,11 @@ fn push_part(mesh: &mut UrbanMesh, lot: &Lot, part: &Part, stretch: f32, tint: [
             *c
         }
     }));
-    mesh.indices.extend(part.indices.iter().map(|i| i + base));
+    if place.mirror < 0.0 {
+        mesh.indices.extend(part.indices.chunks_exact(3).flat_map(|t| [t[0] + base, t[2] + base, t[1] + base]));
+    } else {
+        mesh.indices.extend(part.indices.iter().map(|i| i + base));
+    }
 }
 
 #[cfg(test)]
@@ -432,6 +486,32 @@ mod tests {
             }
         }
         assert!(total / designs.len() < 1_500, "{} sommets en moyenne", total / designs.len());
+    }
+
+    #[test]
+    fn corners_fill_their_plot_on_both_streets() {
+        let corners = &Catalog::get().corners;
+        assert!(corners.len() >= 60, "{} angles", corners.len());
+        for d in corners {
+            assert!((1..=3).contains(&d.rows) && d.rows <= d.cells && d.cells <= 3, "{}", d.name);
+            assert!(d.near.positions.len() <= 5_000 && d.far.positions.len() <= 450, "{} : {} / {}", d.name, d.near.positions.len(), d.far.positions.len());
+            let (half, depth) = (d.cells as f32 * CELL_M * 0.5, d.rows as f32 * CELL_M);
+            for p in &d.near.positions {
+                // Rien au-dessus des deux trottoirs.
+                let limit = if p[1] > 2.0 { 0.3 } else { 0.65 };
+                assert!(p[0] < half + limit && p[2] < limit && p[0] > -half - 0.65 && p[2] > -depth - 0.65, "{} : {p:?}", d.name);
+            }
+        }
+        // Chaque taille a de quoi loger et commercer, pauvre ou riche (les
+        // plus grandes, 3 × 3, sont réservées aux quartiers plus aisés).
+        for (cells, rows) in [(1, 1), (2, 1), (2, 2), (3, 2)] {
+            for (kind, capacity) in [(BuildingKind::Household, 46), (BuildingKind::Shop, 20)] {
+                for wealth in 0..3 {
+                    let found = corners.iter().any(|d| (d.cells, d.rows) == (cells, rows) && d.levels[wealth] && families(kind, capacity).iter().any(|(f, _)| *f == d.family));
+                    assert!(found, "{cells}x{rows} {kind:?} richesse {wealth}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -490,7 +570,7 @@ mod tests {
     /// (le culling les cacherait sinon).
     #[test]
     fn windings_match_normals() {
-        let zoned = Catalog::get().designs.iter().map(|d| (d.name.as_str(), &d.near, &d.far));
+        let zoned = Catalog::get().designs.iter().chain(&Catalog::get().corners).map(|d| (d.name.as_str(), &d.near, &d.far));
         let services = ServiceKind::ALL.iter().map(|k| ServiceDesign::of(*k)).map(|d| (d.kind.slug(), &d.near, &d.far));
         for (name, near, far) in zoned.chain(services) {
             for part in [near, far] {
