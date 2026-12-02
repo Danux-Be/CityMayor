@@ -967,6 +967,11 @@ impl World {
                     self.water_ground[i] = self.terrain.altitude_cm(c.tile).unwrap_or(0);
                 }
                 self.flood_risk = std::sync::OnceLock::new();
+                // En crue, l'eau visible va plus loin que l'eau au repos.
+                let flooded = |i: usize| self.terrain.water().is_some_and(|g| g.as_slice()[i] != crate::relief::DRY);
+                if self.flood_rise_cm > 0 && changes.iter().any(|c| flooded(c.tile.index()) || water::around(c.tile.index(), w, h).any(flooded)) {
+                    self.show_water();
+                }
             }
         }
         self.terrain_revision = self.terrain_revision.wrapping_add(1);
@@ -1723,6 +1728,24 @@ mod tests {
         assert!(funds(&w) > 0);
         w.tick();
         assert!(w.treasury.last_breakdown.snow_clearing_cents > 0);
+    }
+
+    #[test]
+    fn reshaping_a_flooded_bank_moves_the_flood_at_once() {
+        let mut world = river_world();
+        world.flood_rise_cm = 300;
+        world.show_water();
+        let tile = TileId::new(35 * 64 + 30);
+        assert!(world.is_flooded(tile));
+        let before = world.terrain.altitude_cm(tile).unwrap();
+        let mut raise = |after: i32, from: i32| {
+            world.terrain.set_altitude_cm(tile, after);
+            world.relief_changed(&[HeightChange { tile, before: from, after }]);
+            // La surface elle-même, pas seulement sa hauteur sur le sol.
+            world.terrain.water().unwrap().get(tile).copied().unwrap()
+        };
+        assert_eq!(raise(before + 1_000, before), crate::relief::DRY, "remblai hors d'eau pendant le pic");
+        assert!(raise(before, before + 1_000) > before, "déblai repris par la crue");
     }
 
     #[test]
