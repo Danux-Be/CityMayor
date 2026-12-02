@@ -1,0 +1,573 @@
+//! Bâtiments de services posés par le joueur, le long d'une route.
+//!
+//! La simulation ne connaît d'un service que son genre et son emprise : la
+//! façade borde le trottoir de la route la plus proche, la parcelle est mise à
+//! plat à la pose. [`World::plan_service`] ne change rien : l'aperçu et la
+//! commande partagent ce calcul. La couverture des services (élèves, malades,
+//! courant…) viendra avec l'économie ; un service posé n'a pas encore d'effet.
+
+use crate::fixed::Fixed;
+use crate::history::HeightChange;
+use crate::ids::TileId;
+use crate::lots::{distance_to_chord, Lot};
+use crate::road::{Point, RoadClass};
+use crate::world::World;
+
+/// Côté d'une case d'emprise (m).
+pub const CELL_M: i32 = 8;
+/// Distance d'accroche à une route, depuis le curseur (m).
+const ROAD_REACH_M: i32 = 64;
+/// Reculs essayés quand la route tourne devant la façade (m).
+const SETBACKS_M: [i32; 5] = [0, 1, 2, 4, 6];
+/// Remblai ou déblai maximal sous la parcelle (cm).
+const MAX_EARTHWORK_CM: i32 = 400;
+/// Altitude minimale de la parcelle (cm).
+const MIN_LEVEL_CM: i32 = 30;
+
+macro_rules! services {
+    ($($kind:ident, $slug:literal, $key:literal, $group:ident, $w:literal, $d:literal, $cost:literal;)*) => {
+        /// Genre de service.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum ServiceKind {
+            $($kind,)*
+        }
+
+        impl ServiceKind {
+            pub const ALL: &'static [Self] = &[$(Self::$kind,)*];
+
+            /// Nom stable (sauvegardes, modèles Blender).
+            #[must_use]
+            pub const fn slug(self) -> &'static str {
+                match self { $(Self::$kind => $slug,)* }
+            }
+
+            #[must_use]
+            pub const fn message_key(self) -> &'static str {
+                match self { $(Self::$kind => $key,)* }
+            }
+
+            #[must_use]
+            pub const fn group(self) -> ServiceGroup {
+                match self { $(Self::$kind => ServiceGroup::$group,)* }
+            }
+
+            /// Emprise en cases : le long de la rue, puis en profondeur.
+            #[must_use]
+            pub const fn cells(self) -> (i32, i32) {
+                match self { $(Self::$kind => ($w, $d),)* }
+            }
+
+            #[must_use]
+            pub const fn cost_cents(self) -> i64 {
+                match self { $(Self::$kind => $cost,)* }
+            }
+        }
+    };
+}
+
+services! {
+    ElementarySchool, "elementary_school", "service-elementary-school", Education, 6, 5, 800_000;
+    HighSchool, "high_school", "service-high-school", Education, 8, 6, 1_600_000;
+    College, "college", "service-college", Education, 8, 7, 2_400_000;
+    University, "university", "service-university", Education, 12, 9, 6_000_000;
+    MedicalClinic, "medical_clinic", "service-medical-clinic", Health, 4, 4, 700_000;
+    Hospital, "hospital", "service-hospital", Health, 9, 7, 4_500_000;
+    Cemetery, "cemetery", "service-cemetery", Health, 8, 7, 1_000_000;
+    Crematorium, "crematorium", "service-crematorium", Health, 5, 4, 900_000;
+    FireHouse, "fire_house", "service-fire-house", Fire, 3, 4, 600_000;
+    FireStation, "fire_station", "service-fire-station", Fire, 6, 5, 1_800_000;
+    FireHelicopterDepot, "fire_helicopter_depot", "service-fire-helicopter-depot", Fire, 6, 6, 3_500_000;
+    FirewatchTower, "firewatch_tower", "service-firewatch-tower", Fire, 2, 2, 300_000;
+    EmergencyShelter, "emergency_shelter", "service-emergency-shelter", Fire, 4, 4, 800_000;
+    PoliceStation, "police_station", "service-police-station", Police, 4, 4, 800_000;
+    PoliceHeadquarters, "police_headquarters", "service-police-headquarters", Police, 7, 6, 4_000_000;
+    Prison, "prison", "service-prison", Police, 12, 9, 5_000_000;
+    CityHall, "city_hall", "service-city-hall", Administration, 7, 6, 4_000_000;
+    WelfareOffice, "welfare_office", "service-welfare-office", Administration, 4, 3, 1_200_000;
+    CentralBank, "central_bank", "service-central-bank", Administration, 5, 5, 4_500_000;
+    PostOffice, "post_office", "service-post-office", Communications, 4, 3, 500_000;
+    PostSorting, "post_sorting", "service-post-sorting", Communications, 8, 6, 2_200_000;
+    TelecomTower, "telecom_tower", "service-telecom-tower", Communications, 4, 4, 3_000_000;
+    RadioMast, "radio_mast", "service-radio-mast", Communications, 2, 2, 600_000;
+    SmallCoalPlant, "small_coal_plant", "service-small-coal-plant", Electricity, 7, 8, 2_500_000;
+    CoalPlant, "coal_plant", "service-coal-plant", Electricity, 12, 9, 6_000_000;
+    GasPlant, "gas_plant", "service-gas-plant", Electricity, 9, 7, 5_000_000;
+    NuclearPlant, "nuclear_plant", "service-nuclear-plant", Electricity, 14, 12, 20_000_000;
+    GeothermalPlant, "geothermal_plant", "service-geothermal-plant", Electricity, 7, 6, 4_500_000;
+    SolarStation, "solar_station", "service-solar-station", Electricity, 8, 8, 3_000_000;
+    WindTurbine, "wind_turbine", "service-wind-turbine", Electricity, 2, 2, 800_000;
+    TransformerStation, "transformer_station", "service-transformer-station", Electricity, 4, 3, 600_000;
+    WaterTower, "water_tower", "service-water-tower", Water, 2, 2, 500_000;
+    GroundwaterPump, "groundwater_pump", "service-groundwater-pump", Water, 3, 3, 500_000;
+    WaterPumpingStation, "water_pumping_station", "service-water-pumping-station", Water, 4, 3, 800_000;
+    WastewaterPlant, "wastewater_plant", "service-wastewater-plant", Water, 9, 7, 3_000_000;
+    SewageOutlet, "sewage_outlet", "service-sewage-outlet", Water, 3, 2, 400_000;
+    Landfill, "landfill", "service-landfill", Garbage, 8, 8, 1_200_000;
+    IncinerationPlant, "incineration_plant", "service-incineration-plant", Garbage, 8, 7, 4_500_000;
+    RecyclingCenter, "recycling_center", "service-recycling-center", Garbage, 8, 6, 2_500_000;
+    BusDepot, "bus_depot", "service-bus-depot", Transport, 7, 6, 1_800_000;
+    BusStation, "bus_station", "service-bus-station", Transport, 6, 5, 1_200_000;
+    TaxiDepot, "taxi_depot", "service-taxi-depot", Transport, 4, 4, 800_000;
+    TramDepot, "tram_depot", "service-tram-depot", Transport, 8, 7, 3_000_000;
+    SubwayStation, "subway_station", "service-subway-station", Transport, 3, 2, 1_500_000;
+    TrainStation, "train_station", "service-train-station", Transport, 10, 5, 4_500_000;
+    ParkingHall, "parking_hall", "service-parking-hall", Roads, 5, 4, 1_200_000;
+    AutomatedParking, "automated_parking", "service-automated-parking", Roads, 2, 3, 1_000_000;
+    RoadMaintenance, "road_maintenance", "service-road-maintenance", Roads, 5, 4, 1_000_000;
+    ParkMaintenance, "park_maintenance", "service-park-maintenance", Parks, 4, 4, 700_000;
+    SmallPark, "small_park", "service-small-park", Parks, 3, 3, 200_000;
+    CityPark, "city_park", "service-city-park", Parks, 6, 6, 700_000;
+    Playground, "playground", "service-playground", Parks, 3, 3, 200_000;
+    DogPark, "dog_park", "service-dog-park", Parks, 4, 3, 200_000;
+    SkatePark, "skate_park", "service-skate-park", Parks, 4, 3, 300_000;
+    SportsPark, "sports_park", "service-sports-park", Parks, 8, 7, 1_400_000;
+}
+
+impl ServiceKind {
+    #[must_use]
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|k| k.slug() == slug)
+    }
+}
+
+/// Famille de services (un onglet du menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ServiceGroup {
+    Education,
+    Health,
+    Fire,
+    Police,
+    Administration,
+    Communications,
+    Electricity,
+    Water,
+    Garbage,
+    Transport,
+    Roads,
+    Parks,
+}
+
+impl ServiceGroup {
+    pub const ALL: [Self; 12] = [
+        Self::Education,
+        Self::Health,
+        Self::Fire,
+        Self::Police,
+        Self::Administration,
+        Self::Communications,
+        Self::Electricity,
+        Self::Water,
+        Self::Garbage,
+        Self::Transport,
+        Self::Roads,
+        Self::Parks,
+    ];
+
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::Education => "service-group-education",
+            Self::Health => "service-group-health",
+            Self::Fire => "service-group-fire",
+            Self::Police => "service-group-police",
+            Self::Administration => "service-group-administration",
+            Self::Communications => "service-group-communications",
+            Self::Electricity => "service-group-electricity",
+            Self::Water => "service-group-water",
+            Self::Garbage => "service-group-garbage",
+            Self::Transport => "service-group-transport",
+            Self::Roads => "service-group-roads",
+            Self::Parks => "service-group-parks",
+        }
+    }
+}
+
+/// Pourquoi un service est refusé.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceError {
+    /// Aucune route à portée (les autoroutes ne desservent rien).
+    NoRoad,
+    /// Hors du territoire ou de la carte.
+    NotOwned,
+    /// Une route, un bâtiment ou un autre service occupe la place.
+    Blocked,
+    /// Sur l'eau ou un barrage.
+    Water,
+    TooSteep,
+    InsufficientFunds,
+    /// Une route passerait sur un service.
+    UnderRoad,
+}
+
+impl ServiceError {
+    pub const ALL: [Self; 7] = [Self::NoRoad, Self::NotOwned, Self::Blocked, Self::Water, Self::TooSteep, Self::InsufficientFunds, Self::UnderRoad];
+
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::NoRoad => "error-service-no-road",
+            Self::NotOwned => "error-land-not-owned",
+            Self::Blocked => "error-service-blocked",
+            Self::Water => "error-service-water",
+            Self::TooSteep => "error-service-too-steep",
+            Self::InsufficientFunds => "error-insufficient-funds",
+            Self::UnderRoad => "error-service-under-road",
+        }
+    }
+}
+
+/// Rectangle orienté : `front` (unitaire) va vers la rue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plot {
+    pub center: Point,
+    pub front: Point,
+    pub half_width: Fixed,
+    pub half_depth: Fixed,
+}
+
+impl Plot {
+    fn of_lot(lot: &Lot) -> Self {
+        Self { center: lot.center, front: lot.front, half_width: lot.width.mul(Fixed::HALF), half_depth: lot.depth.mul(Fixed::HALF) }
+    }
+
+    #[must_use]
+    pub fn right(&self) -> Point {
+        Point::new(-self.front.y, self.front.x)
+    }
+
+    /// Point à `r` mètres à droite et `f` mètres devant le centre.
+    #[must_use]
+    pub fn at(&self, r: Fixed, f: Fixed) -> Point {
+        let right = self.right();
+        Point::new(self.center.x + right.x.mul(r) + self.front.x.mul(f), self.center.y + right.y.mul(r) + self.front.y.mul(f))
+    }
+
+    /// Coordonnées (droite, avant) d'un point.
+    fn local(&self, p: Point) -> (Fixed, Fixed) {
+        let (right, d) = (self.right(), Point::new(p.x - self.center.x, p.y - self.center.y));
+        (d.x.mul(right.x) + d.y.mul(right.y), d.x.mul(self.front.x) + d.y.mul(self.front.y))
+    }
+
+    /// Le point est-il dans le rectangle élargi de `margin` ?
+    #[must_use]
+    pub fn contains(&self, p: Point, margin: Fixed) -> bool {
+        // Hors du cercle circonscrit : inutile de projeter.
+        let reach = self.half_width + self.half_depth + margin;
+        if (p.x - self.center.x).abs() > reach || (p.y - self.center.y).abs() > reach {
+            return false;
+        }
+        let (r, f) = self.local(p);
+        r.abs() <= self.half_width + margin && f.abs() <= self.half_depth + margin
+    }
+
+    #[must_use]
+    pub fn corners(&self) -> [Point; 4] {
+        let (w, d) = (self.half_width, self.half_depth);
+        [self.at(-w, d), self.at(w, d), self.at(w, -d), self.at(-w, -d)]
+    }
+
+    /// Les deux rectangles se chevauchent-ils (un contact ne compte pas) ?
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        let slack = Fixed::from_ratio(1, 4);
+        let reach = self.half_width + self.half_depth + other.half_width + other.half_depth;
+        if (self.center.x - other.center.x).abs() > reach || (self.center.y - other.center.y).abs() > reach {
+            return false;
+        }
+        // Axes séparateurs : ceux des deux rectangles.
+        let apart = |a: &Self, b: &Self| {
+            let corners = b.corners().map(|c| a.local(c));
+            let outside = |v: &dyn Fn(&(Fixed, Fixed)) -> Fixed, half: Fixed| corners.iter().all(|c| v(c) >= half - slack) || corners.iter().all(|c| v(c) <= slack - half);
+            outside(&|c| c.0, a.half_width) || outside(&|c| c.1, a.half_depth)
+        };
+        !apart(self, other) && !apart(other, self)
+    }
+
+    /// Points d'une grille de 4 m au plus, bords compris.
+    fn grid(&self) -> impl Iterator<Item = Point> + '_ {
+        let steps = |half: Fixed| (half.ceil_to_int() / 2).max(1);
+        let (nx, ny) = (steps(self.half_width), steps(self.half_depth));
+        (0..=ny).flat_map(move |j| {
+            (0..=nx).map(move |i| {
+                let along = |half: Fixed, k: i32, n: i32| half.mul(Fixed::from_ratio(2 * k - n, n));
+                self.at(along(self.half_width, i, nx), along(self.half_depth, j, ny))
+            })
+        })
+    }
+}
+
+/// Un service construit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Service {
+    pub id: u32,
+    pub kind: ServiceKind,
+    pub plot: Plot,
+}
+
+/// Ce que donnerait une pose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServicePlan {
+    pub kind: ServiceKind,
+    pub plot: Plot,
+    /// Mise à plat de la parcelle.
+    pub changes: Vec<HeightChange>,
+    pub cost_cents: i64,
+}
+
+/// Refus d'une pose, avec l'emprise visée si une route est à portée.
+pub type ServiceRefusal = (ServiceError, Option<Plot>);
+
+impl World {
+    /// Service sous un point.
+    #[must_use]
+    pub fn service_at(&self, p: Point) -> Option<&Service> {
+        self.services().iter().find(|s| s.plot.contains(p, Fixed::ZERO))
+    }
+
+    /// Une route d'emprise `reach` passant par ces points couvrirait-elle un
+    /// service ?
+    #[must_use]
+    pub fn service_in_the_way(&self, points: &[Point], reach: Fixed) -> bool {
+        // Tolérance : la façade touche déjà le trottoir de sa rue.
+        let margin = reach - Fixed::ONE;
+        self.services().iter().any(|s| points.iter().any(|p| s.plot.contains(*p, margin)))
+    }
+
+    /// Cette parcelle à bâtir mord-elle sur un service ?
+    pub(crate) fn lot_under_service(&self, lot: &Lot) -> bool {
+        let plot = Plot::of_lot(lot);
+        self.services().iter().any(|s| s.plot.overlaps(&plot))
+    }
+
+    /// Emprise d'un service posé au curseur : façade au bord de la route la
+    /// plus proche, du côté du curseur.
+    fn service_plot(&self, kind: ServiceKind, cursor: Point, setback: Fixed) -> Option<Plot> {
+        let (segment, t, _) = self.roads().nearest_on_road(cursor, Fixed::from_int(ROAD_REACH_M))?;
+        let seg = self.roads().segment(segment)?;
+        if seg.spec.class == RoadClass::Highway {
+            return None;
+        }
+        let (p, d) = (seg.curve.eval(t), seg.curve.derivative(t));
+        let length = d.distance(Point::default());
+        if length.is_zero() {
+            return None;
+        }
+        let dir = Point::new(d.x.div(length), d.y.div(length));
+        let normal = Point::new(-dir.y, dir.x);
+        let side = (cursor.x - p.x).mul(normal.x) + (cursor.y - p.y).mul(normal.y);
+        let away = if side < Fixed::ZERO { Point::new(-normal.x, -normal.y) } else { normal };
+        let (w, d) = kind.cells();
+        let (half_width, half_depth) = (Fixed::from_ratio(w * CELL_M, 2), Fixed::from_ratio(d * CELL_M, 2));
+        let offset = seg.spec.reach_m() + Fixed::from_ratio(1, 20) + setback + half_depth;
+        let center = Point::new(p.x + away.x.mul(offset), p.y + away.y.mul(offset));
+        Some(Plot { center, front: Point::new(-away.x, -away.y), half_width, half_depth })
+    }
+
+    /// L'emprise est-elle dégagée de toutes les routes ?
+    fn plot_clear_of_roads(&self, plot: &Plot) -> bool {
+        let reach = plot.half_width + plot.half_depth;
+        let points: Vec<Point> = plot.grid().collect();
+        let mut line = Vec::new();
+        self.roads().segments().all(|(_, seg)| {
+            let gap = seg.spec.reach_m() - Fixed::from_ratio(1, 4);
+            seg.curve.sample_into(seg.curve.suggested_steps().max(2), &mut line);
+            line.windows(2).all(|w| distance_to_chord(plot.center, w[0], w[1]) > reach + gap || points.iter().all(|p| distance_to_chord(*p, w[0], w[1]) >= gap))
+        })
+    }
+
+    /// Ce que donnerait un service posé au curseur, sans le construire.
+    ///
+    /// # Errors
+    /// Voir [`ServiceError`] ; l'emprise visée accompagne le refus.
+    pub fn plan_service(&self, kind: ServiceKind, cursor: Point) -> Result<ServicePlan, ServiceRefusal> {
+        let mut first = None;
+        let mut clear = None;
+        for setback in SETBACKS_M {
+            let Some(plot) = self.service_plot(kind, cursor, Fixed::from_int(setback)) else { return Err((ServiceError::NoRoad, None)) };
+            first.get_or_insert(plot);
+            if self.plot_clear_of_roads(&plot) {
+                clear = Some(plot);
+                break;
+            }
+        }
+        let Some(plot) = clear else { return Err((ServiceError::Blocked, first)) };
+        let refuse = |error| Err((error, Some(plot)));
+        let size = self.config().tile_size_m;
+        let heights = self.terrain().heights();
+        let tile_at = |p: Point| {
+            let (x, y) = (p.x.floor_to_int().div_euclid(size), p.y.floor_to_int().div_euclid(size));
+            heights.tile_at(u32::try_from(x).ok()?, u32::try_from(y).ok()?)
+        };
+        for p in plot.grid() {
+            let Some(tile) = tile_at(p) else { return refuse(ServiceError::NotOwned) };
+            if !self.owns_point(p) {
+                return refuse(ServiceError::NotOwned);
+            }
+            if self.terrain().water_level_cm(tile).is_some() || self.dam_at(tile).is_some() {
+                return refuse(ServiceError::Water);
+            }
+        }
+        let half_tile = Fixed::from_ratio(size, 2);
+        let taken = |tile: TileId| match self.lots().at(tile) {
+            Some(lot) => Plot::of_lot(lot).overlaps(&plot),
+            // Bâtiment sans parcelle (route disparue) : sa tuile.
+            None => heights.xy(tile).is_some_and(|(x, y)| plot.contains(Point::new(crate::tile_center_in(x as i32, size), crate::tile_center_in(y as i32, size)), half_tile)),
+        };
+        if self.buildings().iter().any(|(_, b)| taken(b.tile)) || self.services().iter().any(|s| s.plot.overlaps(&plot)) {
+            return refuse(ServiceError::Blocked);
+        }
+        // Parcelle à plat, au niveau de la rue devant la façade.
+        let front: Vec<i64> = (-4..=4).map(|k| (self.altitude_at(plot.at(plot.half_width.mul(Fixed::from_ratio(k, 4)), plot.half_depth)).raw() * 100) >> crate::fixed::FRAC_BITS).collect();
+        let level = (front.iter().sum::<i64>() / front.len() as i64) as i32;
+        if level < MIN_LEVEL_CM {
+            return refuse(ServiceError::Water);
+        }
+        let mut changes = Vec::new();
+        for tile in self.tiles_near(&plot, Fixed::from_int(size)) {
+            let before = self.terrain().altitude_cm(tile).unwrap_or(level);
+            if (before - level).abs() > MAX_EARTHWORK_CM {
+                return refuse(ServiceError::TooSteep);
+            }
+            if before != level {
+                changes.push(HeightChange { tile, before, after: level });
+            }
+        }
+        // Le sol sous un bâtiment voisin et sa rue ne bouge pas.
+        self.retain_unlocked(&mut changes);
+        let cost_cents = kind.cost_cents();
+        if cost_cents > self.treasury().funds_cents {
+            return refuse(ServiceError::InsufficientFunds);
+        }
+        Ok(ServicePlan { kind, plot, changes, cost_cents })
+    }
+
+    /// Tuiles dont le centre est dans l'emprise élargie, dans l'ordre.
+    pub(crate) fn tiles_near(&self, plot: &Plot, margin: Fixed) -> Vec<TileId> {
+        let size = self.config().tile_size_m;
+        let heights = self.terrain().heights();
+        let reach = plot.half_width + plot.half_depth + margin;
+        let range = |c: Fixed, n: u32| {
+            let at = |v: Fixed| v.floor_to_int().div_euclid(size).clamp(0, n as i32 - 1);
+            at(c - reach)..=at(c + reach)
+        };
+        let mut tiles = Vec::new();
+        for y in range(plot.center.y, heights.height()) {
+            for x in range(plot.center.x, heights.width()) {
+                if plot.contains(Point::new(crate::tile_center_in(x, size), crate::tile_center_in(y, size)), margin) {
+                    tiles.extend(heights.tile_at(x as u32, y as u32));
+                }
+            }
+        }
+        tiles
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::{Command, CommandError, Rect};
+    use crate::road::RoadSpec;
+    use crate::terrain::Terrain;
+    use crate::world::{SimConfig, SimEvent};
+    use crate::zoning::ZoneType;
+
+    fn at(x: i32, y: i32) -> Point {
+        Point::new(Fixed::from_int(x), Fixed::from_int(y))
+    }
+
+    /// Une rue droite d'ouest en est, à y = 256.
+    fn world() -> World {
+        let config = SimConfig { road_construction: false, building_construction: false, road_access_radius_tiles: 3, ..SimConfig::default() };
+        let mut w = World::new(config, 3, Terrain::at_altitude(64, 64, 500));
+        w.queue(Command::BuildRoad { from: at(40, 256), to: at(470, 256), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        w
+    }
+
+    fn errors(w: &mut World, command: Command) -> Vec<CommandError> {
+        w.queue(command);
+        w.tick().rejects().cloned().collect()
+    }
+
+    #[test]
+    fn slugs_are_unique_and_parse_back() {
+        for kind in ServiceKind::ALL {
+            assert_eq!(ServiceKind::from_slug(kind.slug()), Some(*kind));
+            assert!(ServiceGroup::ALL.contains(&kind.group()));
+        }
+    }
+
+    #[test]
+    fn a_service_faces_the_road_and_costs_money() {
+        let mut w = world();
+        let funds = w.treasury().funds_cents;
+        w.queue(Command::BuildService { kind: ServiceKind::FireHouse, at: at(200, 290) });
+        let report = w.tick();
+        assert!(report.events.contains(&SimEvent::ServiceBuilt { kind: ServiceKind::FireHouse, cost_cents: ServiceKind::FireHouse.cost_cents() }));
+        let s = w.services()[0];
+        assert_eq!(w.treasury().funds_cents, funds - ServiceKind::FireHouse.cost_cents());
+        // Façade au ras du trottoir, tournée vers la rue.
+        assert_eq!(s.plot.front, at(0, -1));
+        let front = s.plot.at(Fixed::ZERO, s.plot.half_depth);
+        let gap = (front.y - Fixed::from_int(256) - RoadSpec::TWO_WAY.reach_m()).to_f32();
+        assert!((0.0..0.2).contains(&gap), "{gap}");
+        assert!(w.service_at(at(200, 275)).is_some() && w.service_at(at(200, 240)).is_none());
+        w.queue(Command::RemoveService { id: s.id });
+        assert!(w.tick().events.contains(&SimEvent::ServiceRemoved { kind: ServiceKind::FireHouse }));
+        assert!(w.services().is_empty());
+    }
+
+    #[test]
+    fn refusals_say_why() {
+        let mut w = world();
+        let refused = |w: &World, kind, p| w.plan_service(kind, p).unwrap_err().0;
+        assert_eq!(refused(&w, ServiceKind::Playground, at(200, 400)), ServiceError::NoRoad);
+        assert_eq!(refused(&w, ServiceKind::NuclearPlant, at(250, 290)), ServiceError::InsufficientFunds);
+        w.queue(Command::BuildService { kind: ServiceKind::Playground, at: at(200, 270) });
+        w.tick();
+        assert_eq!(refused(&w, ServiceKind::SmallPark, at(210, 270)), ServiceError::Blocked);
+        assert!(w.plan_service(ServiceKind::SmallPark, at(224, 270)).is_ok(), "côte à côte");
+        // Pas de route par-dessus ; une rue voisine reste possible.
+        let road = |y| Command::BuildRoad { from: at(150, y), to: at(260, y), spec: RoadSpec::TWO_WAY };
+        assert_eq!(errors(&mut w, road(275)), vec![CommandError::Service(ServiceError::UnderRoad)]);
+        assert!(errors(&mut w, road(310)).is_empty());
+    }
+
+    #[test]
+    fn nothing_grows_on_a_service() {
+        let mut w = world();
+        w.queue(Command::BuildService { kind: ServiceKind::SmallPark, at: at(200, 270) });
+        w.tick();
+        w.queue(Command::ZoneRect { rect: Rect::new(5, 33, 58, 38), zone: ZoneType::Residential });
+        w.queue(Command::ZoneRect { rect: Rect::new(5, 28, 58, 31), zone: ZoneType::Industrial });
+        for _ in 0..3_000 {
+            w.tick();
+        }
+        assert!(w.buildings().live_count() > 5, "{} bâtiments", w.buildings().live_count());
+        let plot = w.services()[0].plot;
+        for (_, b) in w.buildings().iter() {
+            assert!(!Plot::of_lot(w.lots().at(b.tile).unwrap()).overlaps(&plot));
+        }
+        for tile in w.tiles_near(&plot, Fixed::ZERO) {
+            assert_eq!(w.zoning().get(tile), Some(ZoneType::Unzoned));
+        }
+    }
+
+    #[test]
+    fn the_plot_is_levelled_with_its_street() {
+        let mut heights = vec![500; 64 * 64];
+        for (i, h) in heights.iter_mut().enumerate() {
+            *h += (i / 64) as i32 * 20;
+        }
+        let config = SimConfig { road_construction: false, ..SimConfig::default() };
+        let mut w = World::new(config, 3, Terrain::from_heights(64, 64, heights).unwrap());
+        w.queue(Command::BuildRoad { from: at(40, 256), to: at(470, 256), spec: RoadSpec::TWO_WAY });
+        w.queue(Command::BuildService { kind: ServiceKind::ElementarySchool, at: at(250, 270) });
+        w.tick();
+        let plot = w.services()[0].plot;
+        let levels: Vec<i32> = plot.grid().map(|p| (w.altitude_at(p).to_f32() * 100.0).round() as i32).collect();
+        assert!(levels.iter().all(|l| (l - levels[0]).abs() <= 1), "{levels:?}");
+        // Et il n'est plus terrassable.
+        assert!(w.tiles_near(&plot, Fixed::ZERO).iter().all(|t| w.terrain_locked(*t)));
+    }
+}

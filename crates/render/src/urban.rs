@@ -34,7 +34,7 @@ use crate::nature::{ground_altitude_m, Species, TreeSpot};
 use crate::scene::RoadStrip;
 
 /// Nombre de couches du tableau de textures urbaines.
-pub const LAYER_COUNT: usize = 51;
+pub const LAYER_COUNT: usize = 52;
 
 /// Fichiers des couches (`assets/urban/<nom>.jpg`), dans l'ordre du tableau.
 pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
@@ -89,6 +89,7 @@ pub const LAYER_NAMES: [&str; LAYER_COUNT] = [
     "48_bardeaux",
     "49_cedre",
     "50_pierre",
+    "51_pictos_services",
 ];
 
 /// Taille d'une répétition de chaque couche (largeur, hauteur) en mètres :
@@ -141,6 +142,7 @@ pub const LAYER_SIZE_M: [[f32; 2]; LAYER_COUNT] = [
     [6.0, 6.0],
     [4.0, 4.0],
     [2.0, 3.2],
+    [4.0, 4.0],
     [4.0, 4.0],
     [4.0, 4.0],
     [4.0, 4.0],
@@ -212,6 +214,8 @@ pub enum Layer {
     Shingles,
     Cedar,
     Stone,
+    /// Pictogrammes des services : s'allument la nuit (`urban.wesl`).
+    ServiceSigns,
 }
 
 impl Layer {
@@ -1569,6 +1573,12 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
     if roads.in_median([x, z], 0.8) || roads.in_tree_pit([x, z]) {
         return true;
     }
+    // Services : leurs arbres sont dans leur plan (`service_tree_spots`).
+    let m = |v: f32| sim_core::Fixed::from_ratio((v * 10.0) as i32, 10);
+    let here = sim_core::Point::new(m(x), m(z));
+    if world.services().iter().any(|s| s.plot.contains(here, sim_core::Fixed::from_int(2))) {
+        return false;
+    }
     let clearance = roads.clearance([x, z], 12.0);
     if clearance < STREET_TREE_CLEARANCE.0 {
         return false;
@@ -1796,6 +1806,90 @@ fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
     }
 }
 
+/// Parcelle d'un service, au format des parcelles bâties.
+#[must_use]
+pub fn service_lot(plot: &sim_core::Plot, far: bool) -> Lot {
+    let p = |q: sim_core::Point| [q.x.to_f32(), q.y.to_f32()];
+    let half_depth = plot.half_depth.to_f32();
+    let half_width = plot.half_width.to_f32();
+    Lot {
+        tile: TileId::new(0),
+        center: p(plot.center),
+        front: p(plot.front),
+        right: p(plot.right()),
+        back: half_depth,
+        ahead: half_depth,
+        half_width,
+        wealth: 0,
+        far,
+        cells: ((half_width * 2.0 / crate::catalog::CELL_M).round() as u32).max(1),
+        street: 0,
+    }
+}
+
+/// Plancher d'un service : sa parcelle est plate, au niveau de la rue.
+fn service_floor(world: &World, lot: &Lot) -> f32 {
+    let c = lot.at(0.0, lot.ahead * 0.5);
+    ground_altitude_m(world, c[0], c[1]) + 0.3
+}
+
+/// Modèle d'un service seul (fantôme, cible de démolition).
+#[must_use]
+pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core::Plot, lift: f32) -> UrbanMesh {
+    let mut mesh = UrbanMesh::default();
+    let lot = service_lot(plot, false);
+    crate::catalog::push_service(&mut mesh, &lot, crate::catalog::ServiceDesign::of(kind), service_floor(world, &lot) + lift);
+    mesh
+}
+
+fn push_service(world: &World, mesh: &mut UrbanMesh, service: &sim_core::Service, far: bool) {
+    let lot = service_lot(&service.plot, far);
+    let design = crate::catalog::ServiceDesign::of(service.kind);
+    let tint = match design.ground {
+        Layer::Lawn => LAWN_TINT,
+        Layer::Concrete => [0.8, 0.8, 0.8],
+        _ => WHITE,
+    };
+    let step = if far { 16.0 } else { 8.0 };
+    let (columns, rows) = ((lot.half_width * 2.0 / step).ceil(), (lot.depth() / step).ceil());
+    let (w, d) = (lot.half_width * 2.0 / columns, lot.depth() / rows);
+    for i in 0..columns as u32 {
+        for j in 0..rows as u32 {
+            let (r0, f0) = (-lot.half_width + w * i as f32, -lot.back + d * j as f32);
+            ground_patch(world, mesh, &lot, &Footprint { r0, r1: r0 + w, f0, f1: f0 + d }, design.ground, tint, 0.09);
+        }
+    }
+    crate::catalog::push_service(mesh, &lot, design, service_floor(world, &lot));
+}
+
+/// Tuile qui dessine un service : celle de son centre.
+fn service_home(world: &World, service: &sim_core::Service) -> (u32, u32) {
+    let size = world.config().tile_size_m;
+    let c = service.plot.center;
+    ((c.x.floor_to_int() / size).max(0) as u32, (c.y.floor_to_int() / size).max(0) as u32)
+}
+
+/// Arbres des parcelles de services (m, plan de la carte).
+#[must_use]
+pub fn service_tree_spots(world: &World) -> Vec<TreeSpot> {
+    let mut spots = Vec::new();
+    for service in world.services() {
+        let lot = service_lot(&service.plot, false);
+        let mut dice = Dice(hash(0x5E7F ^ u64::from(service.id)));
+        for t in &crate::catalog::ServiceDesign::of(service.kind).trees {
+            let [x, z] = lot.at(t[0], lot.ahead + t[1]);
+            spots.push(TreeSpot {
+                base: [x, ground_altitude_m(world, x, z), z],
+                species: dice.pick(&[Species::Oak, Species::Oak, Species::Birch]),
+                scale: dice.range(0.62, 0.85),
+                tint: dice.range(0.0, 1.0),
+                angle: dice.range(0.0, std::f32::consts::TAU),
+            });
+        }
+    }
+    spots
+}
+
 /// Tous les bâtiments dont la tuile est dans `[x0, x1) × [y0, y1)`.
 #[must_use]
 pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32, y1: u32, far: bool) -> UrbanMesh {
@@ -1809,6 +1903,12 @@ pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32,
                 site.lot.far = far;
                 push_building(world, &mut mesh, &site.lot, site.kind, site.capacity, site.stage, site.within);
             }
+        }
+    }
+    for service in world.services() {
+        let (x, y) = service_home(world, service);
+        if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
+            push_service(world, &mut mesh, service, far);
         }
     }
     mesh
@@ -1849,6 +1949,14 @@ pub fn buildings_signature(world: &World, x0: u32, y0: u32, x1: u32, y1: u32) ->
                 signature = hash(signature ^ base ^ (step << 40));
                 occupancy = hash(occupancy ^ base);
             }
+        }
+    }
+    for service in world.services() {
+        let (x, y) = service_home(world, service);
+        if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
+            let base = 0x5E7F_0000_0000 ^ u64::from(service.id);
+            signature = hash(signature ^ base);
+            occupancy = hash(occupancy ^ base);
         }
     }
     (signature, occupancy)
@@ -1949,7 +2057,7 @@ mod tests {
             assert!(script.contains(&entry), "couche {name} absente ou de taille différente : {entry}");
         }
         assert_eq!(Layer::Signal.index(), 31);
-        assert_eq!(Layer::Stone.index(), LAYER_COUNT - 1);
+        assert_eq!(Layer::ServiceSigns.index(), LAYER_COUNT - 1);
     }
 
     #[test]

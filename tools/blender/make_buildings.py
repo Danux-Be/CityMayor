@@ -90,6 +90,7 @@ LAYERS = [
     ("48_bardeaux", 4.0, 4.0),
     ("49_cedre", 4.0, 4.0),
     ("50_pierre", 4.0, 4.0),
+    ("51_pictos_services", 4.0, 4.0),
 ]
 
 # Taille réelle (m) des photos Poly Haven : on les répète un nombre entier de
@@ -1197,6 +1198,82 @@ def layer_shop_signs(scene):
             b(0.46, 0.2, 0.54, 0.4); d(0.5, 0.48, 0.22, sides=3, start=math.pi / 2); d(0.5, 0.65, 0.16, sides=3, start=math.pi / 2)
 
 
+def layer_service_signs(scene):
+    """Atlas des services publics : seize pictogrammes sans texte."""
+    white = flat("blanc", (0.94, 0.94, 0.92), 0.5)
+    navy, red, green, sky, amber = (0.05, 0.13, 0.34), (0.5, 0.05, 0.04), (0.05, 0.3, 0.14), (0.05, 0.3, 0.5), (0.62, 0.4, 0.04)
+    teal, gray, plum = (0.04, 0.28, 0.28), (0.16, 0.18, 0.21), (0.24, 0.12, 0.3)
+    colors = [navy, red, (0.02, 0.36, 0.2), plum, amber, (0.6, 0.36, 0.02), sky, green, navy, gray, (0.55, 0.36, 0.02), (0.3, 0.2, 0.1), teal, green, (0.6, 0.26, 0.02), gray]
+    for k, color in enumerate(colors):
+        x, y = float(k % 4), float(k // 4)
+        mat = flat(f"fond{k}", tuple(c * 0.75 for c in color), 0.5)
+        lo, hi = lambda v: v - (M if v == 0 else 0), lambda v: v + 1 + (M if v == 3 else 0)
+        quad("fond", [(lo(x), lo(y), 0), (hi(x), lo(y), 0), (hi(x), hi(y), 0), (lo(x), hi(y), 0)], mat)
+        level = [0.0]
+
+        def poly(pts, m=white):
+            level[0] += 0.002
+            quad("picto", [(x + px, y + py, level[0]) for px, py in pts], m)
+
+        def b(x0, y0, x1, y1, m=white):
+            poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], m)
+
+        def d(cx, cy, r, m=white, sides=24, start=0.0):
+            level[0] += 0.002
+            ngon("picto", x + cx, y + cy, r, sides, level[0], m, start)
+
+        def wheels(y0, *xs):
+            for c in xs:
+                d(c, y0, 0.08); d(c, y0, 0.035, mat)
+
+        if k == 0:      # bouclier
+            poly([(0.22, 0.5), (0.5, 0.18), (0.78, 0.5), (0.5, 0.6)]); b(0.22, 0.5, 0.78, 0.8)
+            d(0.5, 0.56, 0.16, mat, 5, math.pi / 2)
+        elif k == 1:    # flamme
+            d(0.5, 0.38, 0.2); poly([(0.3, 0.4), (0.7, 0.4), (0.56, 0.84), (0.44, 0.7)]); d(0.5, 0.34, 0.1, mat)
+        elif k == 2:    # croix
+            b(0.4, 0.2, 0.6, 0.8); b(0.2, 0.4, 0.8, 0.6)
+        elif k == 3:    # toque d'étudiant
+            poly([(0.14, 0.6), (0.5, 0.44), (0.86, 0.6), (0.5, 0.76)]); poly([(0.3, 0.32), (0.7, 0.32), (0.7, 0.5), (0.3, 0.5)]); poly([(0.14, 0.62), (0.5, 0.47), (0.86, 0.62), (0.5, 0.78)]); b(0.79, 0.34, 0.83, 0.6)
+        elif k == 4:    # enveloppe
+            b(0.18, 0.28, 0.82, 0.72); poly([(0.18, 0.72), (0.22, 0.72), (0.52, 0.48), (0.48, 0.44)], mat); poly([(0.82, 0.72), (0.78, 0.72), (0.48, 0.48), (0.52, 0.44)], mat)
+        elif k == 5:    # éclair
+            poly([(0.56, 0.84), (0.26, 0.46), (0.5, 0.46), (0.62, 0.84)]); poly([(0.44, 0.16), (0.74, 0.54), (0.5, 0.54), (0.38, 0.16)])
+        elif k == 6:    # goutte
+            d(0.5, 0.4, 0.2); poly([(0.315, 0.47), (0.5, 0.2), (0.685, 0.47), (0.5, 0.84)])
+        elif k == 7:    # trois flèches
+            for a in (math.pi / 2, math.pi * 7 / 6, math.pi * 11 / 6):
+                c, s = math.cos(a), math.sin(a)
+                q = lambda u, v: (0.5 + u * c - v * s, 0.48 + u * s + v * c)
+                poly([q(0.16, -0.22), q(0.26, -0.22), q(0.26, 0.1), q(0.16, 0.1)])
+                poly([q(0.1, 0.1), q(0.32, 0.1), q(0.22, 0.26), q(0.2, 0.26)])
+        elif k == 8:    # autobus
+            b(0.16, 0.3, 0.84, 0.74)
+            for q in range(3):
+                b(0.21 + 0.2 * q, 0.5, 0.38 + 0.2 * q, 0.67, mat)
+            wheels(0.3, 0.32, 0.68)
+        elif k == 9:    # train
+            b(0.3, 0.3, 0.7, 0.8); b(0.35, 0.52, 0.65, 0.72, mat); d(0.39, 0.4, 0.04, mat); d(0.61, 0.4, 0.04, mat)
+            poly([(0.24, 0.18), (0.32, 0.18), (0.42, 0.3), (0.34, 0.3)]); poly([(0.76, 0.18), (0.68, 0.18), (0.58, 0.3), (0.66, 0.3)])
+        elif k == 10:   # voiture
+            b(0.16, 0.34, 0.84, 0.52); poly([(0.28, 0.52), (0.72, 0.52), (0.64, 0.7), (0.36, 0.7)]); wheels(0.34, 0.32, 0.68)
+        elif k == 11:   # fronton à colonnes
+            poly([(0.16, 0.62), (0.84, 0.62), (0.5, 0.82), (0.33, 0.72)]); b(0.18, 0.2, 0.82, 0.28)
+            for q in range(4):
+                b(0.24 + 0.16 * q, 0.28, 0.3 + 0.16 * q, 0.6)
+        elif k == 12:   # antenne
+            b(0.47, 0.16, 0.53, 0.56)
+            for r in (0.34, 0.22):
+                d(0.5, 0.56, r); d(0.5, 0.56, r - 0.05, mat)
+            b(0.1, 0.1, 0.9, 0.52, mat); b(0.47, 0.16, 0.53, 0.56); d(0.5, 0.56, 0.08)
+        elif k == 13:   # arbre
+            b(0.46, 0.18, 0.54, 0.42); d(0.5, 0.56, 0.22); d(0.36, 0.46, 0.13); d(0.64, 0.46, 0.13)
+        elif k == 14:   # cône de chantier
+            b(0.22, 0.2, 0.78, 0.27); poly([(0.3, 0.27), (0.7, 0.27), (0.54, 0.8), (0.46, 0.8)]); poly([(0.36, 0.44), (0.64, 0.44), (0.61, 0.54), (0.39, 0.54)], mat)
+        else:           # abri
+            poly([(0.14, 0.48), (0.86, 0.48), (0.5, 0.82), (0.32, 0.65)]); b(0.24, 0.2, 0.76, 0.48); b(0.43, 0.2, 0.57, 0.38, mat)
+
+
 def layer_solar(scene):
     cell = flat("cellule", (0.015, 0.03, 0.09), 0.15)
     line = flat("grille", (0.12, 0.15, 0.22), 0.3)
@@ -1282,6 +1359,7 @@ def main():
         "44_usine_brique": layer_brick_works,
         "45_enseignes": layer_shop_signs,
         "46_solaire": layer_solar,
+        "51_pictos_services": layer_service_signs,
         "47_zinc": layer_zinc,
         "48_bardeaux": lambda s: layer_roof(s, "grey_roof_tiles", 4, 4, saturation=0.12, value=1.0),
         "49_cedre": lambda s: layer_roof(s, "synthetic_wood", 4, 4, saturation=0.9, value=1.25),
