@@ -18,6 +18,8 @@ struct UrbanParams {
     // x : nuit (0 jour → 1 nuit), y : temps (s), z : intensité des
     // lumières (échelle d'exposition de la caméra).
     lighting: vec4<f32>,
+    // x, y : neige à 0 m et 300 m.
+    season: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var layers: texture_2d_array<f32>;
@@ -46,6 +48,11 @@ fn perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, detail: vec2<f32>) 
     return normalize(t * scale * xy.x - b * scale * xy.y + n * z);
 }
 
+const LAYER_ASPHALT: i32 = 14;
+const LAYER_MARKING: i32 = 15;
+const LAYER_SIDEWALK: i32 = 16;
+const LAYER_ARROW: i32 = 22;
+
 const LAYER_APARTMENT: i32 = 6;
 const LAYER_SHOPFRONT: i32 = 7;
 const LAYER_OFFICE: i32 = 8;
@@ -68,7 +75,18 @@ fn fragment(
     let layer = i32(round(in.color.a * 32.0));
     let texel = textureSample(layers, layers_sampler, in.uv, layer).rgb;
     let detail = textureSample(details, details_sampler, in.uv, layer).rgb;
-    let albedo = texel * in.color.rgb;
+    var albedo = texel * in.color.rgb;
+    // Neige sur ce qui regarde le ciel ; les chaussées sont déneigées.
+    var cover = mix(params.season.x, params.season.y, clamp(in.world_position.y / 300.0, 0.0, 1.0));
+    cover *= smoothstep(0.45, 0.8, in.world_normal.y);
+    if (layer == LAYER_ASPHALT || layer == LAYER_MARKING || layer == LAYER_ARROW) {
+        cover *= 0.06;
+    } else if (layer == LAYER_SIDEWALK) {
+        cover *= 0.45;
+    } else if (layer == LAYER_LAMP || layer == LAYER_SIGNAL) {
+        cover = 0.0;
+    }
+    albedo = mix(albedo, vec3<f32>(0.82, 0.85, 0.9), cover * 0.92);
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0);
 
     // Relief et rugosité modélisés dans Blender : le soleil du jeu fait

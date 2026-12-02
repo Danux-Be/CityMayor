@@ -51,19 +51,29 @@ pub struct BudgetBreakdown {
     pub business_tax_cents: i64,
     pub road_upkeep_cents: i64,
     pub building_upkeep_cents: i64,
+    /// Redevances des usines posées sur un gisement.
+    pub resource_income_cents: i64,
+    pub snow_clearing_cents: i64,
     /// Travaux déjà payés dans le mois (terrassement), remboursements déduits.
     pub works_cents: i64,
+}
+
+/// Ce que les ressources et le climat ajoutent au budget du mois.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NatureBudget {
+    pub resource_income_cents: i64,
+    pub snow_clearing_cents: i64,
 }
 
 impl BudgetBreakdown {
     #[must_use]
     pub const fn income_cents(&self) -> i64 {
-        self.residential_tax_cents.saturating_add(self.business_tax_cents)
+        self.residential_tax_cents.saturating_add(self.business_tax_cents).saturating_add(self.resource_income_cents)
     }
 
     #[must_use]
     pub const fn expenses_cents(&self) -> i64 {
-        self.road_upkeep_cents.saturating_add(self.building_upkeep_cents).saturating_add(self.works_cents)
+        self.road_upkeep_cents.saturating_add(self.building_upkeep_cents).saturating_add(self.snow_clearing_cents).saturating_add(self.works_cents)
     }
 
     #[must_use]
@@ -122,7 +132,7 @@ impl Treasury {
     /// Budget d'un mois avec la ville telle qu'elle est (estimation affichée
     /// en continu, et base du règlement mensuel).
     #[must_use]
-    pub fn estimate(&self, census: &Census, road_segments: u32, buildings: u32, params: &BudgetParams) -> BudgetBreakdown {
+    pub fn estimate(&self, census: &Census, road_segments: u32, buildings: u32, nature: NatureBudget, params: &BudgetParams) -> BudgetBreakdown {
         let scaled = |base: i64, count: u32, percent: u8| {
             i64::from(count).saturating_mul(base).saturating_mul(i64::from(percent)) / i64::from(NEUTRAL_TAX_PERCENT)
         };
@@ -131,6 +141,8 @@ impl Treasury {
             business_tax_cents: scaled(params.tax_per_job_cents, census.employed, self.tax_percent[1]),
             road_upkeep_cents: i64::from(road_segments).saturating_mul(params.upkeep_per_segment_cents),
             building_upkeep_cents: i64::from(buildings).saturating_mul(params.upkeep_per_building_cents),
+            resource_income_cents: nature.resource_income_cents,
+            snow_clearing_cents: nature.snow_clearing_cents,
             works_cents: self.works_cents,
         }
     }
@@ -146,9 +158,10 @@ impl Treasury {
         census: &Census,
         road_segments: u32,
         buildings: u32,
+        nature: NatureBudget,
         params: &BudgetParams,
     ) -> BudgetReport {
-        let breakdown = self.estimate(census, road_segments, buildings, params);
+        let breakdown = self.estimate(census, road_segments, buildings, nature, params);
         let (income, expenses, net) = (breakdown.income_cents(), breakdown.expenses_cents(), breakdown.net_cents());
         self.last_breakdown = breakdown;
 
@@ -181,7 +194,7 @@ mod tests {
             employed: 40,
             ..Census::default()
         };
-        let report = treasury.settle_month(&census, 10, 20, &params);
+        let report = treasury.settle_month(&census, 10, 20, NatureBudget::default(), &params);
         assert_eq!(report.income_cents, 100 * 800 + 40 * 600);
         assert_eq!(report.expenses_cents, 10 * 150 + 20 * 100);
         assert_eq!(report.net_cents, report.income_cents - report.expenses_cents);
@@ -195,7 +208,7 @@ mod tests {
         let mut treasury = Treasury::new(&params);
         treasury.pay_works(1_000);
         assert_eq!(treasury.funds_cents, params.start_funds_cents - 1_000);
-        let report = treasury.settle_month(&Census::default(), 0, 0, &params);
+        let report = treasury.settle_month(&Census::default(), 0, 0, NatureBudget::default(), &params);
         assert_eq!(report.expenses_cents, 1_000);
         assert_eq!(treasury.funds_cents, params.start_funds_cents - 1_000);
         assert_eq!(treasury.works_cents, 0);
@@ -206,9 +219,9 @@ mod tests {
         let params = BudgetParams::default();
         let census = Census { population: 100, employed: 40, ..Census::default() };
         let mut treasury = Treasury::new(&params);
-        let neutral = treasury.estimate(&census, 0, 0, &params);
+        let neutral = treasury.estimate(&census, 0, 0, NatureBudget::default(), &params);
         treasury.set_tax_percent(18, 0);
-        let doubled = treasury.estimate(&census, 0, 0, &params);
+        let doubled = treasury.estimate(&census, 0, 0, NatureBudget::default(), &params);
         assert_eq!(doubled.residential_tax_cents, neutral.residential_tax_cents * 2);
         assert_eq!(doubled.business_tax_cents, 0);
         treasury.set_tax_percent(200, 200);
@@ -219,8 +232,16 @@ mod tests {
     fn empty_city_runs_a_deficit() {
         let params = BudgetParams::default();
         let mut treasury = Treasury::new(&params);
-        let report = treasury.settle_month(&Census::default(), 40, 0, &params);
+        let report = treasury.settle_month(&Census::default(), 40, 0, NatureBudget::default(), &params);
         assert!(report.net_cents < 0);
         assert!(treasury.funds_cents < params.start_funds_cents);
+    }
+
+    #[test]
+    fn nature_adds_to_both_sides_of_the_budget() {
+        let params = BudgetParams::default();
+        let nature = NatureBudget { resource_income_cents: 900, snow_clearing_cents: 200 };
+        let b = Treasury::new(&params).estimate(&Census::default(), 0, 0, nature, &params);
+        assert_eq!((b.income_cents(), b.expenses_cents(), b.net_cents()), (900, 200, 700));
     }
 }

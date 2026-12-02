@@ -46,6 +46,7 @@
 //!   viendra en crate dédiée pour éviter d'alourdir le cœur).
 
 pub mod building;
+pub mod climate;
 pub mod command;
 pub mod dam;
 pub mod demand;
@@ -60,6 +61,7 @@ pub mod lots;
 pub mod metrics;
 pub mod population;
 pub mod relief;
+pub mod resources;
 pub mod road;
 pub mod rng;
 pub mod spline;
@@ -74,6 +76,7 @@ pub mod worldgen;
 pub mod zoning;
 
 pub use building::{Building, BuildingKind, BuildingTotals, Buildings, ConstructionStage};
+pub use climate::{Climate, ClimateParams, Season};
 pub use command::{Command, CommandError, Rect};
 pub use demand::{Demand, DemandParams};
 pub use economy::{BudgetBreakdown, BudgetParams, BudgetReport, Treasury, MAX_TAX_PERCENT, NEUTRAL_TAX_PERCENT};
@@ -96,6 +99,7 @@ pub use traffic::{Traffic, Trip};
 pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use world::{SimConfig, SimEvent, TickReport, World};
 pub use dam::{Dam, DamError};
+pub use resources::{Resource, ResourceParams, Resources};
 pub use relief::{ErosionParams, Relief};
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};

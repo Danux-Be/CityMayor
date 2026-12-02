@@ -114,6 +114,7 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         SimEvent::RoadsRemoved { count } => loc.format("event-roads-removed", &[("count", Arg::from(*count))]),
         SimEvent::TerrainChanged { cost_cents, .. } => loc.format("event-terrain-changed", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         SimEvent::LandBought { cost_cents } => loc.format("event-land-bought", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::SeasonChanged { season } => loc.format("event-season", &[("season", Arg::from(loc.text(season.message_key())))]),
         SimEvent::FloodAnnounced { rise_cm } => loc.format("event-flood-announced", &[("rise", Arg::from(f64::from(*rise_cm / 10) / 10.0))]),
         SimEvent::FloodStarted => loc.text("event-flood-started"),
         SimEvent::FloodEnded => loc.text("event-flood-ended"),
@@ -149,6 +150,8 @@ mod tests {
         keys.extend(sim_core::TerraformError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::BrushKind::ALL.iter().map(|k| k.message_key()));
         keys.extend(sim_core::LandError::ALL.iter().map(|e| e.message_key()));
+        keys.extend(sim_core::Season::ALL.iter().map(|s| s.message_key()));
+        keys.extend(sim_core::Resource::ALL.iter().map(|r| r.message_key()));
         keys.extend(sim_core::DamError::ALL.iter().map(|e| e.message_key()));
         keys.push(CommandError::NotOwned.message_key());
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));

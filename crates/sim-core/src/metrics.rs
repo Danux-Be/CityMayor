@@ -15,6 +15,7 @@
 
 use crate::demand::Demand;
 use crate::fixed::Fixed;
+use crate::resources::Resource;
 use crate::time::Tick;
 
 /// Vue agrégée d'un tick. `Copy`, `Eq` : comparable dans les tests de
@@ -72,10 +73,14 @@ pub enum Overlay {
     Water,
     /// Profondeur à la pire crue possible.
     FloodRisk,
+    FertileLand,
+    Ore,
+    Oil,
+    Groundwater,
 }
 
 impl Overlay {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 15] = [
         Self::Zone,
         Self::LandValue,
         Self::RoadAccess,
@@ -87,12 +92,28 @@ impl Overlay {
         Self::Electricity,
         Self::Water,
         Self::FloodRisk,
+        Self::FertileLand,
+        Self::Ore,
+        Self::Oil,
+        Self::Groundwater,
     ];
 
     /// Overlays dont la donnée existe réellement dans cette itération.
     #[must_use]
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic | Self::FloodRisk)
+        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic | Self::FloodRisk) || self.resource().is_some()
+    }
+
+    /// Ressource naturelle que montre la vue.
+    #[must_use]
+    pub const fn resource(self) -> Option<Resource> {
+        match self {
+            Self::FertileLand => Some(Resource::Fertile),
+            Self::Ore => Some(Resource::Ore),
+            Self::Oil => Some(Resource::Oil),
+            Self::Groundwater => Some(Resource::Groundwater),
+            _ => None,
+        }
     }
 
     /// Clé du nom affiché dans les fichiers de langue.
@@ -110,6 +131,10 @@ impl Overlay {
             Self::Electricity => "overlay-electricity",
             Self::Water => "overlay-water",
             Self::FloodRisk => "overlay-flood-risk",
+            Self::FertileLand => Resource::Fertile.message_key(),
+            Self::Ore => Resource::Ore.message_key(),
+            Self::Oil => Resource::Oil.message_key(),
+            Self::Groundwater => Resource::Groundwater.message_key(),
         }
     }
 }
@@ -126,7 +151,17 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            vec![Overlay::Zone, Overlay::LandValue, Overlay::RoadAccess, Overlay::Traffic, Overlay::FloodRisk]
+            vec![
+                Overlay::Zone,
+                Overlay::LandValue,
+                Overlay::RoadAccess,
+                Overlay::Traffic,
+                Overlay::FloodRisk,
+                Overlay::FertileLand,
+                Overlay::Ore,
+                Overlay::Oil,
+                Overlay::Groundwater
+            ]
         );
     }
 
