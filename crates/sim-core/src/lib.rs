@@ -92,7 +92,7 @@ pub use traffic::{Traffic, Trip};
 pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use world::{SimConfig, SimEvent, TickReport, World};
 pub use relief::{ErosionParams, Relief};
-pub use worldgen::{RiverParams, WorldGen, WorldGenParams};
+pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};
 
 /// Taille d'une tuile de terrain, en mètres. La grille est la source de vérité

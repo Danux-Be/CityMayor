@@ -17,12 +17,14 @@ fn main() {
     let out = args.get(3).cloned().unwrap_or_else(|| "worldgen.ppm".into());
 
     let play_m = 2_048i64;
-    let river = if std::env::var_os("NO_RIVER").is_some() { None } else { WorldGenParams::default().river };
-    let generator = {
+        let generator = {
         // `OLD=1` : la formule seule, sans érosion.
-        let base = if std::env::var_os("OLD").is_some() { WorldGenParams { seed, ..WorldGenParams::default() } } else { WorldGenParams::valley(seed) };
+        let base = if std::env::var_os("OLD").is_some() { WorldGenParams { seed, ..WorldGenParams::default() } } else {
+            let map = std::env::var("MAP").ok().and_then(|m| sim_core::MapType::from_name(&m)).unwrap_or_default();
+            WorldGenParams::map(map, seed)
+        };
         let start = std::time::Instant::now();
-        let generator = WorldGen::new(WorldGenParams { river, ..base }, play_m, play_m);
+        let generator = WorldGen::new(WorldGenParams { river: if std::env::var_os("NO_RIVER").is_some() { None } else { base.river }, ..base }, play_m, play_m);
         println!("généré en {:?}, affluents {:?}, constructible {:?} %, collines {} cm", start.elapsed(), generator.relief().map(|r| r.tributaries().len()), generator.relief().map(|r| r.buildable_percent((play_m * 100, play_m * 100))), generator.params().play_hill_amplitude_cm);
         generator
     };

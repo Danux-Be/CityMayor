@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sim_core::{SaveGame, World};
+use sim_core::{MapType, SaveGame, World};
 
 use crate::scene;
 
@@ -27,8 +27,30 @@ pub fn scenario(name: &str) -> Option<World> {
         "valley" => Some(scene::valley_map()),
         "demo" => Some(scene::demo_city()),
         "block" => Some(scene::small_block()),
-        _ => None,
+        _ => {
+            let (map, seed) = name.split_once(':')?;
+            Some(scene::map_world(MapType::from_name(map)?, seed.parse().ok()?))
+        }
     }
+}
+
+/// Scénario d'une carte choisie : `type:graine`.
+#[must_use]
+pub fn map_scenario(map: MapType, seed: u64) -> String {
+    format!("{}:{seed}", map.name())
+}
+
+/// Premier nom libre (`base`, `base 2`, `base 3`…) : une nouvelle partie
+/// n'écrase pas la sauvegarde d'une autre.
+#[must_use]
+pub fn free_name(base: &str, taken: &[String]) -> String {
+    let mut name = base.to_owned();
+    let mut k = 2;
+    while taken.contains(&name) {
+        name = format!("{base} {k}");
+        k += 1;
+    }
+    name
 }
 
 /// Partie en cours : le monde, et de quoi la sauvegarder.
@@ -455,6 +477,27 @@ mod tests {
         assert_eq!(loaded.world.snapshot(), session.world.snapshot());
         assert_eq!(loaded.world.treasury().tax_percent, [12, 8]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn chosen_maps_reload_identically() {
+        for map in MapType::ALL {
+            let mut session = new_game(&map_scenario(map, 12), "Town", 2, &mut |_| {}).unwrap();
+            for _ in 0..20 {
+                session.world.tick();
+            }
+            let loaded = load(&session.to_save(), &mut |_| {}).unwrap();
+            assert_eq!(loaded.world.terrain(), session.world.terrain());
+            assert_eq!(loaded.world.snapshot(), session.world.snapshot());
+        }
+        assert!(scenario("coast:").is_none() && scenario("moon:3").is_none());
+    }
+
+    #[test]
+    fn new_games_never_share_a_name() {
+        assert_eq!(free_name("My city", &[]), "My city");
+        let taken = ["My city".to_owned(), "My city 2".to_owned()];
+        assert_eq!(free_name("My city", &taken), "My city 3");
     }
 
     #[test]

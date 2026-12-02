@@ -191,9 +191,11 @@ pub fn run() {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "block".into(), ticks: 1_500 }))
     } else if let Some(name) = std::env::var_os("CITYMAYOR_NEWGAME") {
         // Raccourci de développement : nouvelle partie sans passer par le menu
-        // (`CITYMAYOR_NEWGAME=blank` : le relief d'origine).
-        let scenario = if name == "blank" { "blank" } else { "valley" };
-        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: scenario.into(), ticks: 2 }))
+        // (`CITYMAYOR_NEWGAME=coast:12` : type et graine ; `blank` : relief
+        // d'origine).
+        let name = name.to_string_lossy().into_owned();
+        let scenario = if name == "blank" || name.contains(':') { name } else { "valley:3".to_owned() };
+        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario, ticks: 2 }))
     } else if tour {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "demo".into(), ticks: PRESIMULATION_TICKS }))
     } else {

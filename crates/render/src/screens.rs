@@ -15,15 +15,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource, FontWeight};
 use bevy::ui::{ComputedNode, UiGlobalTransform, UiScale};
 use bevy::window::{MonitorSelection, WindowMode};
 
 use city_ui::Arg;
-use sim_core::SaveGame;
+use sim_core::{MapType, SaveGame};
 
 use crate::hud::{self, HudFont};
+use crate::map_preview::{self, MapPreview, MapStats};
 use crate::session::{self, Session, Settings, UI_SCALES};
 use crate::viewer::{Graphics, Sim, Texts};
 use bevy::render::renderer::RenderAdapterInfo;
@@ -92,8 +94,51 @@ struct MenuArt {
 enum MenuPage {
     #[default]
     None,
+    NewGame,
     Load,
     Settings,
+}
+
+/// Carte choisie pour une nouvelle partie, et son aperçu.
+#[derive(Resource, Debug, Default)]
+struct NewGame {
+    map: MapType,
+    seed: u64,
+    /// La prochaine frappe remplace la graine au lieu de la compléter.
+    fresh: bool,
+    /// Temps depuis le dernier changement (s) : on ne régénère pas la carte à
+    /// chaque chiffre tapé.
+    idle: f32,
+    /// Aperçu affiché : pour quelle carte, image et chiffres.
+    shown: Option<(MapType, u64, Handle<Image>, MapStats)>,
+    job: Option<PreviewJob>,
+}
+
+/// Aperçu en préparation, dans un fil d'exécution à part.
+type PreviewJob = Arc<Mutex<Option<(MapType, u64, MapPreview)>>>;
+
+/// Chiffres d'une graine au plus (elle se note et se partage).
+const SEED_LIMIT: u64 = 1_000_000_000;
+
+impl NewGame {
+    fn set(&mut self, map: MapType, seed: u64) {
+        self.map = map;
+        self.seed = seed;
+        self.idle = 0.0;
+    }
+
+    fn randomize(&mut self) {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+        // Brassage : deux clics rapprochés donnent des graines sans rapport.
+        let seed = (nanos ^ (nanos >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 20;
+        self.fresh = true;
+        self.set(self.map, seed % SEED_LIMIT);
+    }
+
+    /// L'aperçu de la carte choisie, s'il est prêt.
+    fn ready(&self) -> Option<(&Handle<Image>, &MapStats)> {
+        self.shown.as_ref().filter(|(m, s, ..)| (*m, *s) == (self.map, self.seed)).map(|(_, _, image, stats)| (image, stats))
+    }
 }
 
 /// Sauvegardes trouvées sur le disque (la plus récente d'abord).
@@ -116,6 +161,9 @@ pub struct PauseMenu {
 enum MenuAction {
     Continue,
     NewGame,
+    PickMap(MapType),
+    RandomSeed,
+    StartGame,
     LoadPage,
     LoadSave(usize),
     SettingsPage,
@@ -207,6 +255,7 @@ impl Plugin for ScreensPlugin {
             .insert_resource(PlayerSettings(settings))
             .init_resource::<MenuPage>()
             .init_resource::<SaveList>()
+            .init_resource::<NewGame>()
             .init_resource::<MenuError>()
             .init_resource::<PauseMenu>()
             .add_systems(Startup, (load_assets, apply_settings).chain())
@@ -215,7 +264,7 @@ impl Plugin for ScreensPlugin {
             .add_systems(OnEnter(AppState::MainMenu), (ensure_menu_camera, refresh_saves, spawn_main_menu).chain())
             .add_systems(
                 Update,
-                (menu_hover, menu_clicks, rebuild_page, animate_backdrop, show_error)
+                (menu_hover, menu_clicks, new_game_page, rebuild_page, animate_backdrop, show_error)
                     .chain()
                     .run_if(in_state(AppState::MainMenu)),
             )
@@ -419,6 +468,18 @@ fn game_date(texts: &Texts, tick: u64) -> String {
 }
 
 fn menu_button(parent: &mut ChildSpawnerCommands, ui_font: &HudFont, label: String, detail: Option<String>, action: MenuAction, size: f32) {
+    menu_button_tinted(parent, ui_font, label, detail, action, size, TEXT);
+}
+
+fn menu_button_tinted(
+    parent: &mut ChildSpawnerCommands,
+    ui_font: &HudFont,
+    label: String,
+    detail: Option<String>,
+    action: MenuAction,
+    size: f32,
+    tint: Color,
+) {
     parent
         .spawn((
             MenuButton { action, hovered: false },
@@ -433,7 +494,7 @@ fn menu_button(parent: &mut ChildSpawnerCommands, ui_font: &HudFont, label: Stri
             BorderColor::all(Color::NONE),
         ))
         .with_children(|b| {
-            b.spawn((Text::new(label), font(ui_font, size, 600), TextColor(TEXT)));
+            b.spawn((Text::new(label), font(ui_font, size, 600), TextColor(tint)));
             if let Some(detail) = detail {
                 b.spawn((Text::new(detail), font(ui_font, 13.0, 400), TextColor(TEXT_DIM)));
             }
@@ -514,7 +575,7 @@ fn spawn_main_menu(mut commands: Commands, ui_font: Res<HudFont>, texts: Res<Tex
                     display: Display::None,
                     ..default()
                 },
-                BackgroundColor(SHADE),
+                BackgroundColor(SHADE.with_alpha(0.9)),
             ));
         });
 }
@@ -549,17 +610,20 @@ fn rebuild_page(
     ui_font: Res<HudFont>,
     texts: Res<Texts>,
     adapter: Option<Res<RenderAdapterInfo>>,
+    new_game: Res<NewGame>,
     mut panels: Query<(Entity, &mut Node), With<PagePanel>>,
 ) {
-    if !page.is_changed() && !settings.is_changed() {
+    if !page.is_changed() && !settings.is_changed() && !(new_game.is_changed() && *page == MenuPage::NewGame) {
         return;
     }
     let Ok((panel, mut node)) = panels.single_mut() else { return };
     commands.entity(panel).despawn_related::<Children>();
     node.display = if *page == MenuPage::None { Display::None } else { Display::Flex };
+    node.width = Val::Px(if *page == MenuPage::NewGame { 690.0 } else { 560.0 });
     let t = |key: &str| texts.text(key);
     commands.entity(panel).with_children(|p| match *page {
         MenuPage::None => {}
+        MenuPage::NewGame => new_game_panel(p, &ui_font, &texts, &new_game),
         MenuPage::Load => {
             p.spawn((Text::new(t("load-title")), font(&ui_font, 28.0, 700), TextColor(TEXT), Node { margin: UiRect::bottom(Val::Px(12.0)), ..default() }));
             if saves.0.is_empty() {
@@ -602,6 +666,115 @@ fn rebuild_page(
     });
 }
 
+fn new_game_panel(p: &mut ChildSpawnerCommands, ui_font: &HudFont, texts: &Texts, game: &NewGame) {
+    let t = |key: &str| texts.text(key);
+    p.spawn((Text::new(t("new-title")), font(ui_font, 28.0, 700), TextColor(TEXT), Node { margin: UiRect::bottom(Val::Px(8.0)), ..default() }));
+    p.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(14.0), ..default() }).with_children(|row| {
+        row.spawn(Node { flex_direction: FlexDirection::Column, width: Val::Px(304.0), row_gap: Val::Px(2.0), ..default() }).with_children(|col| {
+            for map in MapType::ALL {
+                let [name, detail] = map.message_keys();
+                let tint = if map == game.map { ACCENT } else { TEXT };
+                menu_button_tinted(col, ui_font, t(name), Some(t(detail)), MenuAction::PickMap(map), 20.0, tint);
+            }
+            let seed = texts.format("new-seed", &[("seed", Arg::from(game.seed.to_string()))]);
+            menu_button(col, ui_font, seed, Some(t("new-seed-hint")), MenuAction::RandomSeed, 18.0);
+            menu_button_tinted(col, ui_font, t("new-start"), None, MenuAction::StartGame, 24.0, ACCENT);
+        });
+        row.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }).with_children(|col| {
+            let side = Val::Px(320.0);
+            let Some((image, stats)) = game.ready() else {
+                col.spawn((
+                    Node { width: side, height: side, justify_content: JustifyContent::Center, align_items: AlignItems::Center, border_radius: BorderRadius::all(Val::Px(8.0)), ..default() },
+                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.06)),
+                ))
+                .with_children(|b| {
+                    b.spawn((Text::new(t("new-generating")), font(ui_font, 15.0, 500), TextColor(TEXT_DIM)));
+                });
+                return;
+            };
+            col.spawn((ImageNode::new(image.clone()), Node { width: side, height: side, margin: UiRect::bottom(Val::Px(6.0)), ..default() }));
+            let percent = |v: u32| texts.format("new-percent", &[("value", Arg::from(v))]);
+            let km2 = (f64::from(stats.area_km2) * 10.0).round() / 10.0;
+            let rows = [
+                ("new-area", texts.format("new-area-value", &[("km2", Arg::from(km2))])),
+                ("new-buildable", percent(stats.buildable_percent)),
+                ("new-water", percent(stats.water_percent)),
+                ("new-forest", percent(stats.forest_percent)),
+                ("new-highest", texts.format("new-highest-value", &[("meters", Arg::from(stats.highest_m))])),
+                ("new-tributaries", stats.tributaries.to_string()),
+            ];
+            for (label, value) in rows {
+                col.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, width: side, ..default() }).with_children(|line| {
+                    line.spawn((Text::new(t(label)), font(ui_font, 14.0, 400), TextColor(TEXT_DIM)));
+                    line.spawn((Text::new(value), font(ui_font, 14.0, 600), TextColor(TEXT)));
+                });
+            }
+        });
+    });
+}
+
+/// Saisie de la graine au clavier et préparation de l'aperçu.
+fn new_game_page(
+    page: Res<MenuPage>,
+    time: Res<Time>,
+    keys: Res<ButtonInput<Key>>,
+    mut game: ResMut<NewGame>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if *page != MenuPage::NewGame {
+        return;
+    }
+    for key in keys.get_just_pressed() {
+        match key {
+            Key::Character(c) => {
+                let Some(digit) = c.parse::<u64>().ok().filter(|d| *d < 10) else { continue };
+                let typed = if game.fresh { digit } else { game.seed * 10 + digit };
+                if typed < SEED_LIMIT {
+                    let map = game.map;
+                    game.fresh = false;
+                    game.set(map, typed);
+                }
+            }
+            Key::Backspace => {
+                let (map, seed) = (game.map, game.seed / 10);
+                game.fresh = false;
+                game.set(map, seed);
+            }
+            _ => {}
+        }
+    }
+    let done = game.job.as_ref().and_then(|job| job.lock().ok().and_then(|mut slot| slot.take()));
+    if let Some((map, seed, preview)) = done {
+        let size = bevy::render::render_resource::Extent3d { width: map_preview::SIZE, height: map_preview::SIZE, depth_or_array_layers: 1 };
+        let image = images.add(Image::new(
+            size,
+            bevy::render::render_resource::TextureDimension::D2,
+            preview.pixels,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
+        game.job = None;
+        game.shown = Some((map, seed, image, preview.stats));
+    }
+    // Sans déclencher la détection de changement (la page serait refaite à
+    // chaque image).
+    let quiet = game.bypass_change_detection();
+    quiet.idle += time.delta_secs();
+    if quiet.job.is_none() && quiet.ready().is_none() && quiet.idle > 0.4 {
+        let (map, seed) = (quiet.map, quiet.seed);
+        let job: PreviewJob = Arc::new(Mutex::new(None));
+        quiet.job = Some(job.clone());
+        std::thread::spawn(move || {
+            let mut world = crate::scene::map_world(map, seed);
+            world.tick();
+            let preview = map_preview::preview(&world);
+            if let Ok(mut slot) = job.lock() {
+                *slot = Some((map, seed, preview));
+            }
+        });
+    }
+}
+
 fn menu_hover(
     windows: Query<&Window>,
     mut buttons: Query<(&mut MenuButton, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor)>,
@@ -634,6 +807,7 @@ fn menu_clicks(
     texts: Res<Texts>,
     feed: Option<ResMut<hud::Feed>>,
     mut error: ResMut<MenuError>,
+    mut new_game: ResMut<NewGame>,
 ) {
     if !mouse.just_released(MouseButton::Left) {
         return;
@@ -648,9 +822,23 @@ fn menu_clicks(
             }
         }
         MenuAction::NewGame => {
-            // Nouvelle partie : carte vierge (la démo pré-construite reste pour
-            // le tour de captures). Quelques ticks pour poser la route d'entrée.
-            commands.insert_resource(LoadRequest::New { scenario: "valley".into(), ticks: 2 });
+            if *page == MenuPage::NewGame {
+                *page = MenuPage::None;
+            } else {
+                new_game.randomize();
+                *page = MenuPage::NewGame;
+            }
+        }
+        MenuAction::PickMap(map) => {
+            let seed = new_game.seed;
+            new_game.set(map, seed);
+        }
+        MenuAction::RandomSeed => new_game.randomize(),
+        MenuAction::StartGame => {
+            // Carte vierge (la démo pré-construite reste pour le tour de
+            // captures). Quelques ticks pour poser la route d'entrée.
+            let scenario = session::map_scenario(new_game.map, new_game.seed);
+            commands.insert_resource(LoadRequest::New { scenario, ticks: 2 });
             error.0 = None;
             next.set(AppState::Loading);
         }
@@ -711,7 +899,8 @@ fn start_loading(mut commands: Commands, request: Option<Res<LoadRequest>>, ui_f
     let replay = matches!(request, LoadRequest::Load(_));
     {
         let (progress, result) = (progress.clone(), result.clone());
-        let name = texts.text("default-city-name");
+        let taken: Vec<String> = session::list_saves(&session::saves_dir()).into_iter().map(|(_, save)| save.name).collect();
+        let name = session::free_name(&texts.text("default-city-name"), &taken);
         // La génération et la simulation tournent à part : l'écran reste fluide.
         std::thread::spawn(move || {
             let mut report = |p: f32| progress.store(p.to_bits(), Ordering::Relaxed);
@@ -955,16 +1144,18 @@ fn screens_test(
     mut next: ResMut<NextState<AppState>>,
     mut page: ResMut<MenuPage>,
     mut pause: ResMut<PauseMenu>,
+    mut new_game: ResMut<NewGame>,
     sim: Option<Res<Sim>>,
     meta: Option<Res<SessionMeta>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     test.elapsed += time.delta_secs();
     // (état attendu, délai avant capture, nom)
-    let steps: [(AppState, f32, &str); 7] = [
+    let steps: [(AppState, f32, &str); 8] = [
         (AppState::Splash, 1.6, "1-studio"),
         (AppState::MainMenu, 2.0, "2-menu"),
         (AppState::MainMenu, 1.0, "3-reglages"),
+        (AppState::MainMenu, 6.0, "3b-nouvelle-partie"),
         (AppState::Loading, 1.5, "4-chargement"),
         (AppState::InGame, 3.0, "5-partie"),
         (AppState::InGame, 1.0, "6-pause"),
@@ -991,11 +1182,15 @@ fn screens_test(
     match test.step {
         1 => *page = MenuPage::Settings,
         2 => {
+            new_game.set(MapType::Coast, 2);
+            *page = MenuPage::NewGame;
+        }
+        3 => {
             commands.insert_resource(LoadRequest::New { scenario: "block".into(), ticks: 600 });
             next.set(AppState::Loading);
         }
-        4 => pause.toggle_requested = true,
-        5 => {
+        5 => pause.toggle_requested = true,
+        6 => {
             if let (Some(sim), Some(meta)) = (sim, meta) {
                 let _ = session::save_world(&sim.world, &meta.scenario, meta.skip, &meta.name, &session::saves_dir());
             }

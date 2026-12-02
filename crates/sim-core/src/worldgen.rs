@@ -87,9 +87,117 @@ pub struct WorldGenParams {
     /// Érosion et affluents ([`crate::relief`]) ; `None` : la formule seule,
     /// telle qu'au premier jour (démo et sauvegardes existantes).
     pub erosion: Option<ErosionParams>,
+    pub sea: Option<SeaParams>,
+}
+
+/// Mer : ce qui sépare la terre du large.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeaKind {
+    /// Un littoral d'un seul côté (jamais l'ouest, d'où vient l'autoroute).
+    Coast,
+    /// Des îles : une grande au centre, un îlot à l'ouest, d'autres au large.
+    Islands,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeaParams {
+    pub kind: SeaKind,
+    /// Recul du rivage vers le large (cm) : plus de terre.
+    pub retreat_cm: i64,
+}
+
+/// Type de carte d'une nouvelle partie.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MapType {
+    Plain,
+    #[default]
+    Valley,
+    Coast,
+    Archipelago,
+    Mountain,
+}
+
+impl MapType {
+    pub const ALL: [Self; 5] = [Self::Plain, Self::Valley, Self::Coast, Self::Archipelago, Self::Mountain];
+
+    /// Nom stable (sauvegardes).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Valley => "valley",
+            Self::Coast => "coast",
+            Self::Archipelago => "archipelago",
+            Self::Mountain => "mountain",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    /// Clés du nom et de la description (fichiers de langue).
+    #[must_use]
+    pub const fn message_keys(self) -> [&'static str; 2] {
+        match self {
+            Self::Plain => ["map-plain", "map-plain-detail"],
+            Self::Valley => ["map-valley", "map-valley-detail"],
+            Self::Coast => ["map-coast", "map-coast-detail"],
+            Self::Archipelago => ["map-archipelago", "map-archipelago-detail"],
+            Self::Mountain => ["map-mountain", "map-mountain-detail"],
+        }
+    }
 }
 
 impl WorldGenParams {
+    /// Paramètres d'un type de carte. **Figés** : une sauvegarde ne contient
+    /// que le type et la graine, son journal se rejoue sur ce relief.
+    #[must_use]
+    pub fn map(map: MapType, seed: u64) -> Self {
+        let valley = Self::valley(seed);
+        let erosion = |min_buildable_percent| Some(ErosionParams { min_buildable_percent, ..ErosionParams::default() });
+        match map {
+            MapType::Valley => valley,
+            MapType::Plain => Self {
+                plain_altitude_cm: 500,
+                play_hill_amplitude_cm: 1_700,
+                hill_amplitude_cm: 3_000,
+                hill_wavelength_m: 1_500,
+                mountain_amplitude_cm: 60_000,
+                mountain_start_m: 5_000,
+                mountain_full_m: 12_000,
+                lake_threshold_q16: 44_500,
+                erosion: erosion(75),
+                ..valley
+            },
+            MapType::Coast => Self { erosion: erosion(50), sea: Some(SeaParams { kind: SeaKind::Coast, retreat_cm: 0 }), ..valley },
+            MapType::Archipelago => Self {
+                plain_altitude_cm: 400,
+                play_hill_amplitude_cm: 3_200,
+                hill_amplitude_cm: 4_500,
+                mountain_amplitude_cm: 24_000,
+                mountain_start_m: 1_500,
+                lake_threshold_q16: 50_000,
+                river: None,
+                erosion: erosion(35),
+                sea: Some(SeaParams { kind: SeaKind::Islands, retreat_cm: 0 }),
+                ..valley
+            },
+            MapType::Mountain => Self {
+                plain_altitude_cm: 600,
+                play_hill_amplitude_cm: 9_000,
+                hill_amplitude_cm: 14_000,
+                mountain_start_m: 150,
+                mountain_full_m: 3_500,
+                mountain_amplitude_cm: 210_000,
+                lake_threshold_q16: 45_000,
+                erosion: erosion(40),
+                ..valley
+            },
+        }
+    }
+
     /// Vallée réaliste d'une nouvelle partie : collines plus hautes, érodées,
     /// affluents, falaises aux méandres.
     #[must_use]
@@ -121,6 +229,7 @@ impl Default for WorldGenParams {
             lake_depth_cm: 600,
             river: Some(RiverParams::default()),
             erosion: None,
+            sea: None,
         }
     }
 }
@@ -166,6 +275,8 @@ pub struct WorldGen {
     play_height_cm: i64,
     /// Direction du fleuve (Q16) et point d'ancrage (cm).
     river_dir: (i64, i64),
+    /// Direction du large (Q16), carte littorale.
+    sea_dir: (i64, i64),
     river_origin: (i64, i64),
     /// Décalage latéral de l'axe (cm), un point tous les `RIVER_STEP_CM`
     /// depuis `-RIVER_HALF_SPAN_CM`, dans le repère du fleuve. Vide sans fleuve.
@@ -188,6 +299,10 @@ impl WorldGen {
         // Le fleuve traverse la carte (jamais parallèle à un bord à 0° près,
         // pour éviter qu'il longe une limite) près de son centre.
         let river_dir = DIRECTIONS[1 + (pick as usize % 7) * 2 % 15];
+        // Le large : du nord au sud en passant par l'est.
+        let sea_dir = DIRECTIONS[[13, 14, 15, 0, 1, 2, 3][(hash(params.seed, 23, 31, 0x5EA) % 7) as usize]];
+        // Sur le littoral, le fleuve coule vers la mer.
+        let river_dir = if params.sea.is_some_and(|s| s.kind == SeaKind::Coast) { sea_dir } else { river_dir };
         let jitter_x = (hash(params.seed, 3, 5, 0xB0B) - ONE / 2) * w / (5 * ONE);
         let jitter_y = (hash(params.seed, 7, 11, 0xB0B) - ONE / 2) * h / (5 * ONE);
         let river_axis = params.river.map_or_else(Vec::new, |river| {
@@ -202,6 +317,7 @@ impl WorldGen {
             play_width_cm: w,
             play_height_cm: h,
             river_dir,
+            sea_dir,
             river_origin: (w / 2 + jitter_x, h / 2 + jitter_y),
             river_axis,
             river_curve,
@@ -219,6 +335,9 @@ impl WorldGen {
                 }
                 world.params.play_hill_amplitude_cm = world.params.play_hill_amplitude_cm * 3 / 4;
                 world.params.lake_threshold_q16 += 2_500;
+                if let Some(sea) = &mut world.params.sea {
+                    sea.retreat_cm += 12_000;
+                }
             }
         }
         world
@@ -316,9 +435,13 @@ impl WorldGen {
                 let bend = self.river_bend(x_cm, y_cm);
                 // Le coteau sapé domine la rive.
                 h += mul(mul(bend.max(0), ONE - smoothstep(6_000, 30_000, distance)), BLUFF_CM);
+                // Une haute falaise s'étale : sans cela, les grandes collines
+                // des cartes de montagne finissent en mur de 80° (mesuré). Les
+                // rives de la vallée gardent leurs 12 m.
+                let bluff_m = 12 + (p.play_hill_amplitude_cm - 4_200).max(0) / 80 + if p.sea.is_some() { 14 } else { 0 };
                 let river = RiverParams {
                     bank_m: if bend > 0 { lerp(river.bank_m, 18, bend) } else { lerp(river.bank_m, 85, -bend) },
-                    valley_m: if bend > 0 { lerp(river.valley_m, 12, mul(bend, ONE - mask)) } else { lerp(river.valley_m, 420, -bend) },
+                    valley_m: if bend > 0 { lerp(river.valley_m, bluff_m, mul(bend, ONE - mask)) } else { lerp(river.valley_m, 420, -bend) },
                     ..river
                 };
                 river_profile_cm(&river, distance, h, mask)
@@ -328,7 +451,43 @@ impl WorldGen {
             h = h.min(carved);
         }
 
+        // Mer : plage en pente douce ou côte escarpée, puis le relief.
+        if let Some(sea) = p.sea {
+            let inland = self.inland_cm(&sea, x_cm, y_cm);
+            h = if inland <= 0 {
+                h.min((60 + inland / 25).max(-1_600))
+            } else {
+                let rough = fbm(seed, x_cm, y_cm, 130_000, 2, 12);
+                let beach = lerp(5_000, 34_000, smoothstep(ONE * 2 / 5, ONE * 3 / 5, rough));
+                let t = smoothstep(0, beach + mul(mask, 300_000), inland);
+                // Un lac ou le fleuve restent sous l'eau jusqu'au rivage.
+                if h < 60 { h } else { lerp(60, h, t) }
+            };
+        }
+
         h.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
+
+    /// Distance signée approchée au rivage (cm), positive à terre.
+    fn inland_cm(&self, sea: &SeaParams, x_cm: i64, y_cm: i64) -> i64 {
+        let seed = self.params.seed;
+        let (w, h) = (self.play_width_cm, self.play_height_cm);
+        match sea.kind {
+            SeaKind::Coast => {
+                let out = ((x_cm - w / 2) * self.sea_dir.0 + (y_cm - h / 2) * self.sea_dir.1) / ONE;
+                let wander = mul(fbm(seed, x_cm, y_cm, 180_000, 4, 10) * 2 - ONE, 60_000);
+                w.min(h) * 22 / 100 - out + wander + sea.retreat_cm
+            }
+            SeaKind::Islands => {
+                let noise = mul(fbm(seed, x_cm, y_cm, 170_000, 4, 11) - ONE * 56 / 100, 260_000);
+                let bump = |cx: i64, cy: i64, radius: i64, height: i64| {
+                    let d = isqrt((x_cm - cx) * (x_cm - cx) + (y_cm - cy) * (y_cm - cy));
+                    mul(height, ONE - smoothstep(0, radius, d))
+                };
+                let size = w.min(h);
+                noise + bump(w * 54 / 100, h / 2, size * 58 / 100, 90_000) + bump(w * 4 / 100, h / 2, size * 22 / 100, 80_000) + sea.retreat_cm / 2
+            }
+        }
     }
 
     /// Distance (cm) à l'axe du fleuve, `None` s'il n'y a pas de fleuve.
@@ -771,6 +930,46 @@ mod tests {
         }
         assert!(checked > 20, "le fleuve ne traverse pas la carte");
         assert_eq!(wet_bed, checked);
+    }
+
+    #[test]
+    fn every_map_type_keeps_its_promise() {
+        for map in MapType::ALL {
+            assert_eq!(MapType::from_name(map.name()), Some(map));
+            for seed in [1, 7] {
+                let params = WorldGenParams::map(map, seed);
+                let g = WorldGen::new(params, 2_048, 2_048);
+                let least = params.erosion.unwrap().min_buildable_percent;
+                let buildable = g.relief().unwrap().buildable_percent((204_800, 204_800));
+                assert!(buildable >= least, "{map:?} {seed} : {buildable} % < {least} %");
+                let (mut water, mut highest) = (0, 0);
+                for y in (0..204_800).step_by(1_600) {
+                    for x in (0..204_800).step_by(1_600) {
+                        let h = g.altitude_cm(x, y);
+                        water += i32::from(h <= 0);
+                        highest = highest.max(h);
+                        // Ni couture ni marche, plages et falaises comprises.
+                        let step = (i64::from(g.altitude_cm(x + 100, y)) - i64::from(h)).abs();
+                        assert!(step <= 300, "{map:?} {seed} : marche de {step} cm en {x},{y}");
+                    }
+                }
+                let water = water * 100 / (128 * 128);
+                let expected = match map {
+                    MapType::Plain | MapType::Valley | MapType::Mountain => 2..=30,
+                    MapType::Coast => 10..=50,
+                    MapType::Archipelago => 25..=65,
+                };
+                assert!(expected.contains(&water), "{map:?} {seed} : {water} % d'eau");
+                assert!(highest > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn valley_seed_three_is_frozen() {
+        // Les sauvegardes `valley` et `valley:3` se rejouent sur ce relief.
+        assert_eq!(WorldGenParams::map(MapType::Valley, 3), WorldGenParams::valley(3));
+        assert!(WorldGenParams::valley(3).sea.is_none() && WorldGenParams::default().sea.is_none());
     }
 
     #[test]

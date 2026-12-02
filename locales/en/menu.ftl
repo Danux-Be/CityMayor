@@ -19,6 +19,33 @@ menu-version = Version { $version }
 menu-studio = Danux Game Studio
 default-city-name = My city
 
+## New game
+
+new-title = New game
+new-seed = Map seed: { $seed }
+new-seed-hint = Click for a random map, or type a number
+new-start = Start building
+new-generating = Surveying the land…
+new-area = Area
+new-area-value = { $km2 } km²
+new-buildable = Easy to build on
+new-water = Water
+new-forest = Forest
+new-percent = { $value }%
+new-highest = Highest point
+new-highest-value = { $meters } m
+new-tributaries = Tributaries
+map-plain = Plain
+map-plain-detail = Wide flat land and a slow river
+map-valley = Valley
+map-valley-detail = Hills, bluffs and streams under the mountains
+map-coast = Coast
+map-coast-detail = Beaches and cliffs, a river mouth
+map-archipelago = Archipelago
+map-archipelago-detail = Islands to link with bridges
+map-mountain = Mountain
+map-mountain-detail = Steep slopes, little flat land
+
 ## Load game
 
 load-title = Load game
