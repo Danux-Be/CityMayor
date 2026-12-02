@@ -1,9 +1,9 @@
 //! Aperçu d'une carte avant de commencer : image vue du dessus et chiffres.
 //!
 //! Aucun Bevy ici. L'aperçu est tiré du **monde réellement généré** (celui de
-//! la partie), donc ce qu'on voit est ce qu'on joue.
+//! la partie), donc ce qu'on voit est ce qu'on joue ; une ébauche l'attend.
 
-use sim_core::{RoadClass, World};
+use sim_core::{MapType, RoadClass, World, WorldGen, WorldGenParams};
 
 /// Côté de l'image (pixels) et couleur de la route d'entrée.
 pub const SIZE: u32 = 320;
@@ -26,7 +26,8 @@ pub struct MapStats {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapPreview {
     pub pixels: Vec<u8>,
-    pub stats: MapStats,
+    /// `None` : ébauche.
+    pub stats: Option<MapStats>,
 }
 
 /// Aperçu de la zone jouable d'un monde.
@@ -34,15 +35,43 @@ pub struct MapPreview {
 pub fn preview(world: &World) -> MapPreview {
     let (w, h) = crate::nature::play_size_m(world);
     let step = [w / SIZE as f32, h / SIZE as f32];
-    let height = |px: u32, py: u32| {
-        crate::nature::ground_altitude_m(world, (px as f32 + 0.5) * step[0], (py as f32 + 0.5) * step[1])
-    };
+    let mut pixels = relief(
+        step,
+        |x, z| crate::nature::ground_altitude_m(world, x, z),
+        |x, z, a| crate::nature::forest_density(world, x, z, a),
+    );
+    draw_roads(world, step, &mut pixels);
+    draw_territory(world, step, &mut pixels);
+    MapPreview { pixels, stats: Some(stats(world)) }
+}
+
+/// Image immédiate d'une grande carte, sans érosion ni chiffres.
+#[must_use]
+pub fn draft(map: MapType, seed: u64) -> MapPreview {
+    let side = i64::from(crate::scene::LARGE_MAP_TILES) * i64::from(sim_core::TILE_SIZE_M);
+    let generator = WorldGen::draft(WorldGenParams::large_map(map, seed), side, side);
+    let cm = |v: f32| (v * 100.0) as i64;
+    let step = [side as f32 / SIZE as f32; 2];
+    let pixels = relief(
+        step,
+        |x, z| generator.altitude_cm(cm(x), cm(z)) as f32 / 100.0,
+        |x, z, a| generator.forest_density_q16(cm(x), cm(z), (a * 100.0) as i32) as f32 / 65_536.0,
+    );
+    MapPreview { pixels, stats: None }
+}
+
+/// Relief ombré : eau, plages, roche, herbe et forêts.
+fn relief(step: [f32; 2], altitude: impl Fn(f32, f32) -> f32, forest: impl Fn(f32, f32, f32) -> f32) -> Vec<u8> {
+    let heights: Vec<f32> = (0..SIZE * SIZE)
+        .map(|i| altitude(((i % SIZE) as f32 + 0.5) * step[0], ((i / SIZE) as f32 + 0.5) * step[1]))
+        .collect();
+    let height = |px: u32, py: u32| heights[(py.min(SIZE - 1) * SIZE + px.min(SIZE - 1)) as usize];
     let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for py in 0..SIZE {
         for px in 0..SIZE {
             let a = height(px, py);
-            let dx = (height((px + 1).min(SIZE - 1), py) - a) / step[0];
-            let dz = (height(px, (py + 1).min(SIZE - 1)) - a) / step[1];
+            let dx = (height(px + 1, py) - a) / step[0];
+            let dz = (height(px, py + 1) - a) / step[1];
             let slope = dx.hypot(dz);
             let color = if a <= 0.0 {
                 let depth = (-a / 8.0).clamp(0.0, 1.0);
@@ -50,7 +79,7 @@ pub fn preview(world: &World) -> MapPreview {
             } else {
                 let x = (px as f32 + 0.5) * step[0];
                 let z = (py as f32 + 0.5) * step[1];
-                let forest = crate::nature::forest_density(world, x, z, a);
+                let forest = forest(x, z, a);
                 let base = if a < 1.2 {
                     [0.84, 0.77, 0.58]
                 } else if slope > 0.55 {
@@ -70,8 +99,27 @@ pub fn preview(world: &World) -> MapPreview {
             pixels.push(255);
         }
     }
-    draw_roads(world, step, &mut pixels);
-    MapPreview { pixels, stats: stats(world) }
+    pixels
+}
+
+/// Contour du territoire de départ.
+fn draw_territory(world: &World, step: [f32; 2], pixels: &mut [u8]) {
+    let tile = world.config().tile_size_m as f32;
+    let owned = |px: u32, py: u32| {
+        px < SIZE && py < SIZE && world.owns_tile(((px as f32 + 0.5) * step[0] / tile) as u32, ((py as f32 + 0.5) * step[1] / tile) as u32)
+    };
+    if world.territory().is_none() {
+        return;
+    }
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let edge = owned(px, py) && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| !owned(px.wrapping_add_signed(dx), py.wrapping_add_signed(dy)));
+            if edge {
+                let i = (py * SIZE + px) as usize * 4;
+                pixels[i..i + 3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+    }
 }
 
 /// Routes de départ, par-dessus le relief.
@@ -132,7 +180,6 @@ fn stats(world: &World) -> MapStats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_core::MapType;
 
     #[test]
     fn preview_shows_the_map_and_its_road() {
@@ -140,7 +187,7 @@ mod tests {
         world.tick();
         let preview = preview(&world);
         assert_eq!(preview.pixels.len(), (SIZE * SIZE * 4) as usize);
-        let s = preview.stats;
+        let s = preview.stats.unwrap();
         assert!((4.0..4.4).contains(&s.area_km2), "{s:?}");
         assert!(s.buildable_percent >= 45 && s.water_percent > 5 && s.highest_m > 5, "{s:?}");
         let road = ROAD.map(|c| (c * 255.0) as u8);

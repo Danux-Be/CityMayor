@@ -194,7 +194,7 @@ pub fn run() {
         // (`CITYMAYOR_NEWGAME=coast:12` : type et graine ; `blank` : relief
         // d'origine).
         let name = name.to_string_lossy().into_owned();
-        let scenario = if name == "blank" || name.contains(':') { name } else { "valley:3".to_owned() };
+        let scenario = if name == "blank" || name.contains(':') { name } else { crate::session::map_scenario(sim_core::MapType::Valley, 3) };
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario, ticks: 2 }))
     } else if tour {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "demo".into(), ticks: PRESIMULATION_TICKS }))
@@ -512,8 +512,17 @@ impl City {
         let grid = world.zoning().grid();
         let (w, h) = (grid.width(), grid.height());
         let mut rebuilt = 0usize;
+        // Hors du territoire, il n'y a ni bâtiment ni parcelle à regarder.
+        let empty = |cx: u32, cy: u32| {
+            let (x1, y1) = ((cx + CITY_CHUNK_TILES).min(w - 1), (cy + CITY_CHUNK_TILES).min(h - 1));
+            let (x0, y0) = (cx.saturating_sub(1), cy.saturating_sub(1));
+            ![(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().any(|(x, y)| world.owns_tile(*x, *y))
+        };
         for cy in (0..h).step_by(CITY_CHUNK_TILES as usize) {
             for cx in (0..w).step_by(CITY_CHUNK_TILES as usize) {
+                if empty(cx, cy) {
+                    continue;
+                }
                 // Une tuile de marge : la parcelle dépend des voisines.
                 let (signature, occupancy) = urban::buildings_signature(
                     world,
@@ -832,10 +841,10 @@ impl ForestCell {
 /// Caméra orbitale amortie et bornée.
 #[derive(Component, Debug)]
 pub(crate) struct OrbitCamera {
-    focus: Vec3,
+    pub(crate) focus: Vec3,
     yaw: f32,
     pitch: f32,
-    distance: f32,
+    pub(crate) distance: f32,
     /// Cibles : l'entrée modifie la cible, la caméra la rejoint en douceur.
     target_focus: Vec3,
     target_yaw: f32,
@@ -1542,7 +1551,7 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
             use sim_core::SimEvent as E;
             let notable = matches!(
                 event,
-                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
+                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::LandBought { .. } | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
             );
             if notable {
                 if let Some(message) = city_ui::text::event(&texts, event, month as u32) {
@@ -1803,6 +1812,11 @@ fn refresh_city(
     // niveaux streamés sont libérés ; `stream_forest` les reconstruit.
     let forest = &mut *forest;
     let touched = |cell: &ForestCell| {
+        // Cellules de 256 m : écarter d'abord celles qui sont loin.
+        let (x, z) = (cell.origin[0], cell.origin[2]);
+        if !changed.iter().any(|r| overlaps([x - 256.0, z - 256.0, x + 256.0, z + 256.0], *r)) {
+            return false;
+        }
         cell.spots.iter().any(|(s, _)| {
             changed.iter().any(|r| s.base[0] >= r[0] && s.base[0] < r[2] && s.base[2] >= r[1] && s.base[2] < r[3])
         })
@@ -1981,6 +1995,12 @@ impl Tour {
                 })
                 .collect();
             return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views };
+        }
+        // Territoire : la ville et ses parcelles à vendre, d'en haut.
+        if world.territory().is_some() {
+            let start = Vec3::from(scene::start_focus(world));
+            views.push(("territoire".to_owned(), start, 0.8, 0.75, 2_600.0));
+            views.push(("depart".to_owned(), start, 0.8, 0.62, 420.0));
         }
         // Relief érodé : embouchures des affluents, et la pente la plus raide.
         if let Some(relief) = world.worldgen().and_then(sim_core::WorldGen::relief) {

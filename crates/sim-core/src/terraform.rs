@@ -9,6 +9,7 @@
 //! # Verrous
 //! - **Bord de carte** ([`EDGE_LOCK_TILES`]) : le décor prolonge le relief
 //!   *généré* ; ne pas toucher au bord garantit l'absence de couture.
+//! - **Territoire** : on ne terrasse que chez soi.
 //! - **Bâtiments** : l'emprise de leur parcelle (jardin compris) et l'axe de
 //!   la route qui les dessert, dont le profil fixe le niveau des façades.
 //!
@@ -245,7 +246,7 @@ impl<'a> Locks<'a> {
     fn is_locked(&self, x: i64, y: i64) -> bool {
         let (w, h) = (i64::from(self.world.terrain().width()), i64::from(self.world.terrain().height()));
         let edge = i64::from(EDGE_LOCK_TILES);
-        x < edge || y < edge || x >= w - edge || y >= h - edge || self.tiles.contains(&((y * w + x) as u32))
+        x < edge || y < edge || x >= w - edge || y >= h - edge || !self.world.owns_tile(x as u32, y as u32) || self.tiles.contains(&((y * w + x) as u32))
     }
 }
 

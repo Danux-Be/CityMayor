@@ -3,7 +3,7 @@
 //! ```bash
 //! cargo run -p sim-core --example worldgen_preview -- [seed] [taille_km] [sortie.ppm]
 //! ```
-//! Le cadre blanc est la zone jouable (2 048 m). Les flottants ne servent ici
+//! Le cadre blanc est la zone jouable. Les flottants ne servent ici
 //! qu'à l'image : la génération elle-même est entière.
 
 use std::io::Write;
@@ -16,12 +16,14 @@ fn main() {
     let size_km: i64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(24);
     let out = args.get(3).cloned().unwrap_or_else(|| "worldgen.ppm".into());
 
-    let play_m = 2_048i64;
-        let generator = {
+    // `LARGE=1` : carte de 8 km, sinon 2 km.
+    let large = std::env::var_os("LARGE").is_some();
+    let play_m = if large { 8_192i64 } else { 2_048 };
+    let generator = {
         // `OLD=1` : la formule seule, sans érosion.
         let base = if std::env::var_os("OLD").is_some() { WorldGenParams { seed, ..WorldGenParams::default() } } else {
             let map = std::env::var("MAP").ok().and_then(|m| sim_core::MapType::from_name(&m)).unwrap_or_default();
-            WorldGenParams::map(map, seed)
+            if large { WorldGenParams::large_map(map, seed) } else { WorldGenParams::map(map, seed) }
         };
         let start = std::time::Instant::now();
         let generator = WorldGen::new(WorldGenParams { river: if std::env::var_os("NO_RIVER").is_some() { None } else { base.river }, ..base }, play_m, play_m);

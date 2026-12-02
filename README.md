@@ -36,6 +36,7 @@ crates/
     terrain.rs                heightmap cm, constructibilité par pente
     relief.rs                 érosion, affluents, part constructible garantie
     terraform.rs              terrassement : plan d'un geste, verrous, coût
+    territory.rs              parcelles possédées, achat, prix
     history.rs                annulation générique (pile de gestes)
     zoning.rs                 R/C/I/Unzoned par tuile
     spline.rs                 Bézier cubique : longueur d'arc, courbure, échantillonnage

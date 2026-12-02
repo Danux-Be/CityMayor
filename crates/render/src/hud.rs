@@ -24,11 +24,11 @@ use city_ui::text;
 use city_ui::tools::{Ghost, Tool, ToolController, ROUNDABOUT_RADII_M};
 use city_ui::Arg;
 use sim_core::terraform::BRUSH_RADII_M;
-use sim_core::{BrushKind, Command, Fixed, Overlay, RoadSpec, SegmentId, TerrainPlan, TerrainStroke, TileId, World, ZoneType};
+use sim_core::{BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, TerrainPlan, TerrainStroke, TileId, World, ZoneType};
 
 use crate::nature::ground_altitude_m;
 use crate::scene::RoadStrip;
-use crate::viewer::{urban_mesh_public, Sim, Texts};
+use crate::viewer::{urban_mesh_public, OrbitCamera, Sim, Texts};
 use crate::{contours, roads, urban};
 
 /// Police de l'interface (Inter, OFL — `assets/fonts`).
@@ -57,7 +57,12 @@ impl Plugin for HudPlugin {
             "access" => Some(Overlay::RoadAccess),
             _ => None,
         });
-        app.insert_resource(Tools { overlay, ..Tools::default() });
+        let mut tools = Tools { overlay, ..Tools::default() };
+        // `CITYMAYOR_TOOL=land` : outil d'achat en main (captures).
+        if std::env::var("CITYMAYOR_TOOL").is_ok_and(|t| t == "land") {
+            tools.controller.set_tool(Tool::Land);
+        }
+        app.insert_resource(tools);
         app.insert_resource(ToolTest::from_env());
         // Diagnostic de performance (`CITYMAYOR_DISABLE=hud`).
         if std::env::var("CITYMAYOR_DISABLE").is_ok_and(|list| list.split(',').any(|f| f.trim() == "hud")) {
@@ -78,8 +83,7 @@ impl Plugin for HudPlugin {
                     update_feed,
                     update_tooltip,
                     update_panels,
-                    update_overlay,
-                    update_contours,
+                    (update_overlay, update_contours, update_land),
                 )
                     .chain()
                     .run_if(in_state(crate::screens::AppState::InGame)),
@@ -183,6 +187,10 @@ struct LegendSwatch(usize);
 #[derive(Component)]
 struct OverlayMesh;
 
+/// Limites du territoire et parcelles à vendre.
+#[derive(Component)]
+struct LandMesh;
+
 /// Courbes de niveau posées sur le relief.
 #[derive(Component)]
 struct ContourMesh;
@@ -211,7 +219,19 @@ enum Category {
     Zoning,
     Bulldoze,
     Terrain,
+    Land,
     InfoViews,
+}
+
+impl Category {
+    /// Outil d'un bouton sans sous-menu.
+    const fn direct_tool(self) -> Option<Tool> {
+        match self {
+            Self::Bulldoze => Some(Tool::Bulldoze),
+            Self::Land => Some(Tool::Land),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -513,6 +533,7 @@ fn setup_hud(
                     (Category::Zoning, "tool-zoning"),
                     (Category::Bulldoze, "tool-bulldoze"),
                     (Category::Terrain, "tool-terrain"),
+                    (Category::Land, "tool-land"),
                     (Category::InfoViews, "tool-info-views"),
                 ] {
                     spawn_button(bar, &hud_font, t(key), Action::Category(category), 118.0);
@@ -644,6 +665,21 @@ fn setup_hud(
         NoFrustumCulling,
     ));
     commands.spawn((
+        LandMesh,
+        Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            depth_bias: 1.0e9,
+            ..default()
+        })),
+        Transform::default(),
+        Visibility::Hidden,
+        NoFrustumCulling,
+    ));
+    commands.spawn((
         ContourMesh,
         Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
         MeshMaterial3d(materials.add(StandardMaterial {
@@ -753,7 +789,7 @@ fn hud_hover(
 fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
     match action {
         Action::Speed(s) => sim.speed == s,
-        Action::Category(c) => tools.open == Some(c) || (c == Category::Bulldoze && tools.controller.tool == Tool::Bulldoze),
+        Action::Category(c) => tools.open == Some(c) || c.direct_tool() == Some(tools.controller.tool),
         Action::Road(i) => matches!(tools.controller.tool, Tool::Road { .. }) && tools.road == i,
         Action::Curved(c) => matches!(tools.controller.tool, Tool::Road { .. }) && tools.curved == c,
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
@@ -772,12 +808,12 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
     match action {
         Action::Speed(s) => sim.speed = s,
         Action::Category(c) => {
-            if tools.open == Some(c) || (c == Category::Bulldoze && tools.controller.tool == Tool::Bulldoze) {
+            if tools.open == Some(c) || c.direct_tool() == Some(tools.controller.tool) {
                 tools.open = None;
                 tools.controller.set_tool(Tool::Select);
                 return;
             }
-            tools.open = (c != Category::Bulldoze).then_some(c);
+            tools.open = c.direct_tool().is_none().then_some(c);
             let tool = match c {
                 Category::InfoViews => {
                     if tools.overlay.is_none() {
@@ -789,6 +825,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 Category::Roundabout => Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[tools.roundabout] },
                 Category::Zoning => Tool::Zone(ZoneType::Residential),
                 Category::Bulldoze => Tool::Bulldoze,
+                Category::Land => Tool::Land,
                 Category::Terrain => terrain_tool(tools),
             };
             tools.controller.set_tool(tool);
@@ -1285,41 +1322,83 @@ fn update_panels(
     }
 }
 
-/// Vue d'information : une tuile colorée par case, posée sur le relief.
-/// Reconstruite au changement de vue, puis toutes les deux secondes.
+/// Fenêtre de tuiles `[x0, y0, x1, y1]` (bornes exclues) autour du point visé
+/// par la caméra : une vue posée sur le sol ne couvre jamais toute une grande
+/// carte. Recalée par pas, pour ne pas la refaire à chaque mouvement.
+fn view_window(world: &World, focus: Vec3, reach: u32) -> [u32; 4] {
+    const SNAP: f32 = 32.0;
+    let grid = world.zoning().grid();
+    let size = world.config().tile_size_m as f32;
+    let range = |v: f32, n: u32| {
+        let center = ((v / size / SNAP).round() * SNAP) as i64;
+        let clamp = |t: i64| t.clamp(0, i64::from(n)) as u32;
+        (clamp(center - i64::from(reach)), clamp(center + i64::from(reach)))
+    };
+    let ((x0, x1), (y0, y1)) = (range(focus.x, grid.width()), range(focus.z, grid.height()));
+    [x0, y0, x1, y1]
+}
+
+/// Tuiles autour du point visé (vues d'information, courbes de niveau).
+const VIEW_REACH_TILES: u32 = 128;
+
+/// Vue d'information : une tuile colorée par case, posée sur le relief, autour
+/// du point visé ; de loin, plus large et par blocs. Reconstruite au changement
+/// de vue ou de fenêtre, puis toutes les deux secondes.
 fn update_overlay(
     time: Res<Time>,
     tools: Res<Tools>,
     sim: Res<Sim>,
     mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<&OrbitCamera>,
     mut overlay: Query<(&Mesh3d, &mut Visibility), With<OverlayMesh>>,
-    mut state: Local<(Option<Overlay>, f32)>,
+    mut state: Local<(Option<Overlay>, f32, [u32; 4])>,
 ) {
     let Ok((mesh, mut visibility)) = overlay.single_mut() else { return };
+    let world = &sim.world;
+    let (focus, distance) = cameras.iter().next().map_or((Vec3::ZERO, 0.0), |c| (c.focus, c.distance));
+    let grid = world.zoning().grid();
+    // De loin sur une grande carte : des blocs de 2 ou 4 tuiles.
+    let block = if grid.width() <= 2 * VIEW_REACH_TILES || distance < 900.0 {
+        1
+    } else if distance < 1_800.0 {
+        2
+    } else {
+        4
+    };
+    let window = if grid.width() <= 2 * VIEW_REACH_TILES {
+        [0, 0, grid.width(), grid.height()]
+    } else {
+        view_window(world, focus, VIEW_REACH_TILES * block)
+    };
     state.1 += time.delta_secs();
-    if state.0 == tools.overlay && state.1 < 2.0 {
+    if state.0 == tools.overlay && state.1 < 2.0 && (state.2 == window || tools.overlay.is_none()) {
         return;
     }
-    state.0 = tools.overlay;
-    state.1 = 0.0;
+    *state = (tools.overlay, 0.0, window);
     let Some(kind) = tools.overlay else {
         *visibility = Visibility::Hidden;
         return;
     };
-    let world = &sim.world;
-    let grid = world.zoning().grid();
     let size = world.config().tile_size_m as f32;
     let (mut positions, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new());
-    for y in 0..grid.height() {
-        for x in 0..grid.width() {
-            let Some(tile) = grid.tile_at(x, y) else { continue };
-            let Some(value) = world.overlay_cell(kind, tile) else { continue };
+    for y in (window[1]..window[3]).step_by(block as usize) {
+        for x in (window[0]..window[2]).step_by(block as usize) {
+            if !world.owns_tile(x, y) {
+                continue;
+            }
+            // Un bloc montre sa tuile la plus marquée.
+            let value = (0..block * block)
+                .filter_map(|k| grid.tile_at(x + k % block, y + k / block))
+                .filter_map(|tile| world.overlay_cell(kind, tile))
+                .max();
+            let Some(value) = value else { continue };
             let color = overlay_color(kind, value.to_f32());
             if color[3] <= 0.0 {
                 continue;
             }
             let base = positions.len() as u32;
-            for (cx, cz) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let side = block as f32;
+            for (cx, cz) in [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)] {
                 let (px, pz) = ((x as f32 + cx) * size, (y as f32 + cz) * size);
                 positions.push([px, ground_altitude_m(world, px, pz) + 0.7, pz]);
                 colors.push(color);
@@ -1339,14 +1418,15 @@ fn update_overlay(
     *visibility = Visibility::Visible;
 }
 
-/// Courbes de niveau, quand l'outil terrain est ouvert : refaites quand le
-/// relief change.
+/// Courbes de niveau autour du point visé, quand l'outil terrain est ouvert :
+/// refaites quand le relief ou la fenêtre change.
 fn update_contours(
     tools: Res<Tools>,
     sim: Res<Sim>,
     mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<&OrbitCamera>,
     mut target: Query<(&Mesh3d, &mut Visibility), With<ContourMesh>>,
-    mut built: Local<Option<u32>>,
+    mut built: Local<Option<(u32, [u32; 4])>>,
 ) {
     let Ok((mesh, mut visibility)) = target.single_mut() else { return };
     if !(tools.contours && tools.open == Some(Category::Terrain)) {
@@ -1355,20 +1435,126 @@ fn update_contours(
         return;
     }
     visibility.set_if_neq(Visibility::Visible);
-    let revision = sim.world.terrain_revision();
-    if *built == Some(revision) {
+    let terrain = sim.world.terrain();
+    let focus = cameras.iter().next().map_or(Vec3::ZERO, |c| c.focus);
+    let window = if terrain.width() <= 2 * VIEW_REACH_TILES {
+        [0, 0, terrain.width(), terrain.height()]
+    } else {
+        view_window(&sim.world, focus, VIEW_REACH_TILES)
+    };
+    let state = Some((sim.world.terrain_revision(), window));
+    if *built == state {
         return;
     }
-    *built = Some(revision);
-    let terrain = sim.world.terrain();
+    *built = state;
     let height = |x: u32, y: u32| terrain.heights().get_xy(x, y).map_or(0.0, |cm| *cm as f32 / 100.0);
     let tile = sim.world.config().tile_size_m as f32;
-    let lines = contours::contours(height, [0, terrain.width() - 1], [0, terrain.height() - 1], tile);
+    let (x1, y1) = (window[2].min(terrain.width() - 1), window[3].min(terrain.height() - 1));
+    let lines = contours::contours(height, [window[0], x1], [window[1], y1], tile);
     let mut data = urban::UrbanMesh::default();
     contours::ribbons(&lines, 0.25, &mut data.positions, &mut data.colors, &mut data.indices);
     fill_flat(&mut data);
     if let Some(mut target) = meshes.get_mut(&mesh.0) {
         *target = urban_mesh_public(data);
+    }
+}
+
+/// Territoire : sa limite dès qu'un outil est en main, et les parcelles à
+/// vendre avec l'outil d'achat.
+fn update_land(
+    tools: Res<Tools>,
+    sim: Res<Sim>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut target: Query<(&Mesh3d, &mut Visibility), With<LandMesh>>,
+    mut built: Local<Option<(bool, usize, u32)>>,
+) {
+    let Ok((mesh, mut visibility)) = target.single_mut() else { return };
+    let world = &sim.world;
+    let shown = world.territory().filter(|_| tools.controller.tool != Tool::Select);
+    let Some(territory) = shown else {
+        visibility.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    visibility.set_if_neq(Visibility::Visible);
+    let buying = tools.controller.tool == Tool::Land;
+    let state = Some((buying, territory.count(), world.terrain_revision()));
+    if *built == state {
+        return;
+    }
+    *built = state;
+    let mut data = urban::UrbanMesh::default();
+    let side = sim_core::territory::PARCEL_TILES as f32 * world.config().tile_size_m as f32;
+    for row in 0..territory.rows() {
+        for column in 0..territory.columns() {
+            if !territory.owns(column, row) {
+                if buying && territory.touches(column, row) {
+                    parcel_fill(world, column, row, [0.3, 0.6, 1.0, 0.22], &mut data);
+                }
+                continue;
+            }
+            let (x0, z0) = (column as f32 * side, row as f32 * side);
+            for (dx, dy, a, b) in [
+                (0, -1, [x0, z0], [x0 + side, z0]),
+                (0, 1, [x0, z0 + side], [x0 + side, z0 + side]),
+                (-1, 0, [x0, z0], [x0, z0 + side]),
+                (1, 0, [x0 + side, z0], [x0 + side, z0 + side]),
+            ] {
+                let beyond = column.checked_add_signed(dx).zip(row.checked_add_signed(dy));
+                if !beyond.is_some_and(|(c, r)| territory.owns(c, r)) {
+                    border(world, a, b, &mut data);
+                }
+            }
+        }
+    }
+    fill_flat(&mut data);
+    if let Some(mut target) = meshes.get_mut(&mesh.0) {
+        *target = urban_mesh_public(data);
+    }
+}
+
+/// Ruban le long d'un bord de parcelle, posé sur le relief.
+fn border(world: &World, a: [f32; 2], b: [f32; 2], data: &mut urban::UrbanMesh) {
+    const STEP_M: f32 = 8.0;
+    const HALF_M: f32 = 3.5;
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dz);
+    let n = (len / STEP_M) as u32;
+    let (nx, nz) = (-dz / len * HALF_M, dx / len * HALF_M);
+    let base = data.positions.len() as u32;
+    for k in 0..=n {
+        let t = k as f32 / n as f32;
+        let (x, z) = (a[0] + dx * t, a[1] + dz * t);
+        let y = ground_altitude_m(world, x, z).max(0.0) + 1.0;
+        for s in [1.0, -1.0] {
+            data.positions.push([x + nx * s, y, z + nz * s]);
+            data.colors.push([1.0, 0.82, 0.3, 0.9]);
+        }
+    }
+    for k in 0..n {
+        let i = base + k * 2;
+        data.indices.extend_from_slice(&[i, i + 1, i + 2, i + 1, i + 3, i + 2]);
+    }
+}
+
+/// Voile coloré sur une parcelle, posé sur le relief.
+fn parcel_fill(world: &World, column: u32, row: u32, color: [f32; 4], data: &mut urban::UrbanMesh) {
+    const CELLS: u32 = 32;
+    let side = sim_core::territory::PARCEL_TILES as f32 * world.config().tile_size_m as f32;
+    let base = data.positions.len() as u32;
+    for j in 0..=CELLS {
+        for i in 0..=CELLS {
+            let x = (column as f32 + i as f32 / CELLS as f32) * side;
+            let z = (row as f32 + j as f32 / CELLS as f32) * side;
+            data.positions.push([x, ground_altitude_m(world, x, z).max(0.0) + 0.8, z]);
+            data.colors.push(color);
+        }
+    }
+    let line = CELLS + 1;
+    for j in 0..CELLS {
+        for i in 0..CELLS {
+            let a = base + j * line + i;
+            data.indices.extend_from_slice(&[a, a + line, a + 1, a + 1, a + line, a + line + 1]);
+        }
     }
 }
 
@@ -1547,6 +1733,9 @@ fn update_ghost(
             let (x0, y0, x1, y1) = (rect.min_x, rect.min_y, rect.max_x.min(rect.min_x + 96), rect.max_y.min(rect.min_y + 96));
             for y in y0..=y1 {
                 for x in x0..=x1 {
+                    if !world.owns_tile(x, y) {
+                        continue;
+                    }
                     let corner = |cx: f32, cz: f32| [cx, ground_altitude_m(world, cx, cz) + 0.5, cz];
                     let (ax, az) = (x as f32 * size + 0.4, y as f32 * size + 0.4);
                     let (bx, bz) = (ax + size - 0.8, az + size - 0.8);
@@ -1564,6 +1753,15 @@ fn update_ghost(
             // Pente pas encore tracée : rien à signaler en rouge.
             let waiting = stroke.kind == BrushKind::Slope && stroke.points.len() < 2;
             (terrain_ghost(world, *center, stroke, plan, waiting || validity.is_ok()), materials.terrain.clone())
+        }
+        Some(Ghost::Parcel { column, row, price }) => {
+            let mut data = urban::UrbanMesh::default();
+            if !matches!(price, Err(LandError::AlreadyOwned | LandError::Unavailable)) {
+                let color = if price.is_ok() { [0.3, 0.95, 0.5, 0.35] } else { [1.0, 0.3, 0.25, 0.35] };
+                parcel_fill(world, *column, *row, color, &mut data);
+                fill_flat(&mut data);
+            }
+            (data, materials.terrain.clone())
         }
         Some(Ghost::RoadTarget { segment }) => {
             let strips: Vec<RoadStrip> = crate::scene::roads(world)
@@ -1679,6 +1877,17 @@ fn update_tooltip(
             }
         }
         Some(Ghost::Roundabout { validity: Err(key), .. }) => (texts.text(key), true),
+        Some(Ghost::Parcel { column, row, price }) => {
+            let cost = |cents: i64| texts.format("land-price", &[("price", Arg::from(text::money(&texts, cents)))]);
+            match price {
+                Ok(cents) => (format!("{}\n{hint}", cost(*cents)), false),
+                Err(LandError::InsufficientFunds) => {
+                    let cents = sim.world.parcel_price_cents(*column, *row);
+                    (format!("{}\n{}", cost(cents), texts.text(LandError::InsufficientFunds.message_key())), true)
+                }
+                Err(error) => (texts.text(error.message_key()), *error != LandError::AlreadyOwned),
+            }
+        }
         Some(Ghost::Terrain { center, stroke, plan, validity }) => {
             let altitude = sim.world.altitude_at(city_ui::tools::point(*center)).to_f32();
             let mut lines = vec![texts.format(

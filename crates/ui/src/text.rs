@@ -113,6 +113,7 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         SimEvent::RoundaboutBuilt { .. } => loc.text("event-roundabout-built"),
         SimEvent::RoadsRemoved { count } => loc.format("event-roads-removed", &[("count", Arg::from(*count))]),
         SimEvent::TerrainChanged { cost_cents, .. } => loc.format("event-terrain-changed", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::LandBought { cost_cents } => loc.format("event-land-bought", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         SimEvent::Undone { refund_cents } => loc.format("event-undone", &[("refund", Arg::from(money(loc, *refund_cents)))]),
         SimEvent::RoadsOpened { count } => loc.format("event-roads-opened", &[("count", Arg::from(*count))]),
         #[allow(unreachable_patterns)]
@@ -138,6 +139,8 @@ mod tests {
         keys.extend(RoadError::ALL.iter().map(RoadError::message_key));
         keys.extend(sim_core::TerraformError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::BrushKind::ALL.iter().map(|k| k.message_key()));
+        keys.extend(sim_core::LandError::ALL.iter().map(|e| e.message_key()));
+        keys.push(CommandError::NotOwned.message_key());
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));

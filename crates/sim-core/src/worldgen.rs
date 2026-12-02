@@ -88,6 +88,9 @@ pub struct WorldGenParams {
     /// telle qu'au premier jour (démo et sauvegardes existantes).
     pub erosion: Option<ErosionParams>,
     pub sea: Option<SeaParams>,
+    /// Bordure (m) au nord, au sud et à l'est de la carte où le relief du
+    /// décor commence déjà ; l'ouest, d'où vient l'autoroute, reste plat.
+    pub rim_m: i64,
 }
 
 /// Mer : ce qui sépare la terre du large.
@@ -198,6 +201,21 @@ impl WorldGenParams {
         }
     }
 
+    /// Grande carte (8 km) : mêmes reliefs, plus d'affluents, et les hauteurs
+    /// entrent dans la carte. **Figés** comme [`Self::map`].
+    #[must_use]
+    pub fn large_map(map: MapType, seed: u64) -> Self {
+        let base = Self::map(map, seed);
+        let erosion = base.erosion.map(|e| ErosionParams { tributaries: 12, ..e });
+        match map {
+            MapType::Plain => Self { play_hill_amplitude_cm: 2_200, rim_m: 400, erosion, ..base },
+            MapType::Valley => Self { rim_m: 1_500, erosion, ..base },
+            MapType::Coast => Self { rim_m: 1_300, erosion, ..base },
+            MapType::Archipelago => Self { erosion, ..base },
+            MapType::Mountain => Self { rim_m: 1_900, erosion: erosion.map(|e| ErosionParams { min_buildable_percent: 28, ..e }), ..base },
+        }
+    }
+
     /// Vallée réaliste d'une nouvelle partie : collines plus hautes, érodées,
     /// affluents, falaises aux méandres.
     #[must_use]
@@ -230,6 +248,7 @@ impl Default for WorldGenParams {
             river: Some(RiverParams::default()),
             erosion: None,
             sea: None,
+            rim_m: 0,
         }
     }
 }
@@ -295,34 +314,7 @@ impl WorldGen {
     #[must_use]
     pub fn new(params: WorldGenParams, width_m: i64, height_m: i64) -> Self {
         let (w, h) = (width_m * 100, height_m * 100);
-        let pick = hash(params.seed, 17, 29, 0xA11CE);
-        // Le fleuve traverse la carte (jamais parallèle à un bord à 0° près,
-        // pour éviter qu'il longe une limite) près de son centre.
-        let river_dir = DIRECTIONS[1 + (pick as usize % 7) * 2 % 15];
-        // Le large : du nord au sud en passant par l'est.
-        let sea_dir = DIRECTIONS[[13, 14, 15, 0, 1, 2, 3][(hash(params.seed, 23, 31, 0x5EA) % 7) as usize]];
-        // Sur le littoral, le fleuve coule vers la mer.
-        let river_dir = if params.sea.is_some_and(|s| s.kind == SeaKind::Coast) { sea_dir } else { river_dir };
-        let jitter_x = (hash(params.seed, 3, 5, 0xB0B) - ONE / 2) * w / (5 * ONE);
-        let jitter_y = (hash(params.seed, 7, 11, 0xB0B) - ONE / 2) * h / (5 * ONE);
-        let river_axis = params.river.map_or_else(Vec::new, |river| {
-            (-RIVER_HALF_SPAN_CM..=RIVER_HALF_SPAN_CM)
-                .step_by(RIVER_STEP_CM as usize)
-                .map(|u| meander_offset_cm(params.seed, &river, u))
-                .collect()
-        });
-        let river_curve = if params.erosion.is_some() { river_curvature(&river_axis) } else { Vec::new() };
-        let mut world = Self {
-            params,
-            play_width_cm: w,
-            play_height_cm: h,
-            river_dir,
-            sea_dir,
-            river_origin: (w / 2 + jitter_x, h / 2 + jitter_y),
-            river_axis,
-            river_curve,
-            relief: None,
-        };
+        let mut world = Self::unshaped(params, width_m, height_m);
         if let Some(erosion) = params.erosion {
             // Part constructible garantie : collines adoucies et lacs plus
             // rares jusqu'à l'obtenir.
@@ -341,6 +333,46 @@ impl WorldGen {
             }
         }
         world
+    }
+
+    /// La formule seule.
+    fn unshaped(params: WorldGenParams, width_m: i64, height_m: i64) -> Self {
+        let (w, h) = (width_m * 100, height_m * 100);
+        let pick = hash(params.seed, 17, 29, 0xA11CE);
+        // Le fleuve traverse la carte (jamais parallèle à un bord à 0° près,
+        // pour éviter qu'il longe une limite) près de son centre.
+        let river_dir = DIRECTIONS[1 + (pick as usize % 7) * 2 % 15];
+        // Le large : du nord au sud en passant par l'est.
+        let sea_dir = DIRECTIONS[[13, 14, 15, 0, 1, 2, 3][(hash(params.seed, 23, 31, 0x5EA) % 7) as usize]];
+        // Sur le littoral, le fleuve coule vers la mer.
+        let river_dir = if params.sea.is_some_and(|s| s.kind == SeaKind::Coast) { sea_dir } else { river_dir };
+        let jitter_x = (hash(params.seed, 3, 5, 0xB0B) - ONE / 2) * w / (5 * ONE);
+        let jitter_y = (hash(params.seed, 7, 11, 0xB0B) - ONE / 2) * h / (5 * ONE);
+        let river_axis = params.river.map_or_else(Vec::new, |river| {
+            (-RIVER_HALF_SPAN_CM..=RIVER_HALF_SPAN_CM)
+                .step_by(RIVER_STEP_CM as usize)
+                .map(|u| meander_offset_cm(params.seed, &river, u))
+                .collect()
+        });
+        let river_curve = if params.erosion.is_some() { river_curvature(&river_axis) } else { Vec::new() };
+        Self {
+            params,
+            play_width_cm: w,
+            play_height_cm: h,
+            river_dir,
+            sea_dir,
+            river_origin: (w / 2 + jitter_x, h / 2 + jitter_y),
+            river_axis,
+            river_curve,
+            relief: None,
+        }
+    }
+
+    /// Ébauche immédiate, sans érosion ni affluents : pour montrer la forme
+    /// d'une carte pendant qu'elle se génère.
+    #[must_use]
+    pub fn draft(params: WorldGenParams, width_m: i64, height_m: i64) -> Self {
+        Self::unshaped(params, width_m, height_m)
     }
 
     /// Relief érodé, s'il y en a un.
@@ -362,6 +394,14 @@ impl WorldGen {
         &self.params
     }
 
+    /// Comme [`Self::distance_to_play_area_cm`], bordure montagneuse exclue.
+    fn distance_to_core_cm(&self, x_cm: i64, y_cm: i64) -> i64 {
+        let rim = self.params.rim_m * 100;
+        let dx = (-x_cm).max(x_cm - (self.play_width_cm - rim)).max(0);
+        let dy = (rim - y_cm).max(y_cm - (self.play_height_cm - rim)).max(0);
+        isqrt(dx * dx + dy * dy)
+    }
+
     /// Distance (cm) d'un point au rectangle de la zone jouable (0 dedans).
     #[must_use]
     pub fn distance_to_play_area_cm(&self, x_cm: i64, y_cm: i64) -> i64 {
@@ -380,7 +420,7 @@ impl WorldGen {
     pub(crate) fn formula_cm(&self, x_cm: i64, y_cm: i64) -> i32 {
         let p = &self.params;
         let seed = p.seed;
-        let outside = self.distance_to_play_area_cm(x_cm, y_cm);
+        let outside = self.distance_to_core_cm(x_cm, y_cm);
 
         // Déformation du domaine : les formes s'étirent et se tordent comme un
         // relief érodé, au lieu de suivre la grille du bruit.
@@ -582,12 +622,10 @@ impl WorldGen {
     /// Dimensions nulles.
     pub fn terrain(&self, width: u32, height: u32, tile_size_m: i32) -> Result<Terrain, TerrainError> {
         let tile_cm = i64::from(tile_size_m) * 100;
-        let mut heights = Vec::with_capacity(width as usize * height as usize);
-        for y in 0..i64::from(height) {
-            for x in 0..i64::from(width) {
-                heights.push(self.altitude_cm(x * tile_cm + tile_cm / 2, y * tile_cm + tile_cm / 2));
-            }
-        }
+        let heights = crate::relief::parallel(width as usize * height as usize, |i| {
+            let (x, y) = ((i % width as usize) as i64, (i / width as usize) as i64);
+            self.altitude_cm(x * tile_cm + tile_cm / 2, y * tile_cm + tile_cm / 2)
+        });
         Terrain::from_heights(width, height, heights)
     }
 }
@@ -963,6 +1001,28 @@ mod tests {
                 assert!(highest > 0);
             }
         }
+    }
+
+    #[test]
+    fn large_maps_keep_their_promise() {
+        std::thread::scope(|scope| {
+            for map in MapType::ALL {
+                scope.spawn(move || {
+                    let params = WorldGenParams::large_map(map, 7);
+                    let g = WorldGen::new(params, 8_192, 8_192);
+                    let least = params.erosion.unwrap().min_buildable_percent;
+                    assert!(g.relief().unwrap().buildable_percent((819_200, 819_200)) >= least, "{map:?}");
+                    assert!(g.relief().unwrap().tributaries().len() >= 4, "{map:?}");
+                    // L'ébauche montre la même forme que la carte finie.
+                    let draft = WorldGen::draft(params, 8_192, 8_192);
+                    let same = (0..400).filter(|k| {
+                        let p = (k % 20 * 40_000 + 20_000, k / 20 * 40_000 + 20_000);
+                        (g.altitude_cm(p.0, p.1) > 0) == (draft.altitude_cm(p.0, p.1) > 0)
+                    });
+                    assert!(same.count() > 370, "{map:?}");
+                });
+            }
+        });
     }
 
     #[test]

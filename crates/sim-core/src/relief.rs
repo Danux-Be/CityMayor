@@ -157,12 +157,25 @@ impl Relief {
             work.pass(params.gully);
         }
         let mut tributaries: Vec<[(i64, i64); 2]> = Vec::new();
+        // Un drainage par affluent, ou par lot d'affluents s'il en faut beaucoup.
+        let batch = params.tributaries.div_ceil(4).max(1);
         while tributaries.len() < params.tributaries {
             work.route();
-            let Some(path) = work.stream(world.seed(), &tributaries, play) else { break };
-            work.carve(&path);
-            let (Some(a), Some(b)) = (path.first(), path.last()) else { break };
-            tributaries.push([*a, *b]);
+            let water = work.water_bodies();
+            let upstream = work.upstream();
+            let mut found = Vec::new();
+            while found.len() < batch && tributaries.len() < params.tributaries {
+                let Some(path) = work.stream(world.seed(), &tributaries, play, &water, &upstream) else { break };
+                let (Some(a), Some(b)) = (path.first(), path.last()) else { break };
+                tributaries.push([*a, *b]);
+                found.push(path);
+            }
+            for path in &found {
+                work.carve(path);
+            }
+            if found.is_empty() {
+                break;
+            }
         }
         for _ in params.gully.passes / 2..params.gully.passes {
             work.pass(params.gully);
@@ -176,6 +189,66 @@ impl Relief {
             .collect();
         Self { origin_cm: work.origin, width: work.width, height: work.height, heights, tributaries }
     }
+}
+
+/// File de priorité de l'inondation : les niveaux sortis ne font que monter,
+/// donc seul le seau courant est trié. Même ordre (niveau, puis indice) qu'un
+/// tas unique, plusieurs fois plus vite sur une grande carte.
+struct Flood {
+    floor: i64,
+    current: usize,
+    heap: BinaryHeap<Reverse<(i64, u32)>>,
+    later: Vec<Vec<(i64, u32)>>,
+}
+
+impl Flood {
+    /// Hauteur d'un seau (cm × 256) : 16 cm.
+    const STEP: i64 = 4_096;
+
+    fn new(floor: i64) -> Self {
+        Self { floor, current: 0, heap: BinaryHeap::new(), later: Vec::new() }
+    }
+
+    fn push(&mut self, level: i64, cell: u32) {
+        let bucket = ((level - self.floor) / Self::STEP) as usize;
+        if bucket <= self.current {
+            self.heap.push(Reverse((level, cell)));
+            return;
+        }
+        if self.later.len() <= bucket {
+            self.later.resize_with(bucket + 1, Vec::new);
+        }
+        self.later[bucket].push((level, cell));
+    }
+
+    fn pop(&mut self) -> Option<(i64, u32)> {
+        loop {
+            if let Some(Reverse(next)) = self.heap.pop() {
+                return Some(next);
+            }
+            self.current += 1;
+            let bucket = self.later.get_mut(self.current)?;
+            self.heap = std::mem::take(bucket).into_iter().map(Reverse).collect();
+        }
+    }
+}
+
+/// Répartit un calcul pur entre fils d'exécution, sans changer le résultat.
+pub(crate) fn parallel<T: Copy + Send + Default>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let mut out = vec![T::default(); n];
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(16);
+    let chunk = n.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (k, part) in out.chunks_mut(chunk).enumerate() {
+            let f = &f;
+            scope.spawn(move || {
+                for (j, v) in part.iter_mut().enumerate() {
+                    *v = f(k * chunk + j);
+                }
+            });
+        }
+    });
+    out
 }
 
 /// Grille en cours de calcul.
@@ -213,32 +286,19 @@ impl Work {
                 smoothstep(0, BLEND_M * 100, edge)
             })
             .collect();
-        work.soft = (0..work.weight.len())
-            .map(|i| {
-                let (x, y) = work.position(i);
-                mul(work.weight[i], ONE - world.bank_hold_q16(x, y))
-            })
-            .collect();
+        work.soft = parallel(work.weight.len(), |i| {
+            let (x, y) = work.position(i);
+            mul(work.weight[i], ONE - world.bank_hold_q16(x, y))
+        });
         work
     }
 
-    /// La formule (cm) à chaque nœud ; fonction pure, donc répartie entre
-    /// fils d'exécution sans changer le résultat.
+    /// La formule (cm) à chaque nœud.
     fn sample(&self, world: &WorldGen) -> Vec<i64> {
-        let mut out = vec![0i64; (self.width * self.height) as usize];
-        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(16);
-        let chunk = out.len().div_ceil(threads).max(1);
-        std::thread::scope(|scope| {
-            for (k, part) in out.chunks_mut(chunk).enumerate() {
-                scope.spawn(move || {
-                    for (j, h) in part.iter_mut().enumerate() {
-                        let (x, y) = self.position(k * chunk + j);
-                        *h = i64::from(world.formula_cm(x, y));
-                    }
-                });
-            }
-        });
-        out
+        parallel((self.width * self.height) as usize, |i| {
+            let (x, y) = self.position(i);
+            i64::from(world.formula_cm(x, y))
+        })
     }
 
     /// Vallées : érosion forte sur une grille large, dont seul l'abaissement
@@ -305,16 +365,17 @@ impl Work {
     fn route(&mut self) {
         let n = self.h.len();
         let mut filled = vec![i64::MAX; n];
-        let mut heap = BinaryHeap::new();
+        let floor = self.h.iter().copied().min().unwrap_or(0);
+        let mut heap = Flood::new(floor);
         self.order.clear();
         self.receiver = (0..n as u32).collect();
         for i in 0..n {
             if self.h[i] <= 0 || self.is_border(i) {
                 filled[i] = self.h[i];
-                heap.push(Reverse((self.h[i], i as u32)));
+                heap.push(self.h[i], i as u32);
             }
         }
-        while let Some(Reverse((level, i))) = heap.pop() {
+        while let Some((level, i)) = heap.pop() {
             self.order.push(i);
             let i = i as usize;
             let mut open = [0usize; 8];
@@ -328,7 +389,7 @@ impl Work {
             for &k in &open[..count] {
                 // Une pente infime garde tout plat drainé.
                 filled[k] = self.h[k].max(level + 1);
-                heap.push(Reverse((filled[k], k as u32)));
+                heap.push(filled[k], k as u32);
             }
         }
         self.area = vec![1; n];
@@ -385,9 +446,8 @@ impl Work {
         }
     }
 
-    /// Tracé (cm, de l'embouchure à la source) du meilleur affluent restant.
-    fn stream(&self, seed: u64, taken: &[[(i64, i64); 2]], play: (i64, i64)) -> Option<Vec<(i64, i64)>> {
-        // Amont principal de chaque cellule.
+    /// Amont principal de chaque cellule.
+    fn upstream(&self) -> Vec<u32> {
         let mut upstream: Vec<u32> = (0..self.h.len() as u32).collect();
         for &i in &self.order {
             let r = self.receiver[i as usize];
@@ -396,11 +456,15 @@ impl Work {
                 upstream[r as usize] = i;
             }
         }
+        upstream
+    }
+
+    /// Tracé (cm, de l'embouchure à la source) du meilleur affluent restant.
+    fn stream(&self, seed: u64, taken: &[[(i64, i64); 2]], play: (i64, i64), water: &[usize], upstream: &[u32]) -> Option<Vec<(i64, i64)>> {
         let in_play = |i: usize| {
             let (x, y) = self.position(i);
             x >= 0 && y >= 0 && x <= play.0 && y <= play.1
         };
-        let water = self.water_bodies();
         let mut mouths: Vec<(i64, u32)> = (0..self.h.len())
             .filter(|&i| {
                 let r = self.receiver[i] as usize;
