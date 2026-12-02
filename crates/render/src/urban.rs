@@ -633,6 +633,15 @@ impl Lot {
     pub fn depth(&self) -> f32 {
         self.back + self.ahead
     }
+
+    /// Le point du plan est-il sur la parcelle ?
+    #[must_use]
+    pub fn contains(&self, x: f32, z: f32) -> bool {
+        let (dx, dz) = (x - self.center[0], z - self.center[1]);
+        let r = dx * self.right[0] + dz * self.right[1];
+        let f = dx * self.front[0] + dz * self.front[1];
+        r.abs() <= self.half_width && (-self.back..=self.ahead).contains(&f)
+    }
 }
 
 /// Rangs de tuiles zonées qu'une parcelle peut annexer derrière elle.
@@ -1920,6 +1929,11 @@ pub fn service_tree_spots(world: &World) -> Vec<TreeSpot> {
 /// Tous les bâtiments dont la tuile est dans `[x0, x1) × [y0, y1)`.
 #[must_use]
 pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32, y1: u32, far: bool) -> UrbanMesh {
+    buildings_and_solids(world, roads, [x0, y0, x1, y1], far, None)
+}
+
+/// Comme [`buildings_in`] ; note aussi dans `solids` ce qui arrête la caméra.
+pub fn buildings_and_solids(world: &World, roads: &RoadIndex, [x0, y0, x1, y1]: [u32; 4], far: bool, mut solids: Option<&mut crate::camera::SolidPatch>) -> UrbanMesh {
     let grid = world.zoning().grid();
     let mut mesh = UrbanMesh::default();
     for y in y0..y1.min(grid.height()) {
@@ -1928,14 +1942,24 @@ pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32,
             // Un bâtiment large est dessiné par sa première tuile.
             if let Some(mut site) = site_for(world, roads, tile).filter(|s| s.tiles[0] == tile) {
                 site.lot.far = far;
+                let from = mesh.indices.len();
                 push_building(world, &mut mesh, &site.lot, site.kind, site.capacity, site.stage, site.within);
+                if let Some(solids) = solids.as_deref_mut() {
+                    // Chantier : la flèche de la grue déborde de la parcelle.
+                    let (lot, works) = (&site.lot, site.stage != ConstructionStage::Complete);
+                    solids.add(&mesh, from, |x, z| !works || lot.contains(x, z));
+                }
             }
         }
     }
     for service in world.services() {
         let (x, y) = service_home(world, service);
         if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
+            let from = mesh.indices.len();
             push_service(world, &mut mesh, service, far);
+            if let Some(solids) = solids.as_deref_mut() {
+                solids.add(&mesh, from, |_, _| true);
+            }
         }
     }
     mesh
