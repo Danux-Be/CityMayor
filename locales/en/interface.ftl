@@ -31,7 +31,7 @@ hud-speed-label-pause = II
 hud-speed-label-normal = 1×
 hud-speed-label-fast = 2×
 hud-speed-label-fastest = 3×
-hud-help = Right-drag: rotate · Middle-drag: pan · Wheel: zoom · Space: pause · Esc: cancel
+hud-help = Right-drag: rotate · Middle-drag: pan · Wheel: zoom · Space: pause · Ctrl+Z: undo · Esc: cancel
 
 ## Tools
 
@@ -39,6 +39,22 @@ tool-roads = Roads
 tool-roundabout = Roundabout
 tool-zoning = Zoning
 tool-bulldoze = Bulldoze
+tool-terrain = Terrain
+terrain-raise = Raise
+terrain-lower = Lower
+terrain-level = Level
+terrain-smooth = Smooth
+terrain-slope = Slope
+terrain-size = { $meters } m
+terrain-strength-low = Gentle
+terrain-strength-medium = Medium
+terrain-strength-high = Strong
+terrain-contours = Contour lines
+terrain-undo = Undo
+terrain-details = { $name } · { $altitude } m
+terrain-cost = { $volume } m³ · { $cost }
+terrain-grade = Grade { $grade }% (max { $max }%)
+terrain-locked = Red areas are locked: buildings, their street, map edge.
 tool-straight = Straight
 tool-curved = Curved
 tool-roundabout-small = Small
@@ -54,6 +70,11 @@ tool-hint-roundabout = Click to place the roundabout.
 tool-hint-zone = Drag to paint the zone.
 tool-hint-bulldoze = Click a road, or drag over buildings.
 
+tool-hint-terrain = Hold to shape the ground. Right-click to cancel.
+tool-hint-level = Hold to bring the ground to the height where you started.
+tool-hint-slope-start = Press where the slope starts, then drag.
+tool-hint-slope-end = Release where the slope ends. Right-click to cancel.
+
 tool-error-too-short = Too short.
 tool-error-water = Roads can't cross water yet.
 
@@ -67,6 +88,7 @@ budget-residential-tax = Residential taxes
 budget-business-tax = Business taxes
 budget-road-upkeep = Road upkeep
 budget-building-upkeep = Building upkeep
+budget-works = Terrain works
 budget-net = Balance
 budget-last-month = Last month
 budget-tax-residential = Residential tax rate

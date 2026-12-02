@@ -28,6 +28,7 @@
 //! - **Overlays** : un seul shader de surface, un sampler de la couche choisie
 //!   (`World::overlay_cell`), donc zéro duplication de géométrie.
 
+pub mod contours;
 pub mod daylight;
 pub mod nature;
 pub mod profile;

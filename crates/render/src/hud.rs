@@ -15,6 +15,7 @@ use std::collections::VecDeque;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource, FontWeight};
 use bevy::ui::{ComputedNode, UiGlobalTransform};
@@ -22,12 +23,13 @@ use bevy::ui::{ComputedNode, UiGlobalTransform};
 use city_ui::text;
 use city_ui::tools::{Ghost, Tool, ToolController, ROUNDABOUT_RADII_M};
 use city_ui::Arg;
-use sim_core::{Command, Fixed, Overlay, RoadSpec, SegmentId, TileId, World, ZoneType};
+use sim_core::terraform::BRUSH_RADII_M;
+use sim_core::{BrushKind, Command, Fixed, Overlay, RoadSpec, SegmentId, TerrainPlan, TerrainStroke, TileId, World, ZoneType};
 
 use crate::nature::ground_altitude_m;
 use crate::scene::RoadStrip;
 use crate::viewer::{urban_mesh_public, Sim, Texts};
-use crate::{roads, urban};
+use crate::{contours, roads, urban};
 
 /// Police de l'interface (Inter, OFL — `assets/fonts`).
 pub(crate) const FONT_TTF: &[u8] = include_bytes!("../assets/fonts/InterVariable.ttf");
@@ -77,6 +79,7 @@ impl Plugin for HudPlugin {
                     update_tooltip,
                     update_panels,
                     update_overlay,
+                    update_contours,
                 )
                     .chain()
                     .run_if(in_state(crate::screens::AppState::InGame)),
@@ -85,7 +88,7 @@ impl Plugin for HudPlugin {
 }
 
 /// Outil courant.
-#[derive(Resource, Default, Debug)]
+#[derive(Resource, Debug)]
 pub struct Tools {
     pub controller: ToolController,
     /// Catégorie dont le sous-menu est ouvert.
@@ -99,11 +102,38 @@ pub struct Tools {
     ghost: Option<Ghost>,
     /// Vue d'information affichée sur le sol.
     overlay: Option<Overlay>,
+    /// Terrassement : outil, indices de rayon et de force, courbes de niveau.
+    brush: BrushKind,
+    brush_size: usize,
+    brush_strength: usize,
+    contours: bool,
     budget_open: bool,
     /// Bâtiment ou route dont le panneau d'infos est ouvert.
     selected: Option<Selected>,
     /// Position du curseur à l'appui du bouton gauche (clic ou glisser ?).
     press_at: Option<Vec2>,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            controller: ToolController::default(),
+            open: None,
+            road: 0,
+            curved: false,
+            roundabout: 0,
+            cursor: None,
+            ghost: None,
+            overlay: None,
+            brush: BrushKind::Raise,
+            brush_size: 1,
+            brush_strength: 1,
+            contours: true,
+            budget_open: false,
+            selected: None,
+            press_at: None,
+        }
+    }
 }
 
 /// Objet inspecté.
@@ -121,7 +151,7 @@ enum PanelKind {
 }
 
 /// Lignes par panneau.
-const PANEL_ROWS: usize = 8;
+const PANEL_ROWS: usize = 9;
 
 #[derive(Component)]
 struct PanelRoot(PanelKind);
@@ -153,6 +183,10 @@ struct LegendSwatch(usize);
 #[derive(Component)]
 struct OverlayMesh;
 
+/// Courbes de niveau posées sur le relief.
+#[derive(Component)]
+struct ContourMesh;
+
 /// Le curseur est-il sur un panneau (le clic n'atteint pas le monde) ?
 #[derive(Resource, Default, Debug)]
 pub struct PointerOverHud(pub bool);
@@ -176,6 +210,7 @@ enum Category {
     Roundabout,
     Zoning,
     Bulldoze,
+    Terrain,
     InfoViews,
 }
 
@@ -187,6 +222,11 @@ enum Action {
     Curved(bool),
     Roundabout(usize),
     Zone(ZoneType),
+    Brush(BrushKind),
+    BrushSize(usize),
+    BrushStrength(usize),
+    Contours,
+    Undo,
     Overlay(Option<Overlay>),
     ToggleBudget,
     /// Taux (0 : habitants, 1 : entreprises), variation en points.
@@ -236,6 +276,8 @@ struct GhostMaterials {
     invalid: Handle<StandardMaterial>,
     zones: [Handle<StandardMaterial>; 4],
     bulldoze: Handle<StandardMaterial>,
+    /// Couleur portée par les sommets.
+    terrain: Handle<StandardMaterial>,
 }
 
 fn font(font: &HudFont, size: f32, weight: u16) -> TextFont {
@@ -283,6 +325,14 @@ fn setup_hud(
             ghost_material(&mut materials, [1.0, 0.8, 0.2]),
         ],
         bulldoze: ghost_material(&mut materials, [1.0, 0.25, 0.2]),
+        terrain: materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            depth_bias: 1.0e9,
+            ..default()
+        }),
     });
     commands.spawn((
         GhostMesh,
@@ -408,6 +458,20 @@ fn setup_hud(
             spawn_button(p, &hud_font, t(key), Action::Roundabout(i), 0.0);
         }
     });
+    sub(&mut commands, Category::Terrain, &|p| {
+        for kind in BrushKind::ALL {
+            spawn_button(p, &hud_font, t(kind.message_key()), Action::Brush(kind), 0.0);
+        }
+        for (i, radius) in BRUSH_RADII_M.iter().enumerate() {
+            let label = texts.format("terrain-size", &[("meters", Arg::from(u32::from(*radius) * 2))]);
+            spawn_button(p, &hud_font, label, Action::BrushSize(i), 0.0);
+        }
+        for (i, key) in ["terrain-strength-low", "terrain-strength-medium", "terrain-strength-high"].iter().enumerate() {
+            spawn_button(p, &hud_font, t(key), Action::BrushStrength(i), 0.0);
+        }
+        spawn_button(p, &hud_font, t("terrain-contours"), Action::Contours, 0.0);
+        spawn_button(p, &hud_font, t("terrain-undo"), Action::Undo, 0.0);
+    });
     sub(&mut commands, Category::InfoViews, &|p| {
         for overlay in Overlay::ALL.into_iter().filter(|o| o.is_implemented()) {
             spawn_button(p, &hud_font, t(overlay.message_key()), Action::Overlay(Some(overlay)), 0.0);
@@ -448,6 +512,7 @@ fn setup_hud(
                     (Category::Roundabout, "tool-roundabout"),
                     (Category::Zoning, "tool-zoning"),
                     (Category::Bulldoze, "tool-bulldoze"),
+                    (Category::Terrain, "tool-terrain"),
                     (Category::InfoViews, "tool-info-views"),
                 ] {
                     spawn_button(bar, &hud_font, t(key), Action::Category(category), 118.0);
@@ -578,6 +643,22 @@ fn setup_hud(
         Visibility::Hidden,
         NoFrustumCulling,
     ));
+    commands.spawn((
+        ContourMesh,
+        Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            // Lisibles à travers les arbres.
+            depth_bias: 1.0e9,
+            cull_mode: None,
+            ..default()
+        })),
+        Transform::default(),
+        Visibility::Hidden,
+        NoFrustumCulling,
+    ));
     drop(hud_font);
 }
 
@@ -677,9 +758,13 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Curved(c) => matches!(tools.controller.tool, Tool::Road { .. }) && tools.curved == c,
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
         Action::Zone(z) => tools.controller.tool == Tool::Zone(z),
+        Action::Brush(k) => matches!(tools.controller.tool, Tool::Terrain { .. }) && tools.brush == k,
+        Action::BrushSize(i) => tools.brush_size == i,
+        Action::BrushStrength(i) => tools.brush_strength == i,
+        Action::Contours => tools.contours,
         Action::Overlay(o) => tools.overlay == o,
         Action::ToggleBudget => tools.budget_open,
-        Action::Tax(..) | Action::CloseInfo => false,
+        Action::Tax(..) | Action::CloseInfo | Action::Undo => false,
     }
 }
 
@@ -704,6 +789,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 Category::Roundabout => Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[tools.roundabout] },
                 Category::Zoning => Tool::Zone(ZoneType::Residential),
                 Category::Bulldoze => Tool::Bulldoze,
+                Category::Terrain => terrain_tool(tools),
             };
             tools.controller.set_tool(tool);
         }
@@ -722,6 +808,23 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             tools.controller.set_tool(Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[i] });
         }
         Action::Zone(z) => tools.controller.set_tool(Tool::Zone(z)),
+        Action::Brush(k) => {
+            tools.brush = k;
+            let tool = terrain_tool(tools);
+            tools.controller.set_tool(tool);
+        }
+        Action::BrushSize(i) => {
+            tools.brush_size = i;
+            let tool = terrain_tool(tools);
+            tools.controller.set_tool(tool);
+        }
+        Action::BrushStrength(i) => {
+            tools.brush_strength = i;
+            let tool = terrain_tool(tools);
+            tools.controller.set_tool(tool);
+        }
+        Action::Contours => tools.contours = !tools.contours,
+        Action::Undo => sim.world.queue(Command::Undo),
         Action::Overlay(o) => tools.overlay = o,
         Action::ToggleBudget => tools.budget_open = !tools.budget_open,
         Action::Tax(index, delta) => {
@@ -731,6 +834,10 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         }
         Action::CloseInfo => tools.selected = None,
     }
+}
+
+fn terrain_tool(tools: &Tools) -> Tool {
+    Tool::Terrain { kind: tools.brush, radius_m: BRUSH_RADII_M[tools.brush_size], strength: tools.brush_strength as u8 }
 }
 
 fn road_tool(tools: &Tools) -> Tool {
@@ -771,7 +878,7 @@ fn hud_buttons(
     }
 }
 
-fn hud_keys(keys: Res<ButtonInput<KeyCode>>, mut sim: ResMut<Sim>, mut tools: ResMut<Tools>, mut pause: ResMut<crate::screens::PauseMenu>) {
+fn hud_keys(keys: Res<ButtonInput<KeyCode>>, letters: Res<ButtonInput<Key>>, mut sim: ResMut<Sim>, mut tools: ResMut<Tools>, mut pause: ResMut<crate::screens::PauseMenu>) {
     // Échap : d'abord annuler le geste, l'outil, le sous-menu ; sinon pause.
     if keys.just_pressed(KeyCode::Escape) {
         let busy = pause.open || tools.controller.tool != Tool::Select || tools.open.is_some() || tools.selected.is_some();
@@ -786,6 +893,11 @@ fn hud_keys(keys: Res<ButtonInput<KeyCode>>, mut sim: ResMut<Sim>, mut tools: Re
     }
     if pause.open {
         return;
+    }
+    // Touche logique : le Z est ailleurs sur un clavier AZERTY.
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    if ctrl && letters.just_pressed(Key::Character("z".into())) {
+        sim.world.queue(Command::Undo);
     }
     if keys.just_pressed(KeyCode::Space) {
         sim.speed = if sim.speed == 0 { sim.resume_speed.max(1) } else { 0 };
@@ -860,6 +972,7 @@ fn tool_input(
     mut right_drag: Local<f32>,
     motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
     test: Res<ToolTest>,
+    time: Res<Time>,
 ) {
     if test.active {
         return;
@@ -916,6 +1029,9 @@ fn tool_input(
     if mouse.just_pressed(MouseButton::Left) {
         tools.controller.press(ground);
     }
+    if mouse.pressed(MouseButton::Left) {
+        tools.controller.drag(ground, time.delta_secs());
+    }
     if mouse.just_released(MouseButton::Left) {
         let world = &sim.world;
         let commands = tools.controller.release(world, ground);
@@ -959,6 +1075,7 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     (texts.text("budget-business-tax"), signed(estimate.business_tax_cents)),
                     (texts.text("budget-road-upkeep"), signed(-estimate.road_upkeep_cents)),
                     (texts.text("budget-building-upkeep"), signed(-estimate.building_upkeep_cents)),
+                    (texts.text("budget-works"), signed(-estimate.works_cents)),
                     (texts.text("budget-net"), signed(estimate.net_cents())),
                     (texts.text("budget-last-month"), signed(last.net_cents())),
                 ],
@@ -1222,6 +1339,130 @@ fn update_overlay(
     *visibility = Visibility::Visible;
 }
 
+/// Courbes de niveau, quand l'outil terrain est ouvert : refaites quand le
+/// relief change.
+fn update_contours(
+    tools: Res<Tools>,
+    sim: Res<Sim>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut target: Query<(&Mesh3d, &mut Visibility), With<ContourMesh>>,
+    mut built: Local<Option<u32>>,
+) {
+    let Ok((mesh, mut visibility)) = target.single_mut() else { return };
+    if !(tools.contours && tools.open == Some(Category::Terrain)) {
+        visibility.set_if_neq(Visibility::Hidden);
+        *built = None;
+        return;
+    }
+    visibility.set_if_neq(Visibility::Visible);
+    let revision = sim.world.terrain_revision();
+    if *built == Some(revision) {
+        return;
+    }
+    *built = Some(revision);
+    let terrain = sim.world.terrain();
+    let height = |x: u32, y: u32| terrain.heights().get_xy(x, y).map_or(0.0, |cm| *cm as f32 / 100.0);
+    let tile = sim.world.config().tile_size_m as f32;
+    let lines = contours::contours(height, [0, terrain.width() - 1], [0, terrain.height() - 1], tile);
+    let mut data = urban::UrbanMesh::default();
+    contours::ribbons(&lines, 0.25, &mut data.positions, &mut data.colors, &mut data.indices);
+    fill_flat(&mut data);
+    if let Some(mut target) = meshes.get_mut(&mesh.0) {
+        *target = urban_mesh_public(data);
+    }
+}
+
+/// Normales et UV neutres d'un maillage coloré par sommet, sans éclairage.
+fn fill_flat(data: &mut urban::UrbanMesh) {
+    data.normals = vec![[0.0, 1.0, 0.0]; data.positions.len()];
+    data.uvs = vec![[0.0, 0.0]; data.positions.len()];
+}
+
+/// Aperçu d'un terrassement : le relief obtenu (remblai orange, déblai bleu,
+/// verrous rouges), ses courbes de niveau et le cercle du pinceau.
+fn terrain_ghost(world: &World, center: [f32; 2], stroke: &TerrainStroke, plan: &TerrainPlan, valid: bool) -> urban::UrbanMesh {
+    let mut data = urban::UrbanMesh::default();
+    let heights = world.terrain().heights();
+    let (w, h) = (heights.width(), heights.height());
+    let tile = world.config().tile_size_m as f32;
+    let after: std::collections::HashMap<u32, i32> = plan.changes.iter().map(|c| (c.tile.raw(), c.after)).collect();
+    let locked: std::collections::HashSet<u32> = plan.locked.iter().map(|t| t.raw()).collect();
+    let height = |x: u32, y: u32| {
+        let natural = heights.get_xy(x, y).copied().unwrap_or(0);
+        after.get(&(y * w + x)).copied().unwrap_or(natural) as f32 / 100.0
+    };
+    let touched: Vec<(u32, u32)> =
+        plan.changes.iter().map(|c| c.tile).chain(plan.locked.iter().copied()).filter_map(|t| heights.xy(t)).collect();
+    if let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
+        touched.iter().map(|t| t.0).min(),
+        touched.iter().map(|t| t.0).max(),
+        touched.iter().map(|t| t.1).min(),
+        touched.iter().map(|t| t.1).max(),
+    ) {
+        let (x0, y0) = (x0.saturating_sub(1), y0.saturating_sub(1));
+        let (x1, y1) = ((x1 + 1).min(w - 1), (y1 + 1).min(h - 1));
+        let width = x1 - x0 + 1;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let id = y * w + x;
+                let natural = heights.get_xy(x, y).copied().unwrap_or(0) as f32 / 100.0;
+                let delta = height(x, y) - natural;
+                let strength = (delta.abs() / 2.0).min(1.0) * 0.35 + 0.2;
+                let color = if locked.contains(&id) {
+                    [1.0, 0.15, 0.1, 0.4]
+                } else if delta == 0.0 {
+                    [1.0, 1.0, 1.0, 0.0]
+                } else if !valid {
+                    [1.0, 0.25, 0.2, strength]
+                } else if delta > 0.0 {
+                    [1.0, 0.6, 0.15, strength]
+                } else {
+                    [0.2, 0.55, 1.0, strength]
+                };
+                data.positions.push([(x as f32 + 0.5) * tile, height(x, y) + 0.3, (y as f32 + 0.5) * tile]);
+                data.colors.push(color);
+            }
+        }
+        for j in 0..y1 - y0 {
+            for i in 0..x1 - x0 {
+                let a = j * width + i;
+                let (b, c, d) = (a + 1, a + width, a + width + 1);
+                data.indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+        // Courbes seulement là où le relief change.
+        let lines: Vec<contours::Contour> = contours::contours(height, [x0, x1], [y0, y1], tile)
+            .into_iter()
+            .filter(|l| {
+                let (x, y) = ((l.from[0] / tile - 0.5).round() as u32, (l.from[2] / tile - 0.5).round() as u32);
+                after.contains_key(&(y * w + x))
+            })
+            .collect();
+        contours::ribbons(&lines, 0.45, &mut data.positions, &mut data.colors, &mut data.indices);
+    }
+    // Cercle du pinceau, sur le sol actuel (pente : aussi au départ).
+    let first = stroke.points.first().map(|p| [p.x.to_f32(), p.y.to_f32()]);
+    let circles = [Some(center), first.filter(|_| stroke.kind == BrushKind::Slope)];
+    for c in circles.into_iter().flatten() {
+        let base = data.positions.len() as u32;
+        const N: u32 = 64;
+        for k in 0..=N {
+            let a = k as f32 / N as f32 * std::f32::consts::TAU;
+            for r in [f32::from(stroke.radius_m) - 0.5, f32::from(stroke.radius_m) + 0.5] {
+                let (x, z) = (c[0] + r * a.cos(), c[1] + r * a.sin());
+                data.positions.push([x, ground_altitude_m(world, x, z) + 0.5, z]);
+                data.colors.push(if valid { [1.0, 1.0, 1.0, 0.9] } else { [1.0, 0.3, 0.25, 0.9] });
+            }
+        }
+        for k in 0..N {
+            let a = base + k * 2;
+            data.indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+        }
+    }
+    fill_flat(&mut data);
+    data
+}
+
 /// Ruban de route fantôme le long d'une courbe (m), au-dessus du sol.
 fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f32; 2], spec: RoadSpec) -> RoadStrip {
     let c0 = [from[0] + fh[0], from[1] + fh[1]];
@@ -1319,6 +1560,11 @@ fn update_ghost(
             };
             (data, handle)
         }
+        Some(Ghost::Terrain { center, stroke, plan, validity }) => {
+            // Pente pas encore tracée : rien à signaler en rouge.
+            let waiting = stroke.kind == BrushKind::Slope && stroke.points.len() < 2;
+            (terrain_ghost(world, *center, stroke, plan, waiting || validity.is_ok()), materials.terrain.clone())
+        }
         Some(Ghost::RoadTarget { segment }) => {
             let strips: Vec<RoadStrip> = crate::scene::roads(world)
                 .into_iter()
@@ -1410,6 +1656,7 @@ fn update_tooltip(
     windows: Query<&Window>,
     tools: Res<Tools>,
     texts: Res<Texts>,
+    sim: Res<Sim>,
     over: Res<PointerOverHud>,
     mut tooltip: Query<(&mut Text, &mut TextColor, &mut Node), With<Tooltip>>,
 ) {
@@ -1432,6 +1679,36 @@ fn update_tooltip(
             }
         }
         Some(Ghost::Roundabout { validity: Err(key), .. }) => (texts.text(key), true),
+        Some(Ghost::Terrain { center, stroke, plan, validity }) => {
+            let altitude = sim.world.altitude_at(city_ui::tools::point(*center)).to_f32();
+            let mut lines = vec![texts.format(
+                "terrain-details",
+                &[("name", Arg::from(texts.text(stroke.kind.message_key()))), ("altitude", Arg::from((f64::from(altitude) * 10.0).round() / 10.0))],
+            )];
+            if stroke.kind == BrushKind::Slope && stroke.points.len() > 1 {
+                let max = sim_core::terraform::SLOPE_MAX_PERCENT[usize::from(stroke.strength).min(2)];
+                lines.push(texts.format(
+                    "terrain-grade",
+                    &[("grade", Arg::from(f64::from(plan.grade_permille) / 10.0)), ("max", Arg::from(max))],
+                ));
+            }
+            if !plan.changes.is_empty() {
+                lines.push(texts.format(
+                    "terrain-cost",
+                    &[("volume", Arg::from(text::number(&texts, plan.volume_m3))), ("cost", Arg::from(text::money(&texts, plan.cost_cents)))],
+                ));
+            }
+            if !plan.locked.is_empty() {
+                lines.push(texts.text("terrain-locked"));
+            }
+            // Pente : sans trajet, ce n'est pas encore une erreur.
+            let waiting = stroke.kind == BrushKind::Slope && stroke.points.len() < 2;
+            match validity {
+                Err(error) if !waiting => lines.push(texts.text(error.message_key())),
+                _ => lines.push(hint),
+            }
+            (lines.join("\n"), validity.is_err() && !waiting)
+        }
         _ => (hint, false),
     };
     if text.0 != message {
@@ -1497,6 +1774,7 @@ fn tool_test_panels(step: usize) -> TestPanels {
 fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
     let road = Tool::Road { spec: RoadSpec::TWO_WAY, curved: false };
     let curve = Tool::Road { spec: RoadSpec::BOULEVARD, curved: true };
+    let brush = |kind| Tool::Terrain { kind, radius_m: BRUSH_RADII_M[1], strength: 2 };
     let p = |dx: f32, dz: f32| [TEST_X + dx, TEST_Z + dz];
     vec![
         ("1-route-fantome", road, vec![(true, true, p(-100.0, 0.0)), (false, false, p(100.0, 0.0))]),
@@ -1509,6 +1787,17 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("8-vue-valeur-fonciere", Tool::Select, vec![]),
         ("9-infos-batiment", Tool::Select, vec![]),
         ("10-vue-trafic", Tool::Select, vec![]),
+        // Terrassement : fantôme puis résultat, rue habitée comprise.
+        ("11-terrain-monter-fantome", brush(BrushKind::Raise), vec![(true, false, p(-60.0, 60.0)), (false, false, p(-60.0, 60.0)), (false, false, p(60.0, 60.0))]),
+        ("12-terrain-monte", brush(BrushKind::Raise), vec![(false, true, p(60.0, 60.0))]),
+        ("13-terrain-verrous", brush(BrushKind::Raise), vec![(true, false, p(0.0, -100.0)), (false, false, p(0.0, -100.0))]),
+        ("14-terrain-baisse", brush(BrushKind::Lower), vec![(true, false, p(120.0, 110.0)), (false, false, p(120.0, 110.0)), (false, true, p(120.0, 110.0))]),
+        ("15-terrain-pente-fantome", brush(BrushKind::Slope), vec![(true, false, p(-60.0, 140.0)), (false, false, p(-60.0, 66.0))]),
+        ("16-terrain-pente", brush(BrushKind::Slope), vec![(false, true, p(-60.0, 66.0))]),
+        ("17-terrain-lisse", brush(BrushKind::Smooth), vec![(true, false, p(0.0, 60.0)), (false, false, p(0.0, 60.0)), (false, true, p(30.0, 60.0))]),
+        ("18-terrain-niveau", brush(BrushKind::Level), vec![(true, false, p(-120.0, 60.0)), (false, false, p(-120.0, 60.0)), (false, true, p(-70.0, 60.0))]),
+        ("18b-terrain-route", brush(BrushKind::Raise), vec![(true, false, p(0.0, 0.0)), (false, false, p(0.0, 0.0)), (false, true, p(30.0, 0.0)), (false, false, p(0.0, 170.0))]),
+        ("19-terrain-annule", brush(BrushKind::Raise), vec![(false, false, p(0.0, 150.0))]),
     ]
 }
 
@@ -1539,6 +1828,13 @@ fn tool_test(
         if tools.controller.tool != tool {
             tools.controller.set_tool(tool);
         }
+        // Terrain : sous-menu et courbes ouverts ; dernière étape : annuler.
+        tools.open = matches!(tool, Tool::Terrain { .. }).then_some(Category::Terrain);
+        if name == "19-terrain-annule" {
+            for _ in 0..8 {
+                sim.world.queue(Command::Undo);
+            }
+        }
         let panels = tool_test_panels(test.step);
         tools.budget_open = panels.budget;
         tools.overlay = panels.overlay;
@@ -1565,6 +1861,8 @@ fn tool_test(
             }
             if *press {
                 tools.controller.press(Some(*at));
+            } else if !*release {
+                tools.controller.drag(Some(*at), 0.8);
             }
             if *release {
                 let commands_out = tools.controller.release(&sim.world, Some(*at));

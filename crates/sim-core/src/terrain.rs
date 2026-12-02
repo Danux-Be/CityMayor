@@ -105,6 +105,26 @@ impl Terrain {
         }
     }
 
+    /// Altitude (m) en un point de la zone jouable : bilinéaire entre les
+    /// centres de tuiles, prolongée à plat jusqu'au bord.
+    #[must_use]
+    pub fn altitude_at(&self, p: crate::road::Point, tile_size_m: i32) -> crate::fixed::Fixed {
+        use crate::fixed::{Fixed, FRAC_BITS, ONE_RAW};
+        // Indice (entier, fraction Q16) le long d'un axe de `n` tuiles.
+        let axis = |v: Fixed, n: u32| {
+            let t = v.raw().div_euclid(i64::from(tile_size_m)) - ONE_RAW / 2;
+            let t = t.clamp(0, i64::from(n - 1) << FRAC_BITS);
+            let i = (t >> FRAC_BITS) as u32;
+            (i, (i + 1).min(n - 1), t & (ONE_RAW - 1))
+        };
+        let ((x0, x1, tx), (y0, y1, ty)) = (axis(p.x, self.width()), axis(p.y, self.height()));
+        // Altitudes en Q16 de centimètre.
+        let at = |x: u32, y: u32| i64::from(self.heights.get_xy(x, y).copied().unwrap_or(0)) << FRAC_BITS;
+        let mix = |a: i64, b: i64, t: i64| a + (((b - a) * t) >> FRAC_BITS);
+        let cm = mix(mix(at(x0, y0), at(x1, y0), tx), mix(at(x0, y1), at(x1, y1), tx), ty);
+        Fixed::from_raw(cm.div_euclid(100))
+    }
+
     /// Pente maximale (cm) entre une tuile et ses 4 voisins orthogonaux.
     #[must_use]
     pub fn max_slope_cm(&self, tile: TileId) -> i32 {

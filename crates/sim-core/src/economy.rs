@@ -19,6 +19,8 @@ pub struct BudgetParams {
     pub tax_per_job_cents: i64,
     pub upkeep_per_segment_cents: i64,
     pub upkeep_per_building_cents: i64,
+    /// Prix d'un mètre cube de terre déplacé.
+    pub terraform_cents_per_m3: i64,
 }
 
 impl Default for BudgetParams {
@@ -29,6 +31,7 @@ impl Default for BudgetParams {
             tax_per_job_cents: 600,
             upkeep_per_segment_cents: 150,
             upkeep_per_building_cents: 100,
+            terraform_cents_per_m3: 10,
         }
     }
 }
@@ -48,6 +51,8 @@ pub struct BudgetBreakdown {
     pub business_tax_cents: i64,
     pub road_upkeep_cents: i64,
     pub building_upkeep_cents: i64,
+    /// Travaux déjà payés dans le mois (terrassement), remboursements déduits.
+    pub works_cents: i64,
 }
 
 impl BudgetBreakdown {
@@ -58,7 +63,7 @@ impl BudgetBreakdown {
 
     #[must_use]
     pub const fn expenses_cents(&self) -> i64 {
-        self.road_upkeep_cents.saturating_add(self.building_upkeep_cents)
+        self.road_upkeep_cents.saturating_add(self.building_upkeep_cents).saturating_add(self.works_cents)
     }
 
     #[must_use]
@@ -85,6 +90,8 @@ pub struct Treasury {
     pub tax_percent: [u8; 2],
     /// Détail du dernier mois réglé.
     pub last_breakdown: BudgetBreakdown,
+    /// Travaux payés depuis le début du mois.
+    pub works_cents: i64,
 }
 
 impl Treasury {
@@ -97,12 +104,19 @@ impl Treasury {
             month_count: 0,
             tax_percent: [NEUTRAL_TAX_PERCENT; 2],
             last_breakdown: BudgetBreakdown::default(),
+            works_cents: 0,
         }
     }
 
     /// Fixe les taux (bornés à `MAX_TAX_PERCENT`).
     pub fn set_tax_percent(&mut self, residential: u8, business: u8) {
         self.tax_percent = [residential.min(MAX_TAX_PERCENT), business.min(MAX_TAX_PERCENT)];
+    }
+
+    /// Paie (ou rembourse, si négatif) des travaux, tout de suite.
+    pub fn pay_works(&mut self, cents: i64) {
+        self.funds_cents = self.funds_cents.saturating_sub(cents);
+        self.works_cents = self.works_cents.saturating_add(cents);
     }
 
     /// Budget d'un mois avec la ville telle qu'elle est (estimation affichée
@@ -117,6 +131,7 @@ impl Treasury {
             business_tax_cents: scaled(params.tax_per_job_cents, census.employed, self.tax_percent[1]),
             road_upkeep_cents: i64::from(road_segments).saturating_mul(params.upkeep_per_segment_cents),
             building_upkeep_cents: i64::from(buildings).saturating_mul(params.upkeep_per_building_cents),
+            works_cents: self.works_cents,
         }
     }
 
@@ -137,7 +152,9 @@ impl Treasury {
         let (income, expenses, net) = (breakdown.income_cents(), breakdown.expenses_cents(), breakdown.net_cents());
         self.last_breakdown = breakdown;
 
-        self.funds_cents = self.funds_cents.saturating_add(net);
+        // Les travaux sont déjà payés : ils figurent au bilan, pas au solde.
+        self.funds_cents = self.funds_cents.saturating_add(net).saturating_add(self.works_cents);
+        self.works_cents = 0;
         self.last_income_cents = income;
         self.last_expenses_cents = expenses;
         self.month_count = self.month_count.saturating_add(1);
@@ -170,6 +187,18 @@ mod tests {
         assert_eq!(report.net_cents, report.income_cents - report.expenses_cents);
         assert_eq!(treasury.funds_cents, params.start_funds_cents + report.net_cents);
         assert_eq!(treasury.month_count, 1);
+    }
+
+    #[test]
+    fn works_are_paid_once_and_reported() {
+        let params = BudgetParams::default();
+        let mut treasury = Treasury::new(&params);
+        treasury.pay_works(1_000);
+        assert_eq!(treasury.funds_cents, params.start_funds_cents - 1_000);
+        let report = treasury.settle_month(&Census::default(), 0, 0, &params);
+        assert_eq!(report.expenses_cents, 1_000);
+        assert_eq!(treasury.funds_cents, params.start_funds_cents - 1_000);
+        assert_eq!(treasury.works_cents, 0);
     }
 
     #[test]

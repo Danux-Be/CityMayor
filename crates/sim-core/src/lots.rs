@@ -99,7 +99,7 @@ impl Sampled {
 }
 
 /// Distance d'un point à un segment de droite.
-fn distance_to_chord(p: Point, a: Point, b: Point) -> Fixed {
+pub(crate) fn distance_to_chord(p: Point, a: Point, b: Point) -> Fixed {
     let (abx, aby) = (i128::from((b.x - a.x).raw()), i128::from((b.y - a.y).raw()));
     let (apx, apy) = (i128::from((p.x - a.x).raw()), i128::from((p.y - a.y).raw()));
     let len2 = abx * abx + aby * aby;

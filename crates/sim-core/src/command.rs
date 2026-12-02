@@ -16,6 +16,7 @@
 use crate::fixed::Fixed;
 use crate::ids::{SegmentId, TileId};
 use crate::road::{Point, RoadError, RoadSpec};
+use crate::terraform::{TerraformError, TerrainStroke};
 use crate::zoning::ZoneType;
 
 /// Rectangle inclusif de tuiles, normalisé à la construction.
@@ -114,6 +115,10 @@ pub enum Command {
     /// Taux d'imposition (%) des habitants et des entreprises, bornés à
     /// `economy::MAX_TAX_PERCENT`.
     SetTaxes { residential_percent: u8, business_percent: u8 },
+    /// Terrassement : un geste de pinceau complet.
+    Terraform { stroke: TerrainStroke },
+    /// Annule le dernier geste annulable (voir [`crate::history`]).
+    Undo,
     /// Active ou coupe les chantiers routiers pour les routes tracées
     /// ensuite (scénarios : réseau initial livré ouvert, puis chantiers).
     SetRoadConstruction { enabled: bool },
@@ -125,6 +130,8 @@ pub enum CommandError {
     OutOfBounds,
     /// Le graphe routier a refusé la création (doublon, boucle, spec invalide…).
     Road(RoadError),
+    /// Terrassement ou annulation refusés.
+    Terraform(TerraformError),
 }
 
 impl CommandError {
@@ -135,6 +142,7 @@ impl CommandError {
         match self {
             CommandError::OutOfBounds => "error-out-of-bounds",
             CommandError::Road(inner) => inner.message_key(),
+            CommandError::Terraform(inner) => inner.message_key(),
         }
     }
 }
@@ -144,6 +152,7 @@ impl core::fmt::Display for CommandError {
         match self {
             CommandError::OutOfBounds => write!(f, "hors des limites de la carte"),
             CommandError::Road(inner) => write!(f, "route refusée : {inner}"),
+            CommandError::Terraform(inner) => write!(f, "terrassement refusé : {inner:?}"),
         }
     }
 }
