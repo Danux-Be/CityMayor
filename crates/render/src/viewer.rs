@@ -219,6 +219,9 @@ pub fn run() {
         let name = name.to_string_lossy().into_owned();
         let scenario = if name == "blank" || name.contains(':') { name } else { crate::session::map_scenario(sim_core::MapType::Valley, 3) };
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario, ticks: std::env::var("CITYMAYOR_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(2) }))
+    } else if std::env::var_os("CITYMAYOR_SERVICES").is_some() {
+        // Tous les services le long de quelques rues (vérification visuelle).
+        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "services".into(), ticks: 4 }))
     } else if tour {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "demo".into(), ticks: PRESIMULATION_TICKS }))
     } else {
@@ -999,6 +1002,8 @@ struct Forest {
 struct ForestCell {
     /// Ville : chaque arbre garde sa tuile, pour céder la place aux bâtiments.
     spots: Vec<(nature::TreeSpot, Option<sim_core::TileId>)>,
+    /// Carré d'une cellule de la ville (m) : les arbres des services s'y ajoutent.
+    bounds: Option<[f32; 4]>,
     /// Arbres actuellement présents (décor : tous).
     current: Vec<nature::TreeSpot>,
     origin: [f32; 3],
@@ -1009,7 +1014,7 @@ struct ForestCell {
 
 impl ForestCell {
     fn is_city(&self) -> bool {
-        self.spots.first().is_some_and(|(_, tile)| tile.is_some())
+        self.bounds.is_some()
     }
 }
 
@@ -1279,7 +1284,7 @@ fn urban_layers() -> Image {
         "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
         "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
         "30_panneaux", "31_feux",
-        "32_brique_claire", "33_loft", "34_colombage", "35_pierre_taille", "36_mur_rideau", "37_lames", "38_beton_grille", "39_hotel", "40_vitrine_moderne", "41_vitrine_bois", "42_quai", "43_sandwich", "44_usine_brique", "45_enseignes", "46_solaire", "47_zinc", "48_bardeaux", "49_cedre", "50_pierre",
+        "32_brique_claire", "33_loft", "34_colombage", "35_pierre_taille", "36_mur_rideau", "37_lames", "38_beton_grille", "39_hotel", "40_vitrine_moderne", "41_vitrine_bois", "42_quai", "43_sandwich", "44_usine_brique", "45_enseignes", "46_solaire", "47_zinc", "48_bardeaux", "49_cedre", "50_pierre", "51_pictos_services",
     );
     texture_array("urban_layers", &SOURCES, &urban::LAYER_NAMES)
 }
@@ -1301,7 +1306,7 @@ fn urban_detail_layers() -> Image {
         "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
         "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
         "30_panneaux", "31_feux",
-        "32_brique_claire", "33_loft", "34_colombage", "35_pierre_taille", "36_mur_rideau", "37_lames", "38_beton_grille", "39_hotel", "40_vitrine_moderne", "41_vitrine_bois", "42_quai", "43_sandwich", "44_usine_brique", "45_enseignes", "46_solaire", "47_zinc", "48_bardeaux", "49_cedre", "50_pierre",
+        "32_brique_claire", "33_loft", "34_colombage", "35_pierre_taille", "36_mur_rideau", "37_lames", "38_beton_grille", "39_hotel", "40_vitrine_moderne", "41_vitrine_bois", "42_quai", "43_sandwich", "44_usine_brique", "45_enseignes", "46_solaire", "47_zinc", "48_bardeaux", "49_cedre", "50_pierre", "51_pictos_services",
     );
     texture_array("urban_detail", &SOURCES, &urban::LAYER_NAMES)
 }
@@ -1606,12 +1611,13 @@ fn setup(
     // la même origine, pour des fondus (`VisibilityRange`) exacts.
     let models = nature::TreeModels::embedded();
     let mut forest = Forest { cells: Vec::new(), models, material: tree_mat.clone() };
-    let mut cells: Vec<Vec<(nature::TreeSpot, Option<sim_core::TileId>)>> = Vec::new();
+    type Spots = Vec<(nature::TreeSpot, Option<sim_core::TileId>)>;
+    let mut cells: Vec<(Spots, Option<[f32; 4]>)> = Vec::new();
     if !disabled("arbres") {
         cells.extend(
             nature::decor_tree_cells(world, 500.0)
                 .into_iter()
-                .map(|c| c.into_iter().map(|s| (s, None)).collect()),
+                .map(|c| (c.into_iter().map(|s| (s, None)).collect(), None)),
         );
     }
     // Zone jouable : arbres naturels + alignements le long des rues, rangés
@@ -1624,17 +1630,24 @@ fn setup(
             cell.push((spot, tile));
         }
     }
-    cells.extend(play_cells.into_iter().map(|c| c.into_iter().map(|(s, t)| (s, Some(t))).collect()));
-    for spots in cells {
+    cells.extend(play_cells.into_iter().enumerate().map(|(i, c)| {
+        let (x, z) = ((i % columns) as f32 * 256.0, (i / columns) as f32 * 256.0);
+        (c.into_iter().map(|(s, t)| (s, Some(t))).collect(), Some([x, z, x + 256.0, z + 256.0]))
+    }));
+    for (spots, bounds) in cells {
         let all: Vec<_> = spots.iter().map(|(s, _)| *s).collect();
-        let origin = nature::spots_center(&all);
-        let in_city = spots.first().is_some_and(|(_, t)| t.is_some());
-        let current = if in_city { city_spots(world, &city.roads, &spots) } else { all };
+        let in_city = bounds.is_some();
+        let origin = match bounds {
+            // Cellule de ville encore nue : son centre.
+            Some(b) if all.is_empty() => [b[0] + 128.0, 0.0, b[1] + 128.0],
+            _ => nature::spots_center(&all),
+        };
+        let current = if let Some(b) = bounds { city_spots(world, &city.roads, &spots, b) } else { all };
         let chunk = nature::build_trees(&current, nature::TreeLod::Silhouette, &forest.models, origin);
         // Ville : mesh modifiable (la ville empiète) ; décor : GPU seulement.
         let silhouette = meshes.add(if in_city { tree_mesh(chunk) } else { static_tree_mesh(chunk) });
         spawn_tree_entity(&mut commands, silhouette.clone(), &tree_mat, nature::TreeLod::Silhouette, Vec3::from(origin), &graphics);
-        forest.cells.push(ForestCell { spots, current, origin, silhouette, streamed: [None, None] });
+        forest.cells.push(ForestCell { spots, bounds, current, origin, silhouette, streamed: [None, None] });
     }
     commands.insert_resource(forest);
 
@@ -1753,7 +1766,7 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
             use sim_core::SimEvent as E;
             let notable = matches!(
                 event,
-                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::LandBought { .. } | E::SeasonChanged { .. } | E::FloodAnnounced { .. } | E::FloodStarted | E::FloodEnded | E::FloodDamage { .. } | E::DamBuilt { .. } | E::DamRemoved | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
+                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::LandBought { .. } | E::SeasonChanged { .. } | E::FloodAnnounced { .. } | E::FloodStarted | E::FloodEnded | E::FloodDamage { .. } | E::DamBuilt { .. } | E::DamRemoved | E::ServiceBuilt { .. } | E::ServiceRemoved { .. } | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
             );
             if notable {
                 if let Some(message) = city_ui::text::event(&texts, event, month as u32) {
@@ -2036,6 +2049,7 @@ fn refresh_city(
     ground: Option<ResMut<Ground>>,
     mut commands: Commands,
     mut dams: Local<Vec<(u32, [f32; 4])>>,
+    mut services: Local<Vec<(u32, [f32; 4])>>,
     mut built_signature: Local<Option<(u32, u32, u32)>>,
     mut since_last: Local<f32>,
 ) {
@@ -2055,6 +2069,20 @@ fn refresh_city(
         changed.extend(dams.iter().chain(&now).map(|d| d.1));
         *dams = now;
     }
+    // Service posé ou démoli : ses arbres arrivent ou s'en vont.
+    let mut service_rects = Vec::new();
+    if !world.services().iter().map(|s| s.id).eq(services.iter().map(|s| s.0)) {
+        let now: Vec<(u32, [f32; 4])> = world
+            .services()
+            .iter()
+            .map(|s| {
+                let (c, r) = (s.plot.center, (s.plot.half_width + s.plot.half_depth).to_f32());
+                (s.id, [c.x.to_f32() - r, c.y.to_f32() - r, c.x.to_f32() + r, c.y.to_f32() + r])
+            })
+            .collect();
+        service_rects.extend(now.iter().filter(|s| !services.contains(s)).chain(services.iter().filter(|s| !now.contains(s))).map(|s| s.1));
+        *services = now;
+    }
     if let Some(mut ground) = ground {
         ground.refresh(world, &mut commands, &mut meshes);
     }
@@ -2064,6 +2092,9 @@ fn refresh_city(
     let touched = |cell: &ForestCell| {
         // Cellules de 256 m : écarter d'abord celles qui sont loin.
         let (x, z) = (cell.origin[0], cell.origin[2]);
+        if cell.bounds.is_some_and(|b| service_rects.iter().any(|r| overlaps(b, *r))) {
+            return true;
+        }
         if !changed.iter().any(|r| overlaps([x - 256.0, z - 256.0, x + 256.0, z + 256.0], *r)) {
             return false;
         }
@@ -2079,7 +2110,7 @@ fn refresh_city(
                 spot.base[1] = y;
             }
         }
-        let spots = city_spots(world, &city.roads, &cell.spots);
+        let spots = city_spots(world, &city.roads, &cell.spots, cell.bounds.unwrap_or_default());
         if spots == cell.current {
             continue;
         }
@@ -2102,6 +2133,7 @@ fn city_spots(
     world: &World,
     roads: &urban::RoadIndex,
     spots: &[(nature::TreeSpot, Option<sim_core::TileId>)],
+    bounds: [f32; 4],
 ) -> Vec<nature::TreeSpot> {
     spots
         .iter()
@@ -2110,6 +2142,9 @@ fn city_spots(
         .filter(|(s, t)| s.base[1] > 0.0 && world.terrain().water_level_cm(*t).is_none())
         .filter(|(s, t)| urban::tree_allowed(world, roads, s.base[0], s.base[2], *t))
         .map(|(s, _)| s)
+        .chain(urban::service_tree_spots(world).into_iter().filter(|s| {
+            (bounds[0]..bounds[2]).contains(&s.base[0]) && (bounds[1]..bounds[3]).contains(&s.base[2])
+        }))
         .collect()
 }
 
@@ -2285,6 +2320,17 @@ impl Tour {
                 views.push(("falaise".into(), p, 0.8, 0.25, 180.0));
                 views.push(("falaise-face".into(), p, 3.9, 0.25, 180.0));
             }
+        }
+        // Une vue par service déjà posé (`CITYMAYOR_SERVICES=1`), et rien d'autre.
+        if std::env::var_os("CITYMAYOR_SERVICES").is_some() {
+            for s in world.services() {
+                let lot = urban::service_lot(&s.plot, false);
+                let [x, z] = lot.center;
+                let yaw = lot.front[0].atan2(lot.front[1]) + 0.5;
+                let reach = lot.half_width + lot.back;
+                views.push((s.kind.slug().to_owned(), Vec3::new(x, nature::ground_altitude_m(world, x, z) + 4.0, z), yaw, 0.42, reach * 1.7 + 18.0));
+            }
+            views.retain(|v| sim_core::ServiceKind::from_slug(&v.0).is_some());
         }
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {

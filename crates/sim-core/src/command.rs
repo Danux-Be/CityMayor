@@ -14,6 +14,7 @@
 //! comprend immédiatement pourquoi c'est rouge.
 
 use crate::dam::DamError;
+use crate::service::{ServiceError, ServiceKind};
 use crate::fixed::Fixed;
 use crate::ids::{SegmentId, TileId};
 use crate::road::{Point, RoadError, RoadSpec};
@@ -127,6 +128,10 @@ pub enum Command {
     BuildDam { from: Point, to: Point },
     /// Démolit un barrage : la rivière reprend son lit.
     RemoveDam { id: u32 },
+    /// Pose un service au bord de la route la plus proche du point.
+    BuildService { kind: ServiceKind, at: Point },
+    /// Démolit un service.
+    RemoveService { id: u32 },
     /// Annule le dernier geste annulable (voir [`crate::history`]).
     Undo,
     /// Active ou coupe les chantiers routiers pour les routes tracées
@@ -148,6 +153,8 @@ pub enum CommandError {
     Land(LandError),
     /// Barrage refusé.
     Dam(DamError),
+    /// Service refusé, ou route refusée parce qu'elle en couvrirait un.
+    Service(ServiceError),
 }
 
 impl CommandError {
@@ -162,6 +169,7 @@ impl CommandError {
             CommandError::NotOwned => "error-land-not-owned",
             CommandError::Land(inner) => inner.message_key(),
             CommandError::Dam(inner) => inner.message_key(),
+            CommandError::Service(inner) => inner.message_key(),
         }
     }
 }
@@ -174,6 +182,7 @@ impl core::fmt::Display for CommandError {
             CommandError::NotOwned => write!(f, "hors du territoire"),
             CommandError::Land(inner) => write!(f, "achat refusé : {inner:?}"),
             CommandError::Dam(inner) => write!(f, "barrage refusé : {inner:?}"),
+            CommandError::Service(inner) => write!(f, "service refusé : {inner:?}"),
             CommandError::Terraform(inner) => write!(f, "terrassement refusé : {inner:?}"),
         }
     }

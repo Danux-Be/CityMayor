@@ -22,6 +22,7 @@
 //! cmd 0 road 1234 5678 9012 3456 0 0 0 0 1 1 50 1
 //! ```
 
+use crate::service::ServiceKind;
 use crate::command::{Command, Rect};
 use crate::fixed::Fixed;
 use crate::ids::SegmentId;
@@ -174,6 +175,9 @@ pub fn encode(command: &Command) -> String {
         Command::BuyLand { column, row } => join("buy-land", &[i64::from(*column), i64::from(*row)]),
         Command::BuildDam { from, to } => join("dam", &[&point_fields(*from)[..], &point_fields(*to)[..]].concat()),
         Command::RemoveDam { id } => join("remove-dam", &[i64::from(*id)]),
+        // Le genre est un nom : la liste peut changer d'ordre sans casser les parties.
+        Command::BuildService { kind, at } => join(&format!("service-{}", kind.slug()), &point_fields(*at)),
+        Command::RemoveService { id } => join("remove-service", &[i64::from(*id)]),
         Command::Undo => "undo".to_owned(),
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
     }
@@ -266,6 +270,16 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(1)?;
             Command::RemoveDam { id: u32_of(f[0])? }
         }
+        "remove-service" => {
+            need(1)?;
+            Command::RemoveService { id: u32_of(f[0])? }
+        }
+        service if service.starts_with("service-") => {
+            need(2)?;
+            let slug = &service["service-".len()..];
+            let kind = ServiceKind::from_slug(slug).ok_or_else(|| format!("service inconnu : {slug}"))?;
+            Command::BuildService { kind, at: point(&f[0..2]) }
+        }
         "undo" => {
             need(0)?;
             Command::Undo
@@ -299,6 +313,8 @@ mod tests {
             Command::BuyLand { column: 3, row: 15 },
             Command::BuildDam { from: p(1, 2), to: p(-3, 4) },
             Command::RemoveDam { id: 2 },
+            Command::BuildService { kind: ServiceKind::FireStation, at: p(5, -6) },
+            Command::RemoveService { id: 3 },
             Command::Undo,
         ]
     }

@@ -17,9 +17,10 @@
 //! venir, avec la règle : **un flux par système**, pour que l'ajout d'un tirage
 //! dans un système ne décale pas les autres.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use crate::dam::{flood_cut_percent, Dam};
+use crate::service::{Service, ServiceError, ServiceKind};
 use crate::water;
 use crate::building::{Building, BuildingKind, Buildings};
 use crate::climate::{Climate, Season};
@@ -229,6 +230,13 @@ pub enum SimEvent {
         cost_cents: i64,
     },
     DamRemoved,
+    ServiceBuilt {
+        kind: ServiceKind,
+        cost_cents: i64,
+    },
+    ServiceRemoved {
+        kind: ServiceKind,
+    },
     /// Des chantiers de route se sont achevés : les routes sont ouvertes.
     RoadsOpened {
         count: u32,
@@ -284,6 +292,10 @@ pub struct World {
     flood_rise_cm: i32,
     dams: Vec<Dam>,
     next_dam: u32,
+    services: Vec<Service>,
+    next_service: u32,
+    /// Tuiles couvertes par un service.
+    service_tiles: HashSet<u32>,
     /// Change quand la surface de l'eau change.
     water_revision: u32,
     /// Change à chaque modification du relief (le rendu sait quoi refaire).
@@ -392,6 +404,9 @@ impl World {
             flood_sources: Vec::new(),
             flood_rise_cm: 0,
             dams: Vec::new(),
+            services: Vec::new(),
+            next_service: 0,
+            service_tiles: HashSet::new(),
             next_dam: 0,
             water_revision: 0,
             terrain_revision: 0,
@@ -502,6 +517,18 @@ impl World {
     #[must_use]
     pub fn dams(&self) -> &[Dam] {
         &self.dams
+    }
+
+    /// Services de la ville.
+    #[must_use]
+    pub fn services(&self) -> &[Service] {
+        &self.services
+    }
+
+    /// La tuile est-elle sous un service ?
+    #[must_use]
+    pub fn service_tile(&self, tile: TileId) -> bool {
+        self.service_tiles.contains(&tile.raw())
     }
 
     /// Hauteur de la crue en cours (cm), 0 en temps normal.
@@ -737,7 +764,7 @@ impl World {
                         }
                         // Un bâtiment existant fige sa tuile : changer la zone
                         // sous un bâtiment créerait un état incohérent.
-                        if self.buildings.at(tile).is_some() {
+                        if self.buildings.at(tile).is_some() || self.service_tile(tile) {
                             continue;
                         }
                         if self.zoning.get(tile) == Some(zone) {
@@ -810,6 +837,8 @@ impl World {
                 },
                 Command::BuildDam { from, to } => self.build_dam(from, to),
                 Command::RemoveDam { id } => self.remove_dam(id),
+                Command::BuildService { kind, at } => self.build_service(kind, at),
+                Command::RemoveService { id } => self.remove_service(id),
                 Command::Undo => self.undo(),
                 Command::SetTaxes { residential_percent, business_percent } => {
                     self.treasury.set_tax_percent(residential_percent, business_percent);
@@ -981,6 +1010,45 @@ impl World {
         }
     }
 
+    fn build_service(&mut self, kind: ServiceKind, at: Point) {
+        // Les parcelles des bâtiments voisins doivent suivre les routes.
+        self.refresh_road_access();
+        match self.plan_service(kind, at) {
+            Ok(plan) => {
+                for change in &plan.changes {
+                    self.terrain.set_altitude_cm(change.tile, change.after);
+                }
+                if !plan.changes.is_empty() {
+                    self.relief_changed(&plan.changes);
+                }
+                self.services.push(Service { id: self.next_service, kind, plot: plan.plot });
+                self.next_service += 1;
+                self.refresh_service_tiles();
+                // Rien ne pousse plus ici.
+                let covered: Vec<TileId> = self.service_tiles.iter().map(|t| TileId::new(*t)).collect();
+                for tile in covered {
+                    self.zoning.set(tile, ZoneType::Unzoned);
+                }
+                self.treasury.pay_works(plan.cost_cents);
+                self.events.push(SimEvent::ServiceBuilt { kind, cost_cents: plan.cost_cents });
+            }
+            Err((error, _)) => self.events.push(SimEvent::CommandRejected { error: CommandError::Service(error) }),
+        }
+    }
+
+    fn remove_service(&mut self, id: u32) {
+        if let Some(i) = self.services.iter().position(|s| s.id == id) {
+            let kind = self.services.remove(i).kind;
+            self.refresh_service_tiles();
+            self.events.push(SimEvent::ServiceRemoved { kind });
+        }
+    }
+
+    fn refresh_service_tiles(&mut self) {
+        self.service_tiles = self.services.iter().flat_map(|s| self.tiles_near(&s.plot, Fixed::ZERO)).map(TileId::raw).collect();
+        self.growth_candidates_dirty = true;
+    }
+
     /// Le relief a changé : constructibilité et rendu à revoir.
     fn relief_changed(&mut self, changes: &[HeightChange]) {
         // L'eau ne bouge que si l'on creuse ou comble à son contact ; une
@@ -1069,6 +1137,10 @@ impl World {
             self.events.push(SimEvent::CommandRejected { error: CommandError::NotOwned });
             return;
         }
+        if self.service_in_the_way(&[center], radius_m + spec.reach_m()) {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::Service(ServiceError::UnderRoad) });
+            return;
+        }
         match self.roads.add_roundabout(center, radius_m, spec) {
             Ok(segments) => {
                 for segment in &segments {
@@ -1119,14 +1191,18 @@ impl World {
             });
             return;
         }
-        if self.territory.is_some() {
+        let mut samples = Vec::new();
+        if self.territory.is_some() || !self.services.is_empty() {
             let curve = BezierCubic::from_handles(from, from_handle, to, to_handle);
-            let mut samples = Vec::new();
-            curve.sample_into(curve.suggested_steps().max(8), &mut samples);
-            if !samples.iter().all(|p| self.owns_point(*p)) {
-                self.events.push(SimEvent::CommandRejected { error: CommandError::NotOwned });
-                return;
-            }
+            curve.sample_into(curve.suggested_steps().max(64), &mut samples);
+        }
+        if self.service_in_the_way(&samples, spec.reach_m()) {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::Service(ServiceError::UnderRoad) });
+            return;
+        }
+        if self.territory.is_some() && !samples.iter().all(|p| self.owns_point(*p)) {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::NotOwned });
+            return;
         }
         let snap = self.config.road_snap_radius_m;
         let (a, a_is_new) = self.node_on_network(from, snap, spec);
@@ -1424,7 +1500,7 @@ impl World {
             // On ne bâtit que sur une tuile qui porte une parcelle (alignée
             // sur sa route).
             // Desservie par sa propre route, une fois celle-ci ouverte.
-            let served = self.lots.at(tile).is_some_and(|lot| self.roads.segment(lot.segment).is_some_and(|s| s.is_open(self.tick)));
+            let served = self.lots.at(tile).is_some_and(|lot| !self.lot_under_service(lot) && self.roads.segment(lot.segment).is_some_and(|s| s.is_open(self.tick)));
             if self.buildings.at(tile).is_none()
                 && served
                 && self.terrain.is_buildable(tile, self.config.max_slope_cm)

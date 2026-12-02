@@ -123,6 +123,10 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
             &[("buildings", Arg::from(*buildings)), ("people", Arg::from(*evacuated)), ("cost", Arg::from(money(loc, *cost_cents)))],
         ),
         SimEvent::DamBuilt { cost_cents } => loc.format("event-dam-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::ServiceBuilt { kind, cost_cents } => {
+            loc.format("event-service-built", &[("name", Arg::from(loc.text(kind.message_key()))), ("cost", Arg::from(money(loc, *cost_cents)))])
+        }
+        SimEvent::ServiceRemoved { kind } => loc.format("event-service-removed", &[("name", Arg::from(loc.text(kind.message_key())))]),
         SimEvent::DamRemoved => loc.text("event-dam-removed"),
         SimEvent::Undone { refund_cents } => loc.format("event-undone", &[("refund", Arg::from(money(loc, *refund_cents)))]),
         SimEvent::RoadsOpened { count } => loc.format("event-roads-opened", &[("count", Arg::from(*count))]),
@@ -153,6 +157,9 @@ mod tests {
         keys.extend(sim_core::Season::ALL.iter().map(|s| s.message_key()));
         keys.extend(sim_core::Surface::ALL.iter().map(|s| s.message_key()));
         keys.extend(sim_core::Resource::ALL.iter().map(|r| r.message_key()));
+        keys.extend(sim_core::ServiceKind::ALL.iter().map(|k| k.message_key()));
+        keys.extend(sim_core::ServiceGroup::ALL.iter().map(|g| g.message_key()));
+        keys.extend(sim_core::ServiceError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::DamError::ALL.iter().map(|e| e.message_key()));
         keys.push(CommandError::NotOwned.message_key());
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
@@ -171,6 +178,7 @@ mod tests {
             Tool::Bulldoze,
             Tool::Land,
             Tool::Dam,
+            Tool::Service(sim_core::ServiceKind::Hospital),
             Tool::Paint { surface: None, radius_m: 16 },
             Tool::Terrain { kind: sim_core::BrushKind::Raise, radius_m: 32, strength: 1 },
             Tool::Terrain { kind: sim_core::BrushKind::Level, radius_m: 32, strength: 1 },

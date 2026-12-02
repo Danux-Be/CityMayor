@@ -11,6 +11,7 @@
 //!   *généré* ; ne pas toucher au bord garantit l'absence de couture.
 //! - **Territoire** : on ne terrasse que chez soi.
 //! - **Barrages** : le sol sous un mur.
+//! - **Services** : leur emprise, une tuile de marge comprise.
 //! - **Bâtiments** : l'emprise de leur parcelle (jardin compris) et l'axe de
 //!   la route qui les dessert, dont le profil fixe le niveau des façades.
 //!
@@ -169,6 +170,12 @@ impl<'a> Locks<'a> {
                 locks.around(c, Fixed::from_int(size * 2 + size / 2), window);
             }
         }
+        for service in world.services() {
+            let plot = service.plot;
+            let reach = plot.half_width + plot.half_depth + Fixed::from_int(size);
+            let c = plot.center;
+            locks.add(Point::new(c.x - reach, c.y - reach), Point::new(c.x + reach, c.y + reach), window, |p| plot.contains(p, Fixed::from_int(size)));
+        }
         for (id, segment) in world.roads().segments() {
             if !served.contains(&id.raw()) {
                 continue;
@@ -288,6 +295,18 @@ impl World {
         let window = at.iter().fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
         let locks = Locks::new(self, window);
         at.iter().all(|(x, y)| !locks.is_locked(*x, *y))
+    }
+
+    /// Ne garde que les changements des tuiles libres.
+    pub(crate) fn retain_unlocked(&self, list: &mut Vec<HeightChange>) {
+        let heights = self.terrain().heights();
+        let at = |tile| heights.xy(tile).map_or((0, 0), |(x, y)| (i64::from(x), i64::from(y)));
+        let window = list.iter().map(|c| at(c.tile)).fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
+        let locks = Locks::new(self, window);
+        list.retain(|c| {
+            let (x, y) = at(c.tile);
+            !locks.is_locked(x, y)
+        });
     }
 
     /// Ce que changerait un geste, sans l'appliquer.

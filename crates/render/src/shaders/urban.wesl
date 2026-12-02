@@ -67,6 +67,7 @@ const LAYER_WOOD_SHOP: i32 = 41;
 const LAYER_DOCK: i32 = 42;
 const LAYER_SIGNS: i32 = 45;
 const LAYER_SOLAR: i32 = 46;
+const LAYER_SERVICE_SIGNS: i32 = 51;
 
 fn hash(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
@@ -111,7 +112,7 @@ fn fragment(
     if (night > 0.001) {
         if (layer == LAYER_LAMP) {
             emissive = vec3<f32>(1.0, 0.78, 0.5) * 40.0;
-        } else if (layer == LAYER_SIGNS) {
+        } else if (layer == LAYER_SIGNS || layer == LAYER_SERVICE_SIGNS) {
             // Enseignes lumineuses : le pictogramme clair domine.
             emissive = texel * 3.0;
         } else if (layer != LAYER_SOLAR && in.world_normal.y < 0.5) {

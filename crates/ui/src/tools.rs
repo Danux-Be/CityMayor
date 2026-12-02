@@ -13,13 +13,14 @@
 //! | Route courbe | départ, point de contrôle, arrivée |
 //! | Rond-point | un clic au centre |
 //! | Terrassement | maintenir et peindre (pente : glisser du bas au haut) |
+//! | Service | un clic près d'une route : la façade s'y aligne |
 //! | Zonage / démolition | glisser un rectangle de tuiles |
 //! | Démolition d'une route | clic sur la route (sans glisser) |
 //!
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Dam, DamError, Fixed, LandError, PaintChange, PaintStroke, Point, Rect, RoadSpec, SegmentId, Surface, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
+    BrushKind, Command, Dam, DamError, Fixed, LandError, PaintChange, PaintStroke, Point, Rect, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
 };
 
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
@@ -47,6 +48,8 @@ pub enum Tool {
     Land,
     /// Barrage, d'une rive à l'autre (deux clics).
     Dam,
+    /// Service, au bord d'une route (un clic).
+    Service(ServiceKind),
 }
 
 impl Tool {
@@ -66,6 +69,7 @@ impl Tool {
             Tool::Bulldoze => "tool-hint-bulldoze",
             Tool::Land => "tool-hint-land",
             Tool::Paint { .. } => "tool-hint-paint",
+            Tool::Service(_) => "tool-hint-service",
             Tool::Dam => if step == 0 { "tool-hint-dam-start" } else { "tool-hint-dam-end" },
             Tool::Terrain { kind: BrushKind::Slope, .. } => if step == 0 { "tool-hint-slope-start" } else { "tool-hint-slope-end" },
             Tool::Terrain { kind: BrushKind::Level, .. } => "tool-hint-level",
@@ -103,6 +107,10 @@ pub enum Ghost {
     Parcel { column: u32, row: u32, price: Result<i64, LandError> },
     /// Barrage tracé, et ce qu'il donnerait.
     Dam { from: [f32; 2], to: [f32; 2], plan: Result<Box<Dam>, DamError> },
+    /// Service visé, et ce que donnerait la pose.
+    Service { kind: ServiceKind, plan: Result<Box<ServicePlan>, ServiceRefusal> },
+    /// Service visé par la démolition.
+    ServiceTarget { id: u32 },
     /// Route visée par la démolition.
     RoadTarget { segment: SegmentId },
     /// Barrage visé par la démolition.
@@ -208,6 +216,7 @@ impl ToolController {
                 let (column, row) = ((cursor[0] / side) as u32, (cursor[1] / side) as u32);
                 Ghost::Parcel { column, row, price: world.check_parcel(column, row) }
             }
+            Tool::Service(kind) => Ghost::Service { kind, plan: world.plan_service(kind, point(cursor)).map(Box::new) },
             Tool::Dam => match self.points.as_slice() {
                 [from] => Ghost::Dam { from: *from, to: cursor, plan: world.plan_dam(point(*from), point(cursor)).map(Box::new) },
                 _ => Ghost::None,
@@ -253,10 +262,11 @@ impl ToolController {
                 Some(from) if dist(from, cursor) > 4.0 => {
                     self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None })
                 }
-                _ => match (road_under(world, cursor), dam_under(world, cursor)) {
-                    (Some(segment), _) => Ghost::RoadTarget { segment },
-                    (None, Some(id)) => Ghost::DamTarget { id },
-                    (None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                _ => match (road_under(world, cursor), dam_under(world, cursor), world.service_at(point(cursor))) {
+                    (Some(segment), ..) => Ghost::RoadTarget { segment },
+                    (None, Some(id), _) => Ghost::DamTarget { id },
+                    (None, None, Some(service)) => Ghost::ServiceTarget { id: service.id },
+                    (None, None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
                 },
             },
         }
@@ -335,6 +345,11 @@ impl ToolController {
                     commands.push(Command::BuyLand { column, row });
                 }
             }
+            Tool::Service(kind) => {
+                if let Ghost::Service { plan: Ok(_), .. } = ghost {
+                    commands.push(Command::BuildService { kind, at: point(cursor) });
+                }
+            }
             Tool::Dam => match ghost {
                 Ghost::Dam { from, to, plan: Ok(_) } => {
                     commands.push(Command::BuildDam { from: point(from), to: point(to) });
@@ -402,6 +417,7 @@ impl ToolController {
             }
             Tool::Bulldoze => match ghost {
                 Ghost::DamTarget { id } => commands.push(Command::RemoveDam { id }),
+                Ghost::ServiceTarget { id } => commands.push(Command::RemoveService { id }),
                 Ghost::RoadTarget { segment } => commands.push(Command::BulldozeRoad { segment }),
                 Ghost::Area { rect, .. } => commands.push(Command::BulldozeRect { rect }),
                 _ => {}
@@ -511,6 +527,8 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
         // Les extrémités sur la terre ferme ; entre les deux, un pont
         // franchit l'eau.
         Err("tool-error-water")
+    } else if world.service_in_the_way(&samples.iter().map(|p| point(*p)).collect::<Vec<_>>(), spec.reach_m()) {
+        Err("error-service-under-road")
     } else {
         Ok(())
     };
@@ -555,6 +573,9 @@ fn area_validity(world: &World, center: [f32; 2], radius: f32) -> Result<(), &'s
     }
     if all.any(|p| under_water(world, p)) {
         return Err("tool-error-water");
+    }
+    if world.service_in_the_way(&[point(center)], Fixed::from_int(radius as i32)) {
+        return Err("error-service-under-road");
     }
     Ok(())
 }
@@ -758,5 +779,24 @@ mod tests {
         assert!(tool.cancel());
         assert_eq!(tool.tool, Tool::Select);
         assert!(!tool.cancel());
+    }
+
+    #[test]
+    fn services_are_placed_and_bulldozed_by_click() {
+        let mut w = world();
+        let mut t = ToolController::default();
+        t.set_tool(Tool::Service(ServiceKind::Playground));
+        let here = Some([200.0, 125.0]);
+        assert!(matches!(t.ghost(&w, here), Ghost::Service { .. }));
+        w.queue(Command::BuildRoad { from: point([100.0, 100.0]), to: point([300.0, 100.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        for command in t.release(&w, here) {
+            w.queue(command);
+        }
+        w.tick();
+        assert_eq!(w.services().len(), 1);
+        t.set_tool(Tool::Bulldoze);
+        assert_eq!(t.ghost(&w, here), Ghost::ServiceTarget { id: 0 });
+        assert_eq!(t.release(&w, here), vec![Command::RemoveService { id: 0 }]);
     }
 }

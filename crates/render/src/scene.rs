@@ -22,10 +22,8 @@ use std::collections::HashMap;
 
 use sim_core::{
     tile_center_m, BuildingKind, Command, Fixed, Point, Rect, RoadSpec, SimConfig, World,
-    MapType, Territory, WorldGenParams, ZoneType,
+    MapType, Terrain, Territory, WorldGenParams, ZoneType,
 };
-#[cfg(test)]
-use sim_core::Terrain;
 
 /// Taille de la carte de démonstration (tuiles de 8 m → 2 048 m de côté,
 /// l'ordre de grandeur d'une case de *Cities: Skylines*).
@@ -447,6 +445,37 @@ pub fn small_block() -> World {
     }
     world.queue(Command::ZoneRect { rect: Rect::new(10, 21, 54, 23), zone: ZoneType::Residential });
     world.queue(Command::ZoneRect { rect: Rect::new(10, 17, 54, 19), zone: ZoneType::Commercial });
+    world
+}
+
+/// Tous les services, le long de rues parallèles sur un terrain plat
+/// (vérification visuelle).
+#[must_use]
+pub fn service_parade() -> World {
+    const TILES: u32 = 192;
+    /// Entre deux rues (m) : deux parcelles dos à dos.
+    const STREETS_M: i32 = 224;
+    let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
+    let config = SimConfig { road_construction: false, budget, ..SimConfig::default() };
+    let mut world = World::new(config, 7, Terrain::at_altitude(TILES, TILES, 500));
+    let at = |x: i32, y: i32| Point::new(Fixed::from_int(x), Fixed::from_int(y));
+    let (left, right) = (80, TILES as i32 * 8 - 80);
+    let (mut x, mut street, mut side) = (left, 160, -1);
+    let road = |world: &mut World, y| world.queue(Command::BuildRoad { from: at(left - 30, y), to: at(right + 30, y), spec: RoadSpec::TWO_WAY });
+    road(&mut world, street);
+    for kind in sim_core::ServiceKind::ALL {
+        let width = kind.cells().0 * 8;
+        if x + width > right {
+            x = left;
+            side = -side;
+            if side < 0 {
+                street += STREETS_M;
+                road(&mut world, street);
+            }
+        }
+        world.queue(Command::BuildService { kind: *kind, at: at(x + width / 2, street + side * 20) });
+        x += width + 8;
+    }
     world
 }
 
@@ -939,6 +968,18 @@ mod tests {
             let shown = crate::nature::ground_altitude_m(&world, x, z);
             assert!((sim - shown).abs() < 0.03, "({x}, {z}) : {sim} / {shown}");
         }
+    }
+
+    #[test]
+    fn the_parade_shows_every_service() {
+        let mut world = service_parade();
+        world.tick();
+        assert_eq!(world.services().len(), sim_core::ServiceKind::ALL.len());
+        let mesh = crate::urban::buildings_in(&world, &crate::urban::RoadIndex::new(&roads(&world)), 0, 0, 192, 192, true);
+        assert!(!mesh.is_empty());
+        // Les arbres sont sur leur parcelle, et pas ailleurs.
+        let spots = crate::urban::service_tree_spots(&world);
+        assert!(spots.len() > 100, "{} arbres", spots.len());
     }
 
     #[test]

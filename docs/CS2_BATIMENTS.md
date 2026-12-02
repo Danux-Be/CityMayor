@@ -66,5 +66,14 @@ de 8 m n'est confirmée que pour le premier jeu ; c'est celle de CityMayor.
 Non repris : coins de rue, thèmes au choix, profondeurs déclinées, véritable zone
 de bureaux (les bureaux naissent dans les zones commerciales de forte valeur).
 
+## Bâtiments de services
+
+Comme dans Cities: Skylines II, le joueur les pose au bord d'une route ; ils ont
+une grande parcelle aménagée (cour, stationnement, véhicules, clôture, arbres) et
+un pictogramme propre à leur métier. `make_services.py` en modèle 55, de 2 × 2
+cases (château d'eau) à 14 × 12 (centrale nucléaire), formes originales. Le nom
+`service.<genre>.<largeur>.<profondeur>.<sol>` les relie à `ServiceKind`. Non
+repris : agrandissements, bâtiments emblématiques, couverture et capacités.
+
 Sources : [zones et bâtiments](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/zones-signature-buildings),
 [pack Beach Properties](https://www.paradoxinteractive.com/games/cities-skylines-ii/news/beach-properties-creating-an-asset-pack).

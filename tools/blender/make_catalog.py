@@ -42,8 +42,9 @@ BRICK_W, BRICK, PLASTER_W, PLASTER, SIDING_W, SIDING, APART, SHOP, OFFICE, INDUS
 TILES, SLATE, TIN, FLAT, ASPHALT, PAINT, PAVING, CONCRETE, LAWN, DOOR, GRAVEL = range(10, 21)
 BEACON, LAMP, VILLA, PREFAB, MODERN = 24, 26, 27, 28, 29
 LBRICK, LOFT, TIMBER, ASHLAR, CURTAIN, FINS, CGRID, HOTEL, MSHOP, WSHOP = range(32, 42)
-DOCK, SANDWICH, WORKS, SIGNS, SOLAR, ZINC, SHINGLE, CEDAR, STONE = range(42, 51)
+DOCK, SANDWICH, WORKS, SIGNS, SOLAR, ZINC, SHINGLE, CEDAR, STONE, SERVICE = range(42, 52)
 SIZE = {i: (6.0, 6.0) for i in (0, 1, 2, 3, 4, 5, 6, 8, 18, 20, 27, 28, 29, *range(32, 40), 44)}
+SIZE[51] = (4.0, 4.0)
 SIZE.update({7: (6, 4.5), 9: (8, 8), 10: (4, 4), 11: (4, 4), 12: (4, 4), 13: (8, 8), 14: (8, 8), 15: (2, 2), 16: (4, 4),
              17: (4, 4), 19: (1.6, 2.8), 24: (2, 1), 26: (1, 1), 40: (6, 4.5), 41: (6, 4.5), 42: (8, 8), 43: (4, 4), 45: (4, 4),
              46: (2, 3.2), 47: (4, 4), 48: (4, 4), 49: (4, 4), 50: (4, 4)})
@@ -81,6 +82,7 @@ class Model:
 
     def __init__(self, name):
         self.name = name
+        self.trees = []   # (x, y)
         self.faces = []   # (points, uvs, couche, teinte, lointain)
         self.rng = random.Random(zlib.crc32(name.encode()))
         self.glass = random.Random(zlib.crc32(name.encode()) ^ 0x61A5).choice(GLASS)
@@ -429,11 +431,11 @@ class Model:
         self.face([(cx + w / 2, y + 0.03, 0), (cx - w / 2, y + 0.03, 0), (cx - w / 2, y + 0.03, 2.3), (cx + w / 2, y + 0.03, 2.3)],
                   [(0.6 / 8, 0.35 / 8), (3.4 / 8, 0.35 / 8), (3.4 / 8, 3.9 / 8), (0.6 / 8, 3.9 / 8)], DOCK, tint, (0, 1, 0), False)
 
-    def sign(self, cx, y, z, size, index):
+    def sign(self, cx, y, z, size, index, layer=SIGNS):
         u, v = (index % 4) / 4, (index // 4) / 4
         e = 0.004
         self.face([(cx + size / 2, y, z), (cx - size / 2, y, z), (cx - size / 2, y, z + size), (cx + size / 2, y, z + size)],
-                  [(u + e, v + e), (u + 0.25 - e, v + e), (u + 0.25 - e, v + 0.25 - e), (u + e, v + 0.25 - e)], SIGNS, W, (0, 1, 0), False)
+                  [(u + e, v + e), (u + 0.25 - e, v + e), (u + 0.25 - e, v + 0.25 - e), (u + e, v + 0.25 - e)], layer, W, (0, 1, 0), False)
 
     def blade_sign(self, x, y, z, size, index):
         """Enseigne en drapeau, perpendiculaire à la façade (deux faces)."""
@@ -1418,19 +1420,24 @@ def to_object(m, far):
     return obj
 
 
-def main():
+def main(build=build_all, filename="catalogue.glb"):
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    build_all()
+    build()
     names = [m.name for m in MODELS]
     assert len(set(names)) == len(names), "noms en double"
     for m in MODELS:
         near, far = to_object(m, False), to_object(m, True)
+        if m.trees:
+            # Un petit triangle par arbre : le jeu y plante ses propres arbres.
+            mesh = bpy.data.meshes.new(m.name + ".arbres")
+            mesh.from_pydata([p for x, y in m.trees for p in ((x, y, 0), (x + 0.1, y, 0), (x, y + 0.1, 0))], [], [(3 * k, 3 * k + 1, 3 * k + 2) for k in range(len(m.trees))])
+            bpy.context.scene.collection.objects.link(bpy.data.objects.new(mesh.name, mesh))
         print("bâtiment", m.name, len(near.data.vertices), len(far.data.vertices))
     print("total", len(MODELS))
     os.makedirs(OUT_DIR, exist_ok=True)
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(
-        filepath=os.path.join(OUT_DIR, "catalogue.glb"), export_format="GLB", use_selection=True, export_yup=True,
+        filepath=os.path.join(OUT_DIR, filename), export_format="GLB", use_selection=True, export_yup=True,
         export_normals=True, export_texcoords=True, export_vertex_color="ACTIVE", export_active_vertex_color_when_no_material=True,
         export_materials="NONE", export_animations=False, export_skins=False, export_morph=False,
     )
@@ -1522,4 +1529,5 @@ def preview():
         o.hide_render = True
 
 
-main()
+if __name__ == "__main__":
+    main()

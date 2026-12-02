@@ -24,7 +24,7 @@ use city_ui::text;
 use city_ui::tools::{Ghost, Tool, ToolController, ROUNDABOUT_RADII_M};
 use city_ui::Arg;
 use sim_core::terraform::BRUSH_RADII_M;
-use sim_core::{BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, Surface, TerrainPlan, TerrainStroke, TileId, World, ZoneType};
+use sim_core::{BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, ServiceGroup, ServiceKind, Surface, TerrainPlan, TerrainStroke, TileId, World, ZoneType};
 
 use crate::nature::ground_altitude_m;
 use crate::scene::RoadStrip;
@@ -112,6 +112,8 @@ pub struct Tools {
     /// Vue d'information affichée sur le sol.
     overlay: Option<Overlay>,
     /// Terrassement : outil, indices de rayon et de force, courbes de niveau.
+    /// Famille de services affichée dans le sous-menu.
+    service_group: ServiceGroup,
     brush: BrushKind,
     brush_size: usize,
     paint: Option<Surface>,
@@ -136,6 +138,7 @@ impl Default for Tools {
             cursor: None,
             ghost: None,
             overlay: None,
+            service_group: ServiceGroup::Education,
             brush: BrushKind::Raise,
             brush_size: 1,
             paint: Some(Surface::Gravel),
@@ -230,6 +233,7 @@ enum Category {
     Terrain,
     Land,
     Dam,
+    Services,
     Paint,
     InfoViews,
 }
@@ -254,6 +258,8 @@ enum Action {
     Curved(bool),
     Roundabout(usize),
     Zone(ZoneType),
+    ServiceGroup(ServiceGroup),
+    Service(ServiceKind),
     Brush(BrushKind),
     Paint(Option<Surface>),
     PaintSize(usize),
@@ -498,6 +504,18 @@ fn setup_hud(
             spawn_button(p, &hud_font, t(key), Action::Roundabout(i), 0.0);
         }
     });
+    sub(&mut commands, Category::Services, &|p| {
+        for group in ServiceGroup::ALL {
+            spawn_button(p, &hud_font, t(group.message_key()), Action::ServiceGroup(group), 0.0);
+        }
+        // Retour à la ligne : les bâtiments de la famille choisie.
+        p.spawn(Node { width: Val::Percent(100.0), height: Val::Px(0.0), ..default() });
+        for kind in ServiceKind::ALL {
+            let cost = text::money(&texts, kind.cost_cents());
+            let label = texts.format("service-button", &[("name", Arg::from(t(kind.message_key()))), ("cost", Arg::from(cost))]);
+            spawn_button(p, &hud_font, label, Action::Service(*kind), 0.0);
+        }
+    });
     sub(&mut commands, Category::Terrain, &|p| {
         for kind in BrushKind::ALL {
             spawn_button(p, &hud_font, t(kind.message_key()), Action::Brush(kind), 0.0);
@@ -562,6 +580,7 @@ fn setup_hud(
                     (Category::Roads, "tool-roads"),
                     (Category::Roundabout, "tool-roundabout"),
                     (Category::Zoning, "tool-zoning"),
+                    (Category::Services, "tool-services"),
                     (Category::Bulldoze, "tool-bulldoze"),
                     (Category::Terrain, "tool-terrain"),
                     (Category::Paint, "tool-paint"),
@@ -827,6 +846,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Curved(c) => matches!(tools.controller.tool, Tool::Road { .. }) && tools.curved == c,
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
         Action::Zone(z) => tools.controller.tool == Tool::Zone(z),
+        Action::ServiceGroup(g) => tools.service_group == g,
+        Action::Service(k) => tools.controller.tool == Tool::Service(k),
         Action::Brush(k) => matches!(tools.controller.tool, Tool::Terrain { .. }) && tools.brush == k,
         Action::BrushSize(i) => tools.brush_size == i,
         Action::Paint(s) => matches!(tools.controller.tool, Tool::Paint { .. }) && tools.paint == s,
@@ -862,6 +883,8 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 Category::Bulldoze => Tool::Bulldoze,
                 Category::Land => Tool::Land,
                 Category::Dam => Tool::Dam,
+                // Le bâtiment se choisit dans le sous-menu.
+                Category::Services => Tool::Select,
                 Category::Paint => paint_tool(tools),
                 Category::Terrain => terrain_tool(tools),
             };
@@ -882,6 +905,11 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             tools.controller.set_tool(Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[i] });
         }
         Action::Zone(z) => tools.controller.set_tool(Tool::Zone(z)),
+        Action::ServiceGroup(g) => {
+            tools.service_group = g;
+            tools.controller.set_tool(Tool::Select);
+        }
+        Action::Service(k) => tools.controller.set_tool(Tool::Service(k)),
         Action::Brush(k) => {
             tools.brush = k;
             let tool = terrain_tool(tools);
@@ -938,6 +966,7 @@ fn hud_buttons(
     mut sim: ResMut<Sim>,
     mut buttons: Query<(&HudButton, &mut BackgroundColor)>,
     mut panels: Query<(&SubPanel, &mut Node)>,
+    mut services: Query<(&HudButton, &mut Node), Without<SubPanel>>,
 ) {
     let clicked = mouse.just_released(MouseButton::Left);
     for (button, _) in &buttons {
@@ -956,6 +985,13 @@ fn hud_buttons(
         };
         if color.0 != wanted {
             color.0 = wanted;
+        }
+    }
+    for (button, mut node) in &mut services {
+        let Action::Service(kind) = button.action else { continue };
+        let display = if kind.group() == tools.service_group { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
         }
     }
     for (panel, mut node) in &mut panels {
@@ -1888,6 +1924,17 @@ fn update_ghost(
             fill_flat(&mut data);
             (data, materials.terrain.clone())
         }
+        Some(Ghost::Service { kind, plan }) => {
+            let (plot, handle) = match plan {
+                Ok(plan) => (Some(plan.plot), &materials.valid),
+                Err((_, plot)) => (*plot, &materials.invalid),
+            };
+            (plot.map_or_else(urban::UrbanMesh::default, |plot| urban::service_model(world, *kind, &plot, 0.1)), handle.clone())
+        }
+        Some(Ghost::ServiceTarget { id }) => {
+            let data = world.services().iter().find(|s| s.id == *id).map_or_else(urban::UrbanMesh::default, |s| urban::service_model(world, s.kind, &s.plot, 0.15));
+            (data, materials.bulldoze.clone())
+        }
         Some(Ghost::DamTarget { id }) => {
             let mut data = urban::UrbanMesh::default();
             if let Some(dam) = world.dams().iter().find(|d| d.id == *id) {
@@ -2038,6 +2085,22 @@ fn update_tooltip(
             Err(sim_core::TerraformError::NoEffect) => (String::new(), false),
             Err(error) => (texts.text(error.message_key()), true),
         },
+        Some(Ghost::Service { kind, plan }) => {
+            let (w, d) = kind.cells();
+            let details = texts.format(
+                "service-details",
+                &[
+                    ("name", Arg::from(texts.text(kind.message_key()))),
+                    ("width", Arg::from(w * sim_core::service::CELL_M)),
+                    ("depth", Arg::from(d * sim_core::service::CELL_M)),
+                    ("cost", Arg::from(text::money(&texts, kind.cost_cents()))),
+                ],
+            );
+            match plan {
+                Ok(_) => (format!("{details}\n{hint}"), false),
+                Err((error, _)) => (format!("{details}\n{}", texts.text(error.message_key())), true),
+            }
+        }
         Some(Ghost::Dam { plan, .. }) => match plan {
             Ok(dam) => {
                 let tile = sim.world.config().tile_size_m as f32;
@@ -2178,6 +2241,9 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("19-terrain-annule", brush(BrushKind::Raise), vec![(false, false, p(0.0, 150.0))]),
         ("20-peinture-fantome", gravel, vec![(true, false, p(-60.0, 90.0)), (false, false, p(-60.0, 90.0)), (false, false, p(60.0, 90.0))]),
         ("21-peinture", gravel, vec![(false, true, p(60.0, 90.0)), (false, false, p(0.0, 180.0))]),
+        ("22-service-fantome", Tool::Service(ServiceKind::SmallPark), vec![(false, false, p(-40.0, -22.0))]),
+        ("23-service-pose", Tool::Service(ServiceKind::SmallPark), vec![(false, true, p(-40.0, -22.0)), (false, false, p(-60.0, -22.0))]),
+        ("24-service-demolition", Tool::Bulldoze, vec![(false, false, p(-40.0, -22.0))]),
     ]
 }
 
@@ -2212,6 +2278,10 @@ fn tool_test(
         tools.open = match tool {
             Tool::Terrain { .. } => Some(Category::Terrain),
             Tool::Paint { .. } => Some(Category::Paint),
+            Tool::Service(kind) => {
+                tools.service_group = kind.group();
+                Some(Category::Services)
+            }
             _ => None,
         };
         if name == "19-terrain-annule" {
