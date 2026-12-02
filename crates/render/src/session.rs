@@ -313,6 +313,10 @@ pub struct GraphicsProfile {
     /// Distance (m) du modèle complet des véhicules ; l'allégé va jusqu'au
     /// triple, le lointain jusqu'à `viewer::VEHICLE_RANGE`.
     pub vehicle_detail_m: f32,
+    /// Piétons visibles au plus.
+    pub pedestrians: usize,
+    /// Distance (m) du modèle complet des piétons (`viewer::PERSON_RANGE`).
+    pub pedestrian_detail_m: f32,
 }
 
 impl GraphicsProfile {
@@ -331,6 +335,8 @@ impl GraphicsProfile {
                 building_detail_m: 260.0,
                 vehicles: 250,
                 vehicle_detail_m: 50.0,
+                pedestrians: 150,
+                pedestrian_detail_m: 30.0,
                 bloom: false,
                 ssao: false,
                 smaa: false,
@@ -349,6 +355,8 @@ impl GraphicsProfile {
                 building_detail_m: 360.0,
                 vehicles: 600,
                 vehicle_detail_m: 80.0,
+                pedestrians: 400,
+                pedestrian_detail_m: 40.0,
             },
             Quality::High => Self {
                 quality,
@@ -364,6 +372,8 @@ impl GraphicsProfile {
                 building_detail_m: 480.0,
                 vehicles: 1200,
                 vehicle_detail_m: 120.0,
+                pedestrians: 800,
+                pedestrian_detail_m: 55.0,
             },
             Quality::Ultra => Self {
                 quality,
@@ -379,6 +389,8 @@ impl GraphicsProfile {
                 building_detail_m: 700.0,
                 vehicles: 2000,
                 vehicle_detail_m: 180.0,
+                pedestrians: 1500,
+                pedestrian_detail_m: 80.0,
             },
         }
     }

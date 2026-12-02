@@ -583,6 +583,21 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     if let Some((_, node)) = world.roads().nodes().find(|(id, _)| !ring_node(*id) && degree(*id, true) >= 2 && degree(*id, false) >= 3) {
         marks.push(("carrefour-artere", at_node(node.pos)));
     }
+    // Trottoir le plus animé : le commerce le plus entouré.
+    let places: Vec<(bool, [f32; 2])> = world
+        .buildings()
+        .iter()
+        .filter(|(_, b)| b.complete)
+        .filter_map(|(_, b)| {
+            let lot = world.lots().at(b.tile)?;
+            let reach = lot.depth.to_f32() * 0.5 + 1.5;
+            Some((b.kind == BuildingKind::Shop, [lot.center.x.to_f32() + lot.front.x.to_f32() * reach, lot.center.y.to_f32() + lot.front.y.to_f32() * reach]))
+        })
+        .collect();
+    let around = |p: [f32; 2]| places.iter().filter(|(_, q)| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) < 60.0 * 60.0).count();
+    if let Some((_, p)) = places.iter().filter(|(shop, _)| *shop).max_by_key(|(_, p)| around(*p)) {
+        marks.push(("pietons", [p[0], altitude_at(world, p[0], p[1]), p[1]]));
+    }
     marks
 }
 

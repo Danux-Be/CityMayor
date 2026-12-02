@@ -34,6 +34,7 @@ pub mod corners;
 pub mod daylight;
 pub mod map_preview;
 pub mod nature;
+pub mod pedestrians;
 pub mod profile;
 pub mod roads;
 pub mod scene;

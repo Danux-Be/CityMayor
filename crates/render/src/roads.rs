@@ -34,6 +34,20 @@ const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 const UP: [f32; 3] = [0.0, 1.0, 0.0];
 /// Hauteur des bordures (trottoirs, terre-plein, îlot).
 pub const CURB_M: f32 = 0.15;
+/// Bord du trottoir laissé aux lampadaires, et marge côté façades (m).
+const WALK_CURB_M: f32 = 0.7;
+const WALK_WALL_M: f32 = 0.3;
+
+/// Milieu de la bande marchable d'un trottoir, depuis la bordure (m).
+pub(crate) fn walk_center(sidewalk: f32) -> f32 {
+    (WALK_CURB_M + sidewalk - WALK_WALL_M) * 0.5
+}
+
+/// Demi-largeur de la bande marchable (m).
+pub(crate) fn walk_half_band(sidewalk: f32) -> f32 {
+    ((sidewalk - WALK_WALL_M - WALK_CURB_M) * 0.5).max(0.0)
+}
+
 /// Surélévation des marquages au-dessus de l'asphalte.
 const PAINT_LIFT_M: f32 = 0.03;
 /// Largeur d'une ligne peinte.
@@ -174,6 +188,31 @@ impl Path {
         Self { points: points.to_vec(), normals, arc }
     }
 
+    /// Axe d'un ruban : aux continuités, la normale commune des deux rubans.
+    pub(crate) fn capped(points: &[[f32; 3]], caps: &[EndCap; 2]) -> Self {
+        let mut path = Self::new(points);
+        if let Some(n) = caps[0].normal {
+            path.normals[0] = n;
+        }
+        if let (Some(n), Some(last)) = (caps[1].normal, path.normals.last_mut()) {
+            *last = n;
+        }
+        path
+    }
+
+    /// Boucle (premier point = dernier) : même normale des deux côtés de la
+    /// couture.
+    pub(crate) fn close(&mut self) {
+        let n = self.normals.len();
+        let (a, b) = (self.normals[0], self.normals[n - 1]);
+        let m = [a[0] + b[0], a[1] + b[1]];
+        let l = (m[0] * m[0] + m[1] * m[1]).sqrt();
+        if l > 1e-3 {
+            self.normals[0] = [m[0] / l, m[1] / l];
+            self.normals[n - 1] = self.normals[0];
+        }
+    }
+
     pub(crate) fn length(&self) -> f32 {
         *self.arc.last().unwrap_or(&0.0)
     }
@@ -192,7 +231,7 @@ impl Path {
     }
 
     /// Stations de `s0` à `s1` : les deux bornes et les sommets entre elles.
-    fn stations(&self, s0: f32, s1: f32) -> Vec<([f32; 3], [f32; 2], f32)> {
+    pub(crate) fn stations(&self, s0: f32, s1: f32) -> Vec<([f32; 3], [f32; 2], f32)> {
         let mut out = vec![{
             let (p, n) = self.at(s0);
             (p, n, s0)
@@ -407,13 +446,7 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
     if strip.points.len() < 2 {
         return;
     }
-    let mut path = Path::new(&strip.points);
-    if let Some(n) = caps[0].normal {
-        path.normals[0] = n;
-    }
-    if let (Some(n), Some(last)) = (caps[1].normal, path.normals.last_mut()) {
-        *last = n;
-    }
+    let path = Path::capped(&strip.points, &caps);
     let total = path.length();
     let profile = Profile::of(strip.spec);
     let half = profile.half_width();
@@ -561,7 +594,7 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         let edge = half * side;
         let k = usize::from(side > 0.0);
         // Trottoir de ce côté : après les arrondis de bordure des carrefours.
-        let (w0, w1) = (caps[0].side[k].clamp(0.0, total * 0.5), (total - caps[1].side[k]).clamp(total * 0.5, total));
+        let (w0, w1) = sidewalk_span(&caps, k, total);
         if profile.sidewalk > 0.0 && inner_side != Some(side) {
             let outer = (half + profile.sidewalk) * side;
             let (lo, hi) = if side > 0.0 { (edge, outer) } else { (outer, edge) };
@@ -758,11 +791,40 @@ fn street_lamp(mesh: &mut UrbanMesh, path: &Path, s: f32, offset_m: f32, side: f
 /// Toute la voirie : routes, carrefours, îlots des ronds-points.
 #[must_use]
 pub fn road_mesh(world: &World, strips: &[RoadStrip]) -> UrbanMesh {
-    road_mesh_with_caps(world, strips).0
+    road_network(world, strips).mesh
 }
 
-/// Voirie et raccords de chaque ruban à ses carrefours.
-pub(crate) fn road_mesh_with_caps(world: &World, strips: &[RoadStrip]) -> (UrbanMesh, Vec<RoadStrip>, Vec<[EndCap; 2]>) {
+/// Bout d'un trottoir : ruban, côté (`false` gauche, `true` droit du sens
+/// `a → b`), bout (`false` début, `true` fin).
+pub(crate) type WalkEnd = (usize, bool, bool);
+
+/// Deux trottoirs qui se suivent : au coin d'un carrefour (points du milieu
+/// du coin, dessus du trottoir), ou dans le prolongement l'un de l'autre.
+#[derive(Clone, Debug)]
+pub(crate) struct WalkJoint {
+    pub ends: [WalkEnd; 2],
+    pub points: Vec<[f32; 3]>,
+}
+
+/// La voirie dessinée et ce qu'il faut pour y circuler.
+pub(crate) struct RoadNetworkMesh {
+    pub mesh: UrbanMesh,
+    /// Rubans fusionnés, raccords de chacun à ses carrefours, et côté de
+    /// l'îlot des anneaux.
+    pub strips: Vec<RoadStrip>,
+    pub caps: Vec<[EndCap; 2]>,
+    pub inner_sides: Vec<Option<f32>>,
+    pub walks: Vec<WalkJoint>,
+}
+
+/// Abscisses du trottoir d'un côté (`0` gauche, `1` droit), après les
+/// arrondis de bordure des carrefours.
+pub(crate) fn sidewalk_span(caps: &[EndCap; 2], side: usize, total: f32) -> (f32, f32) {
+    (caps[0].side[side].clamp(0.0, total * 0.5), (total - caps[1].side[side]).clamp(total * 0.5, total))
+}
+
+/// Voirie, raccords de chaque ruban à ses carrefours, suite des trottoirs.
+pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMesh {
     // Le sol terrassé (même calcul que le maillage du sol) : les talus de
     // la voirie descendent jusqu'à lui.
     let carve = crate::nature::RoadCarve::new(strips);
@@ -775,6 +837,7 @@ pub(crate) fn road_mesh_with_caps(world: &World, strips: &[RoadStrip]) -> (Urban
         ends.entry(strip.nodes[1]).or_default().push((i, false));
     }
     let mut caps = vec![[EndCap::default(); 2]; strips.len()];
+    let mut walks = Vec::new();
     let inner_sides: Vec<Option<f32>> = strips
         .iter()
         .map(|strip| {
@@ -806,12 +869,21 @@ pub(crate) fn road_mesh_with_caps(world: &World, strips: &[RoadStrip]) -> (Urban
                     let m = [m[0] / l, m[1] / l];
                     caps[*i][usize::from(!*si)].normal = Some(m);
                     caps[*j][usize::from(!*sj)].normal = Some([m[0] * flip, m[1] * flip]);
+                    let walk = |k: usize, right: bool| {
+                        Profile::of(strips[k].spec).sidewalk > 0.0 && strips[k].progress >= 1.0 && inner_sides[k] != Some(if right { 1.0 } else { -1.0 })
+                    };
+                    for right in [false, true] {
+                        let other = right == (flip > 0.0);
+                        if walk(*i, right) && walk(*j, other) {
+                            walks.push(WalkJoint { ends: [(*i, right, !*si), (*j, other, !*sj)], points: Vec::new() });
+                        }
+                    }
                 }
             }
             continue;
         }
         let ring_node = arms.iter().any(|a| strips[a.strip].ring_center.is_some());
-        junction(world, &carve, &mut mesh, &arms, ring_node, &mut caps);
+        junction(world, &carve, &mut mesh, &arms, ring_node, &mut caps, &mut walks);
     }
 
     for ((strip, cap), inner) in strips.iter().zip(&caps).zip(&inner_sides) {
@@ -833,7 +905,7 @@ pub(crate) fn road_mesh_with_caps(world: &World, strips: &[RoadStrip]) -> (Urban
             skirt_disc(world, &mut mesh, c, r);
         }
     }
-    (mesh, merged, caps)
+    RoadNetworkMesh { mesh, strips: merged, caps, inner_sides, walks }
 }
 
 // ------------------------------------------------------------------ carrefours
@@ -1259,7 +1331,7 @@ fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], lift: f32) -> V
 
 /// Carrefour : polygone de chaussée, coins de trottoir arrondis, raccords
 /// des bras (`caps`).
-fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, caps: &mut [[EndCap; 2]]) {
+fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, caps: &mut [[EndCap; 2]], joints: &mut Vec<WalkJoint>) {
     let mut arms = arms.to_vec();
     arms.sort_by(|a, b| a.angle.total_cmp(&b.angle));
     let n = arms.len();
@@ -1320,6 +1392,14 @@ fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm]
             continue;
         }
         let outer = corner_points(&corners[k], a, b, walks, 0.0);
+        if walks[0] > 0.0 && walks[1] > 0.0 && a.open && b.open {
+            // Droite du bras `a` et gauche du bras `b`, en s'éloignant.
+            let middle = corner_points(&corners[k], a, b, [walk_center(walks[0]), walk_center(walks[1])], CURB_M);
+            joints.push(WalkJoint {
+                ends: [(a.strip, a.start, !a.start), (b.strip, !b.start, !b.start)],
+                points: middle.into_iter().map(|(p, _)| p).collect(),
+            });
+        }
         let lift = |p: [f32; 3]| [p[0], p[1] + CURB_M, p[2]];
         for w in 0..curb.len() - 1 {
             let quad = [lift(curb[w].0), lift(curb[w + 1].0), lift(outer[w + 1].0), lift(outer[w].0)];
@@ -1765,7 +1845,7 @@ mod tests {
             world.tick();
         }
         let strips = scene::roads(&world);
-        let (mesh, strips, caps) = road_mesh_with_caps(&world, &strips);
+        let RoadNetworkMesh { mesh, strips, caps, .. } = road_network(&world, &strips);
         let walks = triangles(&mesh, Layer::Sidewalk);
         let mut bad = Vec::new();
         for (strip, cap) in strips.iter().zip(&caps) {
@@ -1786,6 +1866,19 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} points de chaussée sous un trottoir, ex. {:?}", bad.len(), &bad[..bad.len().min(6)]);
+    }
+
+    #[test]
+    fn pedestrians_walk_on_the_drawn_sidewalks() {
+        let mut world = scene::demo_city();
+        for _ in 0..300 {
+            world.tick();
+        }
+        let roads = road_network(&world, &scene::roads(&world));
+        let walks = triangles(&roads.mesh, Layer::Sidewalk);
+        let points = crate::pedestrians::WalkNetwork::build(&roads).samples();
+        let off: Vec<_> = points.iter().filter(|p| !covered(&walks, [p[0], p[2]])).collect();
+        assert!(points.len() > 5_000 && off.len() * 200 < points.len(), "{} points hors trottoir sur {}, ex. {:?}", off.len(), points.len(), &off[..off.len().min(6)]);
     }
 
     #[test]
@@ -1843,7 +1936,7 @@ mod tests {
         }
         let strips = scene::roads(&world);
         let carve = crate::nature::RoadCarve::new(&strips);
-        let (mesh, merged, caps) = road_mesh_with_caps(&world, &strips);
+        let RoadNetworkMesh { mesh, strips: merged, caps, .. } = road_network(&world, &strips);
         let banks = triangles(&mesh, Layer::Lawn);
         let (w, h) = crate::nature::play_size_m(&world);
         let mut floating = Vec::new();

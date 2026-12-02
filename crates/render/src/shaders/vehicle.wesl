@@ -8,10 +8,18 @@
 // - Masque : R = peinture (teintée), G = rugosité, B = vitre (0,5) / optique (1).
 
 import bevy_pbr::render::{
-    pbr_fragment::pbr_input_from_standard_material,
-    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_functions,
     view_transformations::position_world_to_clip,
+};
+
+// Passe préalable (profondeur et normales de l'occlusion ambiante) : seule
+// la pose des roues y compte.
+@if(PREPASS_PIPELINE)
+import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::{
+    pbr_fragment::pbr_input_from_standard_material,
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
     mesh_view_bindings::view,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -53,12 +61,20 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
             steer = (f32((tag >> 26u) & 31u) - 16.0) / 15.0 * 0.6;
         }
         vertex.position = turn_wheel(vertex.position - hub.xyz, roll, steer) + hub.xyz;
-        vertex.normal = turn_wheel(vertex.normal, roll, steer);
+        @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+            vertex.normal = turn_wheel(vertex.normal, roll, steer);
+        }
     }
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
-    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+        out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    }
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+        out.unclipped_depth = out.position.z;
+        out.position.z = min(out.position.z, 1.0);
+    }
     out.uv = vertex.uv;
     out.color = vertex.color;
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
@@ -69,10 +85,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     return out;
 }
 
+@if(!PREPASS_PIPELINE)
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return pow(c, vec3<f32>(2.2));
 }
 
+@if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(
     in: VertexOutput,
