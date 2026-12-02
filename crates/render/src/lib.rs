@@ -36,6 +36,7 @@ pub mod scene;
 pub mod session;
 pub mod site;
 pub mod urban;
+pub mod vehicles;
 
 #[cfg(feature = "viewer")]
 pub mod hud;

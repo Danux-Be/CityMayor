@@ -260,6 +260,11 @@ pub struct GraphicsProfile {
     /// Distance (m, caméra → centre d'un carré de ville) au-delà de laquelle
     /// les bâtiments passent au niveau de détail lointain.
     pub building_detail_m: f32,
+    /// Véhicules en circulation au plus.
+    pub vehicles: usize,
+    /// Distance (m) du modèle complet des véhicules ; l'allégé va jusqu'au
+    /// triple, le lointain jusqu'à `viewer::VEHICLE_RANGE`.
+    pub vehicle_detail_m: f32,
 }
 
 impl GraphicsProfile {
@@ -276,6 +281,8 @@ impl GraphicsProfile {
                 distant_tree_shadows: false,
                 terrain_detail: 0.0,
                 building_detail_m: 260.0,
+                vehicles: 250,
+                vehicle_detail_m: 50.0,
                 bloom: false,
                 ssao: false,
                 smaa: false,
@@ -292,6 +299,8 @@ impl GraphicsProfile {
                 distant_tree_shadows: false,
                 terrain_detail: 1.0,
                 building_detail_m: 360.0,
+                vehicles: 600,
+                vehicle_detail_m: 80.0,
             },
             Quality::High => Self {
                 quality,
@@ -305,6 +314,8 @@ impl GraphicsProfile {
                 distant_tree_shadows: false,
                 terrain_detail: 1.0,
                 building_detail_m: 480.0,
+                vehicles: 1200,
+                vehicle_detail_m: 120.0,
             },
             Quality::Ultra => Self {
                 quality,
@@ -318,6 +329,8 @@ impl GraphicsProfile {
                 distant_tree_shadows: true,
                 terrain_detail: 1.0,
                 building_detail_m: 700.0,
+                vehicles: 2000,
+                vehicle_detail_m: 180.0,
             },
         }
     }

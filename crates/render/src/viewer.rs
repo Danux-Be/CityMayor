@@ -46,7 +46,7 @@ use sim_core::{FixedStepClock, World, ZoneType};
 
 use std::collections::HashMap;
 
-use crate::{hud, nature, roads, scene, screens, urban};
+use crate::{hud, nature, roads, scene, screens, urban, vehicles};
 
 /// Ticks simulés avant d'ouvrir la fenêtre : la ville est déjà peuplée.
 const PRESIMULATION_TICKS: u64 = crate::session::NEW_GAME_TICKS;
@@ -54,6 +54,7 @@ const PRESIMULATION_TICKS: u64 = crate::session::NEW_GAME_TICKS;
 type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExtension>;
 type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExtension>;
 type UrbanMaterial = ExtendedMaterial<StandardMaterial, UrbanExtension>;
+type VehicleMaterial = ExtendedMaterial<StandardMaterial, VehicleExtension>;
 type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeExtension>;
 
 /// Feuillage : matériau standard (atlas détouré par l'alpha), mais **hors
@@ -140,6 +141,42 @@ impl MaterialExtension for UrbanExtension {
     }
 }
 
+/// Véhicules : peinture teintée par instance, roues animées
+/// (`shaders/vehicle.wesl`). Hors pré-passe : ses sommets de roues bougent
+/// dans la passe principale seulement.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+struct VehicleExtension {
+    #[texture(100, dimension = "2d_array")]
+    #[sampler(101)]
+    layers: Handle<Image>,
+    /// x : nuit (0..1), y : intensité des lumières.
+    #[uniform(102)]
+    lighting: Vec4,
+    /// Ciel à l'horizon et au zénith (reflets).
+    #[uniform(102)]
+    horizon: Vec4,
+    #[uniform(102)]
+    zenith: Vec4,
+    /// Peinture, rugosité, vitres et optiques.
+    #[texture(103, dimension = "2d_array")]
+    #[sampler(104)]
+    masks: Handle<Image>,
+}
+
+impl MaterialExtension for VehicleExtension {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://city_render/shaders/vehicle.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://city_render/shaders/vehicle.wesl".into()
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+}
+
 /// Lancée par le binaire `city-viewer`.
 ///
 /// Déroulé : écran du studio → menu principal → chargement → partie
@@ -181,17 +218,20 @@ pub fn run() {
     embedded_asset!(app, "shaders/terrain.wesl");
     embedded_asset!(app, "shaders/water.wesl");
     embedded_asset!(app, "shaders/urban.wesl");
+    embedded_asset!(app, "shaders/vehicle.wesl");
     app.insert_resource(Texts(texts)).add_plugins((
         MaterialPlugin::<TerrainMaterial>::default(),
         MaterialPlugin::<WaterMaterial>::default(),
         MaterialPlugin::<UrbanMaterial>::default(),
         MaterialPlugin::<TreeMaterial>::default(),
+        MaterialPlugin::<VehicleMaterial>::default(),
         screens::ScreensPlugin { start, request },
         hud::HudPlugin,
     ))
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(Handles::default())
     .insert_resource(City::default())
+    .insert_resource(Cars::default())
     .insert_resource(Tour::inactive())
     .init_resource::<Graphics>()
     .init_resource::<CurrentSky>()
@@ -209,6 +249,7 @@ pub fn run() {
             day_night,
             adapt_fog,
             refresh_city,
+            animate_traffic,
             stream_forest,
             (auto_screenshot, screenshot_on_key).chain(),
         )
@@ -244,13 +285,14 @@ fn fps_probe(time: Res<Time>, mut acc: Local<(f32, u32, f32)>, mut exit: Message
 pub(crate) fn reset_game_resources(commands: &mut Commands) {
     commands.insert_resource(Handles::default());
     commands.insert_resource(City::default());
+    commands.insert_resource(Cars::default());
     commands.insert_resource(Tour::inactive());
     commands.remove_resource::<Forest>();
     commands.remove_resource::<Ground>();
     commands.insert_resource(ClearColor(Color::BLACK));
 }
 
-/// Diagnostic de performance : `CITYMAYOR_DISABLE=arbres,ombres,eau,sol,msaa`
+/// Diagnostic de performance : `CITYMAYOR_DISABLE=arbres,ombres,eau,sol,msaa,vehicules`
 /// retire des éléments du rendu pour mesurer leur coût (avec le tour).
 fn disabled(feature: &str) -> bool {
     std::env::var("CITYMAYOR_DISABLE").is_ok_and(|list| list.split(',').any(|f| f.trim() == feature))
@@ -330,6 +372,10 @@ struct City {
     chunks: HashMap<(u32, u32), CityChunk>,
     /// Distance de bascule vers le niveau de détail lointain (m).
     lod_m: f32,
+    /// Voies reconstruites, à remettre aux véhicules, et l'empreinte du
+    /// réseau correspondant (segments, routes ouvertes, nœuds).
+    lanes: Option<vehicles::LaneNetwork>,
+    lane_signature: (u32, u32, u32),
 }
 
 /// Empreintes (visuelle, occupation) d'un morceau, et ses entités (une par
@@ -377,8 +423,16 @@ impl City {
             let strips = scene::roads(world);
             self.roads = urban::RoadIndex::new(&strips);
             self.road_signature = signature;
+            let (road_mesh, lanes) = vehicles::LaneNetwork::with_mesh(world, &strips);
+            // L'avancement d'un chantier ne change rien pour les véhicules.
+            let open = world.roads().segments().filter(|(_, s)| s.is_open(now)).count() as u32;
+            let lane_signature = (world.roads().live_segments(), open, world.roads().node_count());
+            if lane_signature != self.lane_signature {
+                self.lane_signature = lane_signature;
+                self.lanes = Some(lanes);
+            }
             if let Some(mut mesh) = meshes.get_mut(&handles.roads) {
-                *mesh = urban_mesh(roads::road_mesh(world, &strips), RenderAssetUsages::default());
+                *mesh = urban_mesh(road_mesh, RenderAssetUsages::default());
             }
         }
         let roads_changed = network_changed;
@@ -619,8 +673,11 @@ fn apply_graphics(
     trees: Query<(Entity, &TreeLevel)>,
     city_levels: Query<(Entity, &CityLevel)>,
     city: Option<ResMut<City>>,
+    mut cars: ResMut<Cars>,
 ) {
     let profile = graphics.0;
+    cars.view.limit = profile.vehicles;
+    cars.detail_m = profile.vehicle_detail_m;
     if let Some(mut city) = city {
         city.lod_m = profile.building_detail_m;
     }
@@ -734,6 +791,173 @@ impl OrbitCamera {
     }
 }
 
+/// Circulation visible et ses entités.
+#[derive(Resource, Default)]
+struct Cars {
+    view: vehicles::TrafficView,
+    /// Distance du modèle complet (m).
+    detail_m: f32,
+    material: Handle<VehicleMaterial>,
+    meshes: Vec<[Handle<Mesh>; vehicles::LOD_COUNT]>,
+    beam_mesh: Handle<Mesh>,
+    beam_material: Handle<StandardMaterial>,
+    /// Entités réutilisées : véhicule, son faisceau, (modèle, niveau) affichés.
+    pool: Vec<(Entity, Entity, (usize, usize))>,
+}
+
+/// Portée d'affichage des véhicules, en multiples de la distance du modèle
+/// complet : fin du modèle allégé, fin de l'affichage.
+const VEHICLE_RANGE: [f32; 2] = [3.0, 16.0];
+/// Portée des faisceaux de phares (m).
+const BEAM_RANGE_M: f32 = 600.0;
+
+/// Tache des phares sur la chaussée : un trapèze devant la voiture et sa
+/// texture (deux lobes qui s'estompent).
+fn headlight_beam() -> (Mesh, Image) {
+    const W: u32 = 64;
+    const H: u32 = 128;
+    let mut data = Vec::with_capacity((W * H * 4) as usize);
+    for y in 0..H {
+        // v = 0 : au pied de la voiture.
+        let v = (y as f32 + 0.5) / H as f32;
+        for x in 0..W {
+            let u = (x as f32 + 0.5) / W as f32 * 2.0 - 1.0;
+            let lobe = |c: f32| (-((u - c) / 0.42).powi(2)).exp();
+            let along = (v / 0.12).min(1.0) * (1.0 - v).powf(1.6);
+            let edge = (1.0 - u.abs()).clamp(0.0, 1.0).powf(0.8);
+            let l = ((lobe(-0.28) + lobe(0.28)) * along * edge).min(1.0);
+            data.extend([(l * 255.0) as u8; 3]);
+            data.push(255);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::linear();
+    let positions = vec![[0.9, 0.12, 2.0], [-0.9, 0.12, 2.0], [-3.2, 0.12, 19.0], [3.2, 0.12, 19.0]];
+    let normals = vec![[0.0, 1.0, 0.0]; 4];
+    let uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let beam = mesh(positions, normals, None, Some(uvs), vec![0, 1, 2, 0, 2, 3], RenderAssetUsages::RENDER_WORLD);
+    (beam, image)
+}
+
+/// Fait rouler les véhicules et met à jour leurs entités.
+#[allow(clippy::too_many_arguments)]
+fn animate_traffic(
+    mut commands: Commands,
+    time: Res<Time>,
+    sim: Res<Sim>,
+    sky: Res<CurrentSky>,
+    mut city: ResMut<City>,
+    mut cars: ResMut<Cars>,
+    mut materials: ResMut<Assets<VehicleMaterial>>,
+    camera: Query<&Transform, With<OrbitCamera>>,
+    mut shown: Query<(&mut Transform, &mut Visibility, &mut Mesh3d, &mut bevy::mesh::MeshTag), Without<OrbitCamera>>,
+    mut beams: Query<&mut Visibility, (With<HeadlightBeam>, Without<bevy::mesh::MeshTag>)>,
+) {
+    if disabled("vehicules") || cars.meshes.is_empty() {
+        return;
+    }
+    let cars = &mut *cars;
+    if let Some(lanes) = city.lanes.take() {
+        cars.view.set_network(lanes);
+    }
+    let hour = std::env::var("CITYMAYOR_HOUR")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| crate::daylight::hour_of(sim.world.current_tick().raw(), sim.world.config().ticks_per_day));
+    let factor = match sim.speed {
+        0 => 0.0,
+        1 => 1.0,
+        2 => 2.0,
+        _ => 4.0,
+    };
+    cars.view.step(&sim.world, hour, time.delta_secs().min(0.1) * factor);
+    let sky = &sky.0;
+    if let Some(mut material) = materials.get_mut(&cars.material) {
+        material.extension.lighting.x = sky.night;
+        material.extension.horizon = Vec4::new(sky.horizon[0], sky.horizon[1], sky.horizon[2], 0.0);
+        material.extension.zenith = Vec4::new(sky.zenith[0], sky.zenith[1], sky.zenith[2], 0.0);
+    }
+    let eye = camera.iter().next().map_or(Vec3::ZERO, |t| t.translation);
+    let detail = cars.detail_m.max(20.0);
+    for (index, vehicle) in cars.view.vehicles().iter().enumerate() {
+        let pose = vehicle.pose(cars.view.network());
+        let position = Vec3::from(pose.position);
+        let distance = eye.distance(position);
+        let lod = if distance < detail {
+            0
+        } else if distance < detail * VEHICLE_RANGE[0] {
+            1
+        } else {
+            2
+        };
+        let visible = distance < detail * VEHICLE_RANGE[1];
+        let z = Vec3::from(pose.direction);
+        let x = Vec3::Y.cross(z).normalize_or(Vec3::X);
+        let transform = Transform {
+            translation: position,
+            rotation: Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)),
+            scale: Vec3::splat(pose.scale.max(0.01)),
+        };
+        let tag = vehicles::instance_tag(vehicle.model, vehicle.paint, &pose);
+        let beam_on = visible && sky.night > 0.25 && distance < BEAM_RANGE_M && pose.scale > 0.9;
+        let show = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
+        if index >= cars.pool.len() {
+            let beam = commands
+                .spawn((
+                    Mesh3d(cars.beam_mesh.clone()),
+                    MeshMaterial3d(cars.beam_material.clone()),
+                    Transform::default(),
+                    show(beam_on),
+                    HeadlightBeam,
+                    bevy::light::NotShadowCaster,
+                    bevy::light::NotShadowReceiver,
+                ))
+                .id();
+            let entity = commands
+                .spawn((
+                    Mesh3d(cars.meshes[vehicle.model][lod].clone()),
+                    MeshMaterial3d(cars.material.clone()),
+                    bevy::mesh::MeshTag::new(tag),
+                    transform,
+                    show(visible),
+                ))
+                .add_child(beam)
+                .id();
+            cars.pool.push((entity, beam, (vehicle.model, lod)));
+            continue;
+        }
+        let (entity, beam, current) = &mut cars.pool[index];
+        let Ok((mut t, mut visibility, mut mesh3d, mut mesh_tag)) = shown.get_mut(*entity) else { continue };
+        visibility.set_if_neq(show(visible));
+        if visible {
+            *t = transform;
+            mesh_tag.value = tag;
+            if *current != (vehicle.model, lod) {
+                *current = (vehicle.model, lod);
+                mesh3d.0 = cars.meshes[vehicle.model][lod].clone();
+            }
+        }
+        if let Ok(mut v) = beams.get_mut(*beam) {
+            v.set_if_neq(show(beam_on));
+        }
+    }
+    for (entity, _, _) in &cars.pool[cars.view.vehicles().len().min(cars.pool.len())..] {
+        if let Ok((_, mut visibility, _, _)) = shown.get_mut(*entity) {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+/// Tache des phares d'un véhicule.
+#[derive(Component)]
+struct HeadlightBeam;
+
 #[derive(Component)]
 struct SkyDome;
 
@@ -812,9 +1036,33 @@ fn urban_detail_layers() -> Image {
     texture_array("urban_detail", &SOURCES, &urban::LAYER_NAMES)
 }
 
-/// Tableau de textures JPEG 1024², mipmaps calculés au chargement.
+/// Couleur et masque des véhicules (`vehicles::VEHICLE_NAMES`).
+fn vehicle_layers() -> (Image, Image) {
+    macro_rules! layers {
+        ($suffix:literal, $($name:literal),* $(,)?) => {
+            [$(include_bytes!(concat!("../assets/vehicles/", $name, $suffix)).as_slice()),*]
+        };
+    }
+    const COLORS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
+        ".jpg", "citadine", "compacte", "berline", "break", "coupe", "monospace", "suv", "tout_terrain", "pickup", "sportive", "taxi", "fourgon", "camion",
+    );
+    const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
+        "_masque.jpg", "citadine", "compacte", "berline", "break", "coupe", "monospace", "suv", "tout_terrain", "pickup", "sportive", "taxi", "fourgon", "camion",
+    );
+    (
+        texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
+        texture_array_as("vehicle_masks", &MASKS, &vehicles::VEHICLE_NAMES, TextureFormat::Rgba8Unorm),
+    )
+}
+
+/// Tableau de textures JPEG 1024² en couleur (sRGB).
 fn texture_array(label: &'static str, sources: &[&[u8]], names: &[&str]) -> Image {
-    let format = TextureFormat::Rgba8UnormSrgb;
+    texture_array_as(label, sources, names, TextureFormat::Rgba8UnormSrgb)
+}
+
+/// Tableau de textures JPEG 1024², mipmaps calculés au chargement. Avec un
+/// format linéaire, les octets sont des données brutes.
+fn texture_array_as(label: &'static str, sources: &[&[u8]], names: &[&str], format: TextureFormat) -> Image {
     const SIZE: u32 = 1024;
     let mip_levels = SIZE.ilog2() + 1;
     let mut data = Vec::new();
@@ -828,7 +1076,7 @@ fn texture_array(label: &'static str, sources: &[&[u8]], names: &[&str]) -> Imag
             RenderAssetUsages::RENDER_WORLD,
         )
         .unwrap_or_else(|e| panic!("texture {} illisible : {e}", names[index]));
-        let rgba = decoded.convert(format).expect("conversion RGBA8");
+        let rgba = decoded.convert(TextureFormat::Rgba8UnormSrgb).expect("conversion RGBA8");
         let mut level = rgba.data.expect("pixels");
         assert_eq!(level.len(), (SIZE * SIZE * 4) as usize, "les couches doivent faire 1024²");
         let mut size = SIZE;
@@ -951,6 +1199,7 @@ fn setup(
     mut city: ResMut<City>,
     graphics: Res<Graphics>,
     mut tree_materials: ResMut<Assets<TreeMaterial>>,
+    mut vehicle_materials: ResMut<Assets<VehicleMaterial>>,
 ) {
     // Un seul passage, à la fin de l'écran de chargement.
     commands.remove_resource::<screens::BuildScene>();
@@ -1026,6 +1275,39 @@ fn setup(
     commands.spawn((Mesh3d(handles.roads.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default()));
     city.lod_m = graphics.0.building_detail_m;
     city.refresh(world, &mut commands, &mut meshes, &handles);
+
+    // --- véhicules : un maillage par modèle et par niveau, un matériau commun
+    let (layers, masks) = vehicle_layers();
+    let mut cars = Cars::default();
+    cars.view.limit = graphics.0.vehicles;
+    cars.material = vehicle_materials.add(VehicleMaterial {
+        base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.4, ..default() },
+        extension: VehicleExtension {
+            layers: images.add(layers),
+            lighting: Vec4::new(0.0, NIGHT_LIGHT_SCALE, 0.0, 0.0),
+            horizon: Vec4::ZERO,
+            zenith: Vec4::ZERO,
+            masks: images.add(masks),
+        },
+    });
+    cars.meshes = vehicles::fleet()
+        .iter()
+        .map(|m| {
+            m.lods.clone().map(|l| meshes.add(mesh(l.positions, l.normals, Some(l.hubs), Some(l.uvs), l.indices, static_usage)))
+        })
+        .collect();
+    let (beam_mesh, beam_image) = headlight_beam();
+    cars.beam_mesh = meshes.add(beam_mesh);
+    cars.beam_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.42, 0.38, 0.3),
+        base_color_texture: Some(images.add(beam_image)),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        fog_enabled: false,
+        depth_bias: 60.0,
+        ..default()
+    });
+    commands.insert_resource(cars);
 
     // --- forêts du décor (une entité par cellule de 1 km : culling)
     // Arbres : un seul matériau, l'atlas (cartes de feuillage, écorces,
@@ -1584,7 +1866,9 @@ pub(crate) struct Tour {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 12] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 14] = [
+    ("voitures", 0.7, 0.45, 24.0),
+    ("voitures-feux", 2.4, 0.9, 30.0),
     ("pont", 0.6, 0.22, 110.0),
     ("pont-dessous", 2.2, 0.08, 70.0),
     ("feux", 1.57, 0.32, 30.0),
@@ -1626,7 +1910,8 @@ impl Tour {
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {
             let key = match name {
                 "carrefour-rasant" | "stop" => "carrefour",
-                "feux" => "carrefour-artere",
+                "feux" | "voitures-feux" => "carrefour-artere",
+                "voitures" => "rond-point-route",
                 "pont-dessous" => "pont",
                 _ => name,
             };
