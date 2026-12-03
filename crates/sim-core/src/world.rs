@@ -321,6 +321,9 @@ pub struct World {
     next_road_opening: Option<Tick>,
     /// Journal des commandes `(tick, commande)` : sauvegarde par rejeu.
     journal: Vec<(u64, Command)>,
+    /// Version des règles (`RULES`) : une partie ancienne se rejoue avec
+    /// les siennes.
+    rules: u32,
 
     buildings: Buildings,
     land_value: LandValueLayer,
@@ -351,6 +354,16 @@ pub struct World {
     population_cursor: usize,
     events: Vec<SimEvent>,
 }
+
+/// Version des règles de la simulation. À augmenter quand une commande
+/// donne un autre résultat qu'avant, en gardant l'ancien comportement pour
+/// les versions passées.
+///
+/// 1. Version d'origine.
+/// 2. Services : une autoroute plus proche ne masque plus la rue ; les
+///    routes et ronds-points ne mordent plus que de 25 cm (et non 1 m) sur
+///    une parcelle de service.
+pub const RULES: u32 = 2;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -423,6 +436,7 @@ impl World {
             road_access_dirty: false,
             next_road_opening: None,
             journal: Vec::new(),
+            rules: RULES,
             buildings,
             land_value,
             census,
@@ -682,6 +696,17 @@ impl World {
     pub fn queue(&mut self, command: Command) {
         self.journal.push((self.tick.raw(), command.clone()));
         self.commands.push_back(command);
+    }
+
+    /// Version des règles appliquées aux commandes.
+    #[must_use]
+    pub fn rules(&self) -> u32 {
+        self.rules
+    }
+
+    /// Applique les règles d'une version passée (rejeu d'une sauvegarde).
+    pub fn set_rules(&mut self, rules: u32) {
+        self.rules = rules.clamp(1, RULES);
     }
 
     /// Commandes reçues depuis la création du monde, avec leur tick.

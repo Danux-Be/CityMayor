@@ -100,7 +100,7 @@ pub use terraform::{BrushKind, TerraformError, TerrainPlan, TerrainStroke};
 pub use territory::{LandError, Territory};
 pub use traffic::{Traffic, Trip};
 pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
-pub use world::{SimConfig, SimEvent, TickReport, World};
+pub use world::{SimConfig, SimEvent, TickReport, World, RULES};
 pub use dam::{Dam, DamError};
 pub use service::{Plot, Service, ServiceError, ServiceGroup, ServiceKind, ServicePlan, ServiceRefusal};
 pub use resources::{Resource, ResourceParams, Resources};
