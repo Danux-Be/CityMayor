@@ -141,7 +141,7 @@ démolition automatique.
 - `scene.rs` : aucun Bevy, testé (blocs sains, rubans courbes, maillage valide,
   déterminisme).
 - `viewer.rs` : terrain (grille), bâtiments fusionnés en un mesh coloré, routes
-  en rubans, caméra orbitale (WASD/QE/RF/ZX), lumière directionnelle.
+  en rubans, caméra orbitale (WASD déplacer, QE tourner, TG incliner, RF zoomer), arrêtée par les bâtiments (`camera.rs`), lumière directionnelle.
 - Reconstruction des meshes seulement quand `(bâtiments, segments, mois)` change.
 - Capture : `citymayor-auto.png` après 4 s, `F12` pour une capture manuelle.
 

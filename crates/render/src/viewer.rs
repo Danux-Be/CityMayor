@@ -454,6 +454,8 @@ struct City {
     chunks: HashMap<(u32, u32), CityChunk>,
     /// Distance de bascule vers le niveau de détail lointain (m).
     lod_m: f32,
+    /// Relief des bâtiments, pour la caméra.
+    solids: crate::camera::Solids,
     /// Voies reconstruites, à remettre aux véhicules, et l'empreinte du
     /// réseau correspondant (segments, routes ouvertes, nœuds).
     lanes: Option<vehicles::LaneNetwork>,
@@ -602,6 +604,9 @@ impl City {
             if let Some(mut mesh) = meshes.get_mut(&handles.roads) {
                 *mesh = urban_mesh(road_mesh, RenderAssetUsages::default());
             }
+            let mut patch = crate::camera::SolidPatch::default();
+            patch.add_roads(&strips);
+            self.solids.replace(crate::camera::ROADS, patch);
             self.strips = strips;
         }
         let roads_changed = network_changed;
@@ -658,8 +663,10 @@ impl City {
                     commands.entity(entity).despawn();
                     meshes.remove(&handle);
                 }
+                let mut patch = crate::camera::SolidPatch::default();
                 for far in [false, true] {
-                    let data = urban::buildings_in(world, &self.roads, cx, cy, cx + CITY_CHUNK_TILES, cy + CITY_CHUNK_TILES, far);
+                    let area = [cx, cy, cx + CITY_CHUNK_TILES, cy + CITY_CHUNK_TILES];
+                    let data = urban::buildings_and_solids(world, &self.roads, area, far, (!far).then_some(&mut patch));
                     if data.is_empty() {
                         continue;
                     }
@@ -675,6 +682,7 @@ impl City {
                         .id();
                     entry.2.push((entity, handle));
                 }
+                self.solids.replace((cx, cy), patch);
             }
         }
         changed
@@ -1084,6 +1092,9 @@ pub(crate) struct OrbitCamera {
     target_pitch: f32,
     target_distance: f32,
     bounds: nature::CameraBounds,
+    /// Hauteur du point visé au-dessus du sol, vue de près.
+    aim_lift: f32,
+    rig: crate::camera::Rig,
 }
 
 impl OrbitCamera {
@@ -1097,6 +1108,7 @@ impl OrbitCamera {
         self.yaw = yaw;
         self.pitch = pitch;
         self.distance = distance;
+        self.rig.jump();
     }
 }
 
@@ -1938,8 +1950,10 @@ fn setup(
         target_pitch: pitch,
         target_distance: distance,
         bounds,
+        aim_lift: 0.0,
+        rig: crate::camera::Rig::default(),
     };
-    let transform = orbit_transform(&orbit, world);
+    let transform = Transform::from_translation(orbit.wanted_eye(focus)).looking_at(focus, Vec3::Y);
     commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
@@ -2016,30 +2030,31 @@ fn camera_controls(
     tour: Res<Tour>,
     tools: Res<hud::Tools>,
     over_hud: Res<hud::PointerOverHud>,
+    city: Res<City>,
     mut query: Query<(&mut Transform, &mut OrbitCamera)>,
 ) {
     let dt = time.delta_secs().min(0.1);
     for (mut transform, mut camera) in &mut query {
         if !tour.active {
             let rotate = 1.6 * dt;
-            let pan = camera.target_distance.max(60.0) * 0.9 * dt;
+            let pan = camera.target_distance.max(20.0) * 0.9 * dt;
             if keys.pressed(KeyCode::KeyQ) {
                 camera.target_yaw += rotate;
             }
             if keys.pressed(KeyCode::KeyE) {
                 camera.target_yaw -= rotate;
             }
-            if keys.pressed(KeyCode::KeyR) {
+            if keys.pressed(KeyCode::KeyT) {
                 camera.target_pitch += rotate;
             }
-            if keys.pressed(KeyCode::KeyF) {
+            if keys.pressed(KeyCode::KeyG) {
                 camera.target_pitch -= rotate;
             }
             let mut zoom = 1.0;
-            if keys.pressed(KeyCode::KeyZ) || keys.pressed(KeyCode::Equal) {
+            if keys.any_pressed([KeyCode::KeyR, KeyCode::KeyZ, KeyCode::Equal]) && !keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
                 zoom *= 1.0 - 1.6 * dt;
             }
-            if keys.pressed(KeyCode::KeyX) || keys.pressed(KeyCode::Minus) {
+            if keys.any_pressed([KeyCode::KeyF, KeyCode::KeyX, KeyCode::Minus]) {
                 zoom *= 1.0 + 1.6 * dt;
             }
             // Molette : un cran = 12 % (pas au-dessus des panneaux).
@@ -2094,22 +2109,48 @@ fn camera_controls(
         camera.yaw += (target.1 - camera.yaw) * k;
         camera.pitch += (target.2 - camera.pitch) * k;
         camera.distance += (target.3 - camera.distance) * k;
-        *transform = orbit_transform(&camera, &sim.world);
+        // Près du sol, on vise à hauteur d'homme ; au-dessus d'un bâtiment,
+        // son toit (sinon l'œil, retenu par le toit, ne verrait que lui).
+        let camera = &mut *camera;
+        let (fx, fz) = (camera.focus.x, camera.focus.z);
+        let near = 1.0 - smoothstep(40.0, 160.0, camera.distance);
+        let roof = city.solids.top(fx, fz, 0.0) - nature::surface_altitude_m(&sim.world, fx, fz);
+        let lift = near * roof.max(1.6);
+        camera.aim_lift = if tour.active { near * 1.6 } else { camera.aim_lift + (lift - camera.aim_lift) * (1.0 - (-5.0 * dt).exp()) };
+        let aim = camera.focus + Vec3::Y * camera.aim_lift;
+        let clearance = camera.bounds.ground_clearance;
+        let ground = |x: f32, z: f32| nature::surface_altitude_m(&sim.world, x, z) + clearance;
+        let eye = Vec3::from(camera.rig.advance(aim.into(), camera.wanted_eye(aim).into(), &city.solids, ground, dt));
+        *transform = Transform::from_translation(eye).looking_to(camera.gaze(eye, aim), Vec3::Y);
     }
 }
 
-/// Position de l'œil, jamais sous le relief (collines du décor, berges).
-fn orbit_transform(camera: &OrbitCamera, world: &World) -> Transform {
-    let horizontal = camera.distance * camera.pitch.cos();
-    let offset = Vec3::new(
-        horizontal * camera.yaw.sin(),
-        camera.distance * camera.pitch.sin(),
-        horizontal * camera.yaw.cos(),
-    );
-    let mut eye = camera.focus + offset;
-    let ground = nature::surface_altitude_m(world, eye.x, eye.z);
-    eye.y = eye.y.max(ground + camera.bounds.ground_clearance);
-    Transform::from_translation(eye).looking_at(camera.focus, Vec3::Y)
+fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
+    let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl OrbitCamera {
+    /// Œil sur l'orbite, sans obstacle.
+    fn wanted_eye(&self, aim: Vec3) -> Vec3 {
+        let horizontal = self.distance * self.pitch.cos();
+        aim + Vec3::new(horizontal * self.yaw.sin(), self.distance * self.pitch.sin(), horizontal * self.yaw.cos())
+    }
+
+    /// Direction du regard vers le point visé. Retenu par un mur, l'œil peut
+    /// se trouver à l'aplomb du point visé ou l'avoir dépassé : le regard
+    /// garde alors le cap de l'orbite au lieu de pivoter.
+    fn gaze(&self, eye: Vec3, aim: Vec3) -> Vec3 {
+        let to = aim - eye;
+        let flat = Vec3::new(to.x, 0.0, to.z);
+        let heading = Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos());
+        let ahead = flat.dot(heading);
+        // L'orbite libre (cos 1,45 ≈ 0,12) vise exactement le point.
+        let sure = smoothstep(0.3, 0.9, ahead / flat.length().max(1e-3)) * smoothstep(0.02, 0.11, ahead / to.length().max(1e-3));
+        // Sinon, jamais tout à fait à la verticale.
+        let forward = flat * sure + heading * (1.0 - sure) * (0.1 * to.length()).max(0.5);
+        Vec3::new(forward.x, to.y, forward.z)
+    }
 }
 
 /// Le brouillard s'éclaircit quand la caméra plonge (voir `fog_visibility_m`).
@@ -2640,15 +2681,8 @@ fn tour_step(
     if !tour.positioned {
         tour.positioned = true;
         for mut camera in &mut cameras {
-            camera.target_focus = focus;
-            camera.target_yaw = yaw;
-            camera.target_pitch = pitch;
-            camera.target_distance = distance;
             // Saut direct : pas d'interpolation entre deux vues du tour.
-            camera.focus = camera.target_focus;
-            camera.yaw = yaw;
-            camera.pitch = pitch;
-            camera.distance = distance;
+            camera.look_at(focus, yaw, pitch, distance);
         }
     }
     if tour.elapsed > 2.5 && !tour.shot_taken {

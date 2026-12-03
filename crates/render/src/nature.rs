@@ -164,11 +164,11 @@ pub fn camera_bounds(world: &World) -> CameraBounds {
     CameraBounds {
         focus_min: [-margin, -margin],
         focus_max: [w + margin, h + margin],
-        min_distance: 25.0,
+        min_distance: 10.0,
         max_distance: (w.max(h) * 1.4).clamp(800.0, 3_200.0),
         min_pitch: 0.10,
         max_pitch: 1.45,
-        ground_clearance: 6.0,
+        ground_clearance: 2.0,
     }
 }
 
