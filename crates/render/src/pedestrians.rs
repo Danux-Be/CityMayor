@@ -888,8 +888,13 @@ const LOOK_M: f32 = 5.0;
 const ACCEL: f32 = 2.5;
 const SIDE_SPEED: f32 = 0.7;
 const MAX_STEP_S: f32 = 0.1;
-/// Part des habitants dehors à l'heure de pointe (‰).
+/// Part des habitants dehors à l'heure de pointe (‰), quand la simulation
+/// ne compte pas la marche (parties d'avant les règles 3).
 const OUTSIDE_PERMILLE: f32 = 60.0;
+/// Sinon : part visible des actifs qui vont à pied (comme les voitures,
+/// `vehicles::VISIBLE_PERMILLE`), plus des promeneurs (‰ des habitants).
+const WALKERS_SHOWN_PERMILLE: f32 = 260.0;
+const STROLLING_PERMILLE: f32 = 20.0;
 /// Trajets à pied (m).
 const TRIP_M: [f32; 2] = [35.0, 600.0];
 
@@ -904,6 +909,8 @@ pub struct CrowdView {
     homes: Vec<(u64, usize)>,
     others: Vec<(u64, usize)>,
     residents: u32,
+    /// Actifs à pied selon la simulation.
+    on_foot: u64,
     signature: (u32, u32, u32),
     revision: u32,
     seed: u64,
@@ -927,6 +934,7 @@ impl Default for CrowdView {
             homes: Vec::new(),
             others: Vec::new(),
             residents: 0,
+            on_foot: 0,
             signature: (u32::MAX, 0, 0),
             revision: 0,
             seed: 0x5EED_F007,
@@ -1001,6 +1009,7 @@ impl CrowdView {
         self.others.clear();
         self.by_walk = vec![Vec::new(); self.network.walks.len()];
         self.residents = 0;
+        self.on_foot = world.traffic().modes().0;
         let (mut homes, mut others) = (0u64, 0u64);
         for (_, b) in world.buildings().iter().filter(|(_, b)| b.complete) {
             let Some(lot) = world.lots().at(b.tile) else { continue };
@@ -1031,7 +1040,12 @@ impl CrowdView {
         if self.doors.is_empty() {
             return 0;
         }
-        ((self.residents as f32 * OUTSIDE_PERMILLE / 1000.0 * activity(hour) * rain) as usize).min(self.limit)
+        let peak = if self.on_foot > 0 {
+            self.on_foot as f32 * WALKERS_SHOWN_PERMILLE / 1000.0 + self.residents as f32 * STROLLING_PERMILLE / 1000.0
+        } else {
+            self.residents as f32 * OUTSIDE_PERMILLE / 1000.0
+        };
+        ((peak * activity(hour) * rain) as usize).min(self.limit)
     }
 
     /// Avance de `dt` secondes de jeu. Lit `crossings[..].danger` (rempli par
@@ -1500,6 +1514,31 @@ mod tests {
         let strips = crate::scene::roads(&world);
         let (_, lanes, walks) = crate::vehicles::LaneNetwork::with_mesh(&world, &strips);
         (world, lanes, walks)
+    }
+
+    #[test]
+    fn the_compact_demo_city_walks_more_than_it_drives() {
+        let run = |rules| {
+            let mut world = crate::scene::demo_city();
+            world.set_rules(rules);
+            for _ in 0..crate::session::NEW_GAME_TICKS {
+                world.tick();
+            }
+            let traffic = world.traffic();
+            let (walkers, vehicles) = traffic.modes();
+            let saturations: Vec<f32> = world.roads().segments().map(|(id, _)| traffic.saturation(world.roads(), id).to_f32()).collect();
+            let jammed = saturations.iter().filter(|s| **s >= 1.0).count();
+            let busy = saturations.iter().filter(|s| **s >= 0.75).count();
+            (walkers, vehicles, jammed, busy, saturations.len())
+        };
+        let (walkers, vehicles, jammed, busy, roads) = run(sim_core::RULES);
+        let (old_walkers, old_vehicles, old_jammed, old_busy, _) = run(2);
+        eprintln!("règles 3 : {walkers} à pied, {vehicles} en voiture, {jammed} routes saturées, {busy} chargées à 75 % ; règles 2 : {old_vehicles} en voiture, {old_jammed} saturées, {old_busy} chargées ; {roads} routes");
+        assert_eq!(old_walkers, 0);
+        assert_eq!(walkers + vehicles, old_vehicles);
+        // Médiane des trajets ≈ 500 m : la marche l'emporte, sans tout prendre.
+        assert!(walkers > vehicles && vehicles * 5 > walkers, "{walkers} / {vehicles}");
+        assert!(jammed < old_jammed.max(1), "{jammed} contre {old_jammed}");
     }
 
     #[test]

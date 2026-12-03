@@ -52,6 +52,7 @@ impl Plugin for HudPlugin {
         // vue d'information ouverte d'emblée (captures de vérification).
         let overlay = std::env::var("CITYMAYOR_OVERLAY").ok().and_then(|name| match name.as_str() {
             "traffic" => Some(Overlay::Traffic),
+            "pedestrians" => Some(Overlay::Pedestrians),
             "land-value" => Some(Overlay::LandValue),
             "zone" => Some(Overlay::Zone),
             "access" => Some(Overlay::RoadAccess),
@@ -1277,6 +1278,14 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
             [0.98, 0.5, 0.15, 0.7],
             [0.9, 0.15, 0.12, 0.75],
         ],
+        // Piétons : peu (bleu pâle) → beaucoup (violet), seulement sur les rues.
+        Overlay::Pedestrians => [
+            [0.55, 0.8, 1.0, 0.45],
+            [0.4, 0.65, 1.0, 0.55],
+            [0.45, 0.45, 1.0, 0.62],
+            [0.65, 0.3, 0.95, 0.7],
+            [0.85, 0.2, 0.8, 0.78],
+        ],
         // Crue : sec (transparent) → profond.
         Overlay::FloodRisk => [
             [0.35, 0.75, 1.0, 0.0],
@@ -1319,7 +1328,7 @@ fn overlay_color(overlay: Overlay, value: f32) -> [f32; 4] {
         Overlay::Zone => ramp[((value * 3.0).round() as usize).min(3)],
         Overlay::RoadAccess => if value > 0.5 { ramp[4] } else { ramp[0] },
         // Hors des routes (charge nulle) : rien.
-        Overlay::Traffic if value <= 0.0 => [0.0, 0.0, 0.0, 0.0],
+        Overlay::Traffic | Overlay::Pedestrians if value <= 0.0 => [0.0, 0.0, 0.0, 0.0],
         _ => {
             let t = value.clamp(0.0, 1.0) * 4.0;
             let (i, f) = ((t.floor() as usize).min(3), t - t.floor().min(3.0));
@@ -1408,6 +1417,7 @@ fn update_panels(
         Overlay::RoadAccess => ("legend-not-served", "legend-served"),
         Overlay::Zone => ("legend-zones", "legend-empty"),
         Overlay::Traffic => ("legend-traffic-free", "legend-traffic-jammed"),
+        Overlay::Pedestrians => ("legend-walk-few", "legend-walk-many"),
         Overlay::FloodRisk => ("legend-flood-none", "legend-flood-deep"),
         _ => ("legend-low", "legend-high"),
     };

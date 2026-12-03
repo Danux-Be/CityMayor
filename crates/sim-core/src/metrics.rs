@@ -66,6 +66,8 @@ pub enum Overlay {
     RoadAccess,
     Population,
     Traffic,
+    /// Actifs à pied le long des rues, à l'heure de pointe.
+    Pedestrians,
     Noise,
     Pollution,
     ServiceCoverage,
@@ -80,12 +82,13 @@ pub enum Overlay {
 }
 
 impl Overlay {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Zone,
         Self::LandValue,
         Self::RoadAccess,
         Self::Population,
         Self::Traffic,
+        Self::Pedestrians,
         Self::Noise,
         Self::Pollution,
         Self::ServiceCoverage,
@@ -101,7 +104,7 @@ impl Overlay {
     /// Overlays dont la donnée existe réellement dans cette itération.
     #[must_use]
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic | Self::FloodRisk) || self.resource().is_some()
+        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic | Self::Pedestrians | Self::FloodRisk) || self.resource().is_some()
     }
 
     /// Ressource naturelle que montre la vue.
@@ -125,6 +128,7 @@ impl Overlay {
             Self::RoadAccess => "overlay-road-access",
             Self::Population => "overlay-population",
             Self::Traffic => "overlay-traffic",
+            Self::Pedestrians => "overlay-pedestrians",
             Self::Noise => "overlay-noise",
             Self::Pollution => "overlay-pollution",
             Self::ServiceCoverage => "overlay-service-coverage",
@@ -156,6 +160,7 @@ mod tests {
                 Overlay::LandValue,
                 Overlay::RoadAccess,
                 Overlay::Traffic,
+                Overlay::Pedestrians,
                 Overlay::FloodRisk,
                 Overlay::FertileLand,
                 Overlay::Ore,

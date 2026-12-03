@@ -67,8 +67,8 @@ l'heure de pointe, 14 274 habitants). Longueur par la route, segments entiers :
 |---|---|---|---|---|
 | Part des trajets | 12 % | 36 % | 85 % | 98 % |
 
-Médiane : 504 m. Or la simulation met d'office 60 % des actifs en voiture
-(`CAR_SHARE_PERMILLE`) et ne représente pas les 40 % restants. **Dans une ville
+Médiane : 504 m. Or la simulation mettait d'office 60 % des habitants en
+voiture et ne représentait pas les autres (corrigé au lot C). **Dans une ville
 aussi compacte, la marche devrait être le premier mode.** La démo est petite :
 à refaire sur une ville de 8 km.
 
@@ -125,7 +125,7 @@ plupart sont aux niveaux 1 et 2.
 |---|---|---|
 | A (fait) | Réseau piéton, dessin par texture d'os, foule visible le long des trottoirs | — |
 | B (fait) | Traversées aux passages, voitures qui cèdent | A |
-| C | Choix du mode dans la simulation, vue « piétons » | A |
+| C (fait) | Choix du mode dans la simulation, vue « piétons » | A |
 | D | Feux piétons | B, lot trafic 3 |
 | E | Arrêts, bancs, loisirs, saisons (manteaux) | A |
 
@@ -179,6 +179,35 @@ plupart sont aux niveaux 1 et 2.
   d'où le gros coût pour les voitures aux heures chargées ; la foule reste
   dessinée, la simulation ne compte toujours pas la marche (lot C). Un
   piéton traverse en ligne droite, sans contourner un autre piéton en face.
+
+### Lot C, tel que fait
+
+- Simulation (`sim-core/src/traffic.rs`, règles 3) : les 60 % d'habitants
+  qui vont travailler choisissent leur mode trajet par trajet. À pied à
+  1,4 m/s, par la même rue que la voiture ; en voiture, le parcours plus 4 min
+  pour aller à la voiture et se garer. La part qui marche suit l'avance de la
+  voiture (entiers, déterministe) :
+
+  | Avance de la voiture | ≤ −5 min | 0 | 4 min | 8 min | 15 min | ≥ 25 min |
+  |---|---|---|---|---|---|---|
+  | Part à pied | 95 % | 75 % | 40 % | 15 % | 3 % | 0 % |
+
+  Soit environ 65 % à pied à 500 m et 27 % à 1 km.
+- Seuls les autres roulent : la charge des routes baisse. Chaque rue compte
+  aussi ses piétons (`Traffic::walk_load`, `Traffic::modes`).
+- Vue « piétons » : la rue la plus fréquentée de chaque tuile, jusqu'à 400
+  actifs à pied par heure de pointe.
+- Foule visible : 26 % des actifs à pied (la même part que les voitures),
+  plus 2 % des habitants en promenade, au lieu de 6 % des habitants.
+- Anciennes parties (règles 1 et 2) : tout le monde roule, comme avant ; la
+  foule garde ses 6 %.
+- Ville de démonstration : 7 206 actifs à pied, 2 950 en voiture (71 % de
+  marche) ; routes saturées 7 → 0, chargées à 75 % ou plus 12 → 0. Les
+  voitures visibles à l'heure de pointe passent d'environ 1 200 (plafond) à
+  770.
+- Limites : les trajets ne sont que domicile-travail ; ni vélo ni transports
+  en commun ; la marche ne tient pas compte du relief ni des passages ; la
+  foule visible ne suit pas les trajets de la simulation un par un.
 
 ## Sources
 

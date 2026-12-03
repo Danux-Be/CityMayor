@@ -350,6 +350,7 @@ pub struct World {
     traffic: crate::traffic::Traffic,
     /// Saturation des routes par tuile (vue « Trafic »).
     traffic_tiles: Grid<Fixed>,
+    walk_tiles: Grid<Fixed>,
     growth_cursor: [usize; 3],
     population_cursor: usize,
     events: Vec<SimEvent>,
@@ -363,7 +364,8 @@ pub struct World {
 /// 2. Services : une autoroute plus proche ne masque plus la rue ; les
 ///    routes et ronds-points ne mordent plus que de 25 cm (et non 1 m) sur
 ///    une parcelle de service.
-pub const RULES: u32 = 2;
+/// 3. Trafic : une part des actifs va travailler à pied (choix du mode).
+pub const RULES: u32 = 3;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -448,6 +450,7 @@ impl World {
             lots: crate::lots::LotLayer::default(),
             traffic: crate::traffic::Traffic::default(),
             traffic_tiles: Grid::new_filled(width, height, Fixed::ZERO),
+            walk_tiles: Grid::new_filled(width, height, Fixed::ZERO),
             growth_cursor: [0; 3],
             population_cursor: 0,
             events: Vec::new(),
@@ -740,9 +743,10 @@ impl World {
         self.move_population();
         self.grow();
         let generation = self.traffic.generation();
-        self.traffic.step(&self.roads, &self.buildings, &self.lots, self.tick);
+        self.traffic.step(&self.roads, &self.buildings, &self.lots, self.tick, self.rules);
         if self.traffic.generation() != generation {
             self.traffic_tiles = self.traffic.tile_saturation(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
+            self.walk_tiles = self.traffic.tile_walking(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
         }
 
         self.census = Census::recompute(
@@ -1664,6 +1668,7 @@ impl World {
             }),
             Overlay::LandValue => Some(self.land_value.get(tile)),
             Overlay::Traffic => self.traffic_tiles.get(tile).copied(),
+            Overlay::Pedestrians => self.walk_tiles.get(tile).copied(),
             Overlay::RoadAccess => Some(if self.road_access.get(tile.index()).copied().unwrap_or(false) {
                 Fixed::ONE
             } else {
