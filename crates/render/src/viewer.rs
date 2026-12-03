@@ -1175,6 +1175,7 @@ fn animate_traffic(
     sky: Res<CurrentSky>,
     mut city: ResMut<City>,
     mut cars: ResMut<Cars>,
+    mut crowd: ResMut<Crowd>,
     mut materials: ResMut<Assets<VehicleMaterial>>,
     camera: Query<&Transform, With<OrbitCamera>>,
     mut shown: Query<(&mut Transform, &mut Visibility, &mut Mesh3d, &mut bevy::mesh::MeshTag), Without<OrbitCamera>>,
@@ -1187,7 +1188,12 @@ fn animate_traffic(
     if let Some(lanes) = city.lanes.take() {
         cars.view.set_network(lanes);
     }
-    cars.view.step(&sim.world, hour_shown(&sim), time.delta_secs().min(0.1) * time_factor(&sim));
+    // Voies et trottoirs changent ensemble : les passages restent d'accord.
+    if let Some(walks) = city.walks.take() {
+        crowd.view.set_network(walks);
+    }
+    let crossings = if disabled("pietons") { &mut [][..] } else { &mut crowd.view.crossings[..] };
+    cars.view.step_with(&sim.world, hour_shown(&sim), time.delta_secs().min(0.1) * time_factor(&sim), crossings);
     let sky = &sky.0;
     if let Some(mut material) = materials.get_mut(&cars.material) {
         material.extension.lighting.x = sky.night;
@@ -2510,8 +2516,9 @@ pub(crate) struct Tour {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 16] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 17] = [
     ("pietons", 2.4, 0.3, 25.0),
+    ("passages", 0.6, 0.62, 32.0),
     ("pietons-rue", 2.4, 0.4, 35.0),
     ("voitures", 0.7, 0.45, 24.0),
     ("voitures-feux", 2.4, 0.9, 30.0),
@@ -2618,7 +2625,7 @@ impl Tour {
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {
             let key = match name {
-                "carrefour-rasant" | "stop" => "carrefour",
+                "carrefour-rasant" | "stop" | "passages" => "carrefour",
                 "feux" | "voitures-feux" => "carrefour-artere",
                 "voitures" => "rond-point-route",
                 "pont-dessous" => "pont",

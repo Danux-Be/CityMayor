@@ -424,8 +424,8 @@ pub(crate) enum Control {
 
 /// Recul du passage piéton depuis le bord du carrefour, sa largeur, et la
 /// ligne d'arrêt juste avant.
-const CROSSING_GAP_M: f32 = 0.8;
-const CROSSING_WIDTH_M: f32 = 3.0;
+pub(crate) const CROSSING_GAP_M: f32 = 0.8;
+pub(crate) const CROSSING_WIDTH_M: f32 = 3.0;
 const STOP_LINE_GAP_M: f32 = 0.9;
 /// Longueur sans marquage de voie ni terre-plein à l'approche d'un carrefour.
 fn approach_m(cap: &EndCap) -> f32 {
