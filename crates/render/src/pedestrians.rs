@@ -889,7 +889,7 @@ const ACCEL: f32 = 2.5;
 const SIDE_SPEED: f32 = 0.7;
 const MAX_STEP_S: f32 = 0.1;
 /// Part des habitants dehors à l'heure de pointe (‰), quand la simulation
-/// ne compte pas la marche (parties d'avant les règles 3).
+/// ne compte pas la marche (parties aux règles 1 ou 2).
 const OUTSIDE_PERMILLE: f32 = 60.0;
 /// Sinon : part visible des actifs qui vont à pied (comme les voitures,
 /// `vehicles::VISIBLE_PERMILLE`), plus des promeneurs (‰ des habitants).
@@ -909,8 +909,9 @@ pub struct CrowdView {
     homes: Vec<(u64, usize)>,
     others: Vec<(u64, usize)>,
     residents: u32,
-    /// Actifs à pied selon la simulation.
+    /// Actifs à pied selon la simulation, et si elle les compte (règles 3).
     on_foot: u64,
+    counts_walking: bool,
     signature: (u32, u32, u32),
     revision: u32,
     seed: u64,
@@ -935,6 +936,7 @@ impl Default for CrowdView {
             others: Vec::new(),
             residents: 0,
             on_foot: 0,
+            counts_walking: true,
             signature: (u32::MAX, 0, 0),
             revision: 0,
             seed: 0x5EED_F007,
@@ -1010,6 +1012,7 @@ impl CrowdView {
         self.by_walk = vec![Vec::new(); self.network.walks.len()];
         self.residents = 0;
         self.on_foot = world.traffic().modes().0;
+        self.counts_walking = world.rules() >= 3;
         let (mut homes, mut others) = (0u64, 0u64);
         for (_, b) in world.buildings().iter().filter(|(_, b)| b.complete) {
             let Some(lot) = world.lots().at(b.tile) else { continue };
@@ -1040,7 +1043,7 @@ impl CrowdView {
         if self.doors.is_empty() {
             return 0;
         }
-        let peak = if self.on_foot > 0 {
+        let peak = if self.counts_walking {
             self.on_foot as f32 * WALKERS_SHOWN_PERMILLE / 1000.0 + self.residents as f32 * STROLLING_PERMILLE / 1000.0
         } else {
             self.residents as f32 * OUTSIDE_PERMILLE / 1000.0
@@ -1539,6 +1542,29 @@ mod tests {
         // Médiane des trajets ≈ 500 m : la marche l'emporte, sans tout prendre.
         assert!(walkers > vehicles && vehicles * 5 > walkers, "{walkers} / {vehicles}");
         assert!(jammed < old_jammed.max(1), "{jammed} contre {old_jammed}");
+    }
+
+    #[test]
+    fn the_crowd_follows_the_save_rules() {
+        let crowd = |rules| {
+            let mut world = crate::scene::demo_city();
+            world.set_rules(rules);
+            for _ in 0..crate::session::NEW_GAME_TICKS {
+                world.tick();
+            }
+            let strips = crate::scene::roads(&world);
+            let (_, _, walks) = crate::vehicles::LaneNetwork::with_mesh(&world, &strips);
+            let mut view = CrowdView { limit: usize::MAX, ..CrowdView::default() };
+            view.set_network(walks);
+            view.refresh_doors(&world);
+            (view.target(8.0, 1.0), view.residents, view.on_foot)
+        };
+        let (old, residents, _) = crowd(2);
+        assert_eq!(old, (residents as f32 * OUTSIDE_PERMILLE / 1000.0 * activity(8.0)) as usize);
+        let (new, residents, on_foot) = crowd(sim_core::RULES);
+        let peak = on_foot as f32 * WALKERS_SHOWN_PERMILLE / 1000.0 + residents as f32 * STROLLING_PERMILLE / 1000.0;
+        assert_eq!(new, (peak * activity(8.0)) as usize);
+        assert!(on_foot > 0);
     }
 
     #[test]

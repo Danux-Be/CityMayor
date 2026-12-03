@@ -162,7 +162,13 @@ impl Traffic {
             let Some(work) = jobs.pick(buildings, lots, home) else { continue };
             match route(network, lots, buildings, home, work, now) {
                 Some(path) => {
-                    let walkers = if rules < 3 { 0 } else { walkers(network, &path, commuters) };
+                    let walkers = if rules < 3 {
+                        0
+                    } else {
+                        // Sur une seule rue : d'une parcelle à l'autre.
+                        let apart = lot_center(buildings, lots, home).zip(lot_center(buildings, lots, work)).map(|(a, b)| a.distance(b));
+                        walkers(network, &path, apart, commuters)
+                    };
                     let vehicles = commuters - walkers;
                     for (segment, _) in &path {
                         if let Some(slot) = self.building_load.get_mut(segment.index()) {
@@ -301,7 +307,9 @@ fn mix(mut x: u64) -> u64 {
 
 /// Actifs qui vont à pied, sur `commuters`, pour un itinéraire : selon
 /// l'avance de la voiture ([`WALK_SHARE`]).
-fn walkers(network: &RoadNetwork, path: &[(SegmentId, bool)], commuters: u32) -> u32 {
+/// `apart` : distance entre les deux parcelles, qui suffit quand elles
+/// donnent sur la même rue.
+fn walkers(network: &RoadNetwork, path: &[(SegmentId, bool)], apart: Option<Fixed>, commuters: u32) -> u32 {
     let (mut meters, mut drive_ms) = (0u64, PARKING_MS);
     for (segment, _) in path {
         if let Some(seg) = network.segment(*segment) {
@@ -309,10 +317,14 @@ fn walkers(network: &RoadNetwork, path: &[(SegmentId, bool)], commuters: u32) ->
         }
         drive_ms += travel_ms(network, *segment);
     }
-    // Départ et arrivée au milieu des segments d'extrémité.
-    if let (Some(first), Some(last)) = (path.first().and_then(|p| network.segment(p.0)), path.last().and_then(|p| network.segment(p.0))) {
+    let apart = apart.map_or(0, |d| d.raw().max(0) as u64 >> crate::fixed::FRAC_BITS);
+    if path.len() < 2 {
+        meters = apart;
+    } else if let (Some(first), Some(last)) = (network.segment(path[0].0), network.segment(path[path.len() - 1].0)) {
+        // Départ et arrivée au milieu des segments d'extrémité (jamais moins
+        // qu'à vol d'oiseau).
         let ends = (first.length_m.raw().max(0) as u64 + last.length_m.raw().max(0) as u64) >> (crate::fixed::FRAC_BITS + 1);
-        meters = meters.saturating_sub(ends.min(meters.saturating_sub(1)));
+        meters = meters.saturating_sub(ends).max(apart);
     }
     let lead_s = (meters * WALK_MS_PER_M) as i64 / 1000 - drive_ms as i64 / 1000;
     (u64::from(commuters) * walk_share_permille(lead_s) / 1000) as u32
@@ -438,6 +450,18 @@ pub fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_street_trips_measure_from_lot_to_lot() {
+        let mut network = RoadNetwork::new();
+        let a = network.add_node(Point::new(Fixed::ZERO, Fixed::ZERO));
+        let b = network.add_node(Point::new(Fixed::from_int(2_000), Fixed::ZERO));
+        let segment = network.connect(a, b, crate::road::RoadSpec::TWO_WAY).expect("segment");
+        let path = [(segment, true)];
+        // 1,8 km sur la même rue : presque tous en voiture ; 60 m : à pied.
+        assert!(walkers(&network, &path, Some(Fixed::from_int(1_800)), 1_000) < 50);
+        assert!(walkers(&network, &path, Some(Fixed::from_int(60)), 1_000) > 800);
+    }
 
     #[test]
     fn walking_wins_when_it_is_quick() {

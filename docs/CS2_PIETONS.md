@@ -201,7 +201,7 @@ plupart sont aux niveaux 1 et 2.
   plus 2 % des habitants en promenade, au lieu de 6 % des habitants.
 - Anciennes parties (règles 1 et 2) : tout le monde roule, comme avant ; la
   foule garde ses 6 %.
-- Ville de démonstration : 7 206 actifs à pied, 2 950 en voiture (71 % de
+- Ville de démonstration : 7 190 actifs à pied, 2 966 en voiture (71 % de
   marche) ; routes saturées 7 → 0, chargées à 75 % ou plus 12 → 0. Les
   voitures visibles à l'heure de pointe passent d'environ 1 200 (plafond) à
   770.
