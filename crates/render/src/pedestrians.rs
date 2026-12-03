@@ -4,8 +4,13 @@
 //! un échantillon des habitants, dosé par l'heure et la pluie.
 //!
 //! - **Promenades** ([`WalkNetwork`]) : les trottoirs dessinés par `roads`,
-//!   mis bout à bout d'un coin à l'autre. Sans traversée (lot suivant), un
-//!   îlot est une boucle : on y marche d'une porte à une autre.
+//!   mis bout à bout d'un coin à l'autre (un îlot est une boucle), reliés
+//!   par les passages piétons dessinés aux carrefours ([`Crossing`]).
+//! - **Trajets** : de porte à porte, au plus court par les trottoirs et les
+//!   passages.
+//! - **Traversées** : au bord du passage, on attend qu'aucune voiture ne soit
+//!   dessus ni trop près pour s'arrêter ; une fois engagé, les voitures dont
+//!   la voie croise le chemin s'arrêtent (`vehicles`, par [`CrossingTraffic`]).
 //! - **Marche** ([`CrowdView`]) : chacun tient sa droite, double les plus
 //!   lents s'il y a la place, se serre quand on le croise, s'arrête parfois.
 //! - **Pose** : les mouvements des modèles sont échantillonnés en matrices
@@ -18,7 +23,7 @@ use std::sync::OnceLock;
 
 use sim_core::{BuildingKind, World};
 
-use crate::roads::{sidewalk_span, walk_center, walk_half_band, Path, Profile, RoadNetworkMesh, WalkEnd, CURB_M};
+use crate::roads::{sidewalk_span, walk_center, walk_half_band, Path, Profile, RoadNetworkMesh, WalkEnd, CROSSING_GAP_M, CROSSING_WIDTH_M, CURB_M};
 use crate::vehicles::activity;
 
 // --------------------------------------------------------------------- modèles
@@ -389,11 +394,80 @@ impl Promenade {
 const CELL_M: f32 = 8.0;
 const SAMPLE_M: f32 = 2.0;
 
+/// Un passage piéton : deux bouts de trottoir de part et d'autre d'une
+/// chaussée.
+#[derive(Clone, Debug)]
+pub struct Crossing {
+    /// Ruban (fusionné : même ordre que `LaneNetwork`) et abscisses du
+    /// passage le long de ce ruban.
+    pub strip: u32,
+    pub s: [f32; 2],
+    /// Axe de la chaussée au milieu du passage, normale du ruban, demi-largeur.
+    center: [f32; 3],
+    normal: [f32; 2],
+    half: f32,
+    /// Promenade et abscisse de chaque bout : côté −normale, puis +normale.
+    ends: [(usize, f32); 2],
+}
+
+impl Crossing {
+    /// Écart en travers d'un point (le long de la normale du ruban).
+    fn across(&self, p: [f32; 3]) -> f32 {
+        (p[0] - self.center[0]) * self.normal[0] + (p[2] - self.center[2]) * self.normal[1]
+    }
+
+    /// Bord de chaussée du côté `side` (0 : −normale), décalé de `along`
+    /// dans la largeur du passage.
+    fn edge(&self, side: usize, along: f32) -> [f32; 3] {
+        let (n, t) = (self.normal, [self.normal[1], -self.normal[0]]);
+        let o = if side == 0 { -self.half } else { self.half };
+        [self.center[0] + n[0] * o + t[0] * along, self.center[1], self.center[2] + n[1] * o + t[1] * along]
+    }
+}
+
+/// Ce que se disent la foule et la circulation, pour un passage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrossingTraffic {
+    pub strip: u32,
+    pub s: [f32; 2],
+    /// Piétons engagés : position en travers (décalage le long de la
+    /// normale du ruban, comme la position latérale des voitures), sens
+    /// (±1) et allure (m/s).
+    pub busy: Vec<[f32; 3]>,
+    /// Quelqu'un attend au bord depuis un moment : les voitures qui le
+    /// peuvent s'arrêtent.
+    pub waiting: bool,
+    /// Une voiture est dessus, ou trop près pour s'arrêter : on attend.
+    pub danger: bool,
+}
+
+/// Une étape d'un trajet à pied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hop {
+    /// Le long d'une promenade, dans un sens, sur une longueur.
+    Walk { walk: usize, dir: f32, length: f32 },
+    /// Traversée d'un passage, depuis le bout `from`.
+    Cross { id: usize, from: usize },
+}
+
+/// Attente au bord d'un passage avant que les voitures s'arrêtent pour
+/// laisser passer (s) ; avant, on profite des trous.
+const PATIENCE_S: f32 = 5.0;
+
+/// Attente au bord d'un passage avant de renoncer (s).
+const GIVE_UP_S: f32 = 60.0;
+
+/// Détour accepté pour une traversée (attente comprise, m).
+const CROSSING_COST_M: f32 = 12.0;
+
 /// Trottoirs de toute la ville.
 #[derive(Clone, Debug, Default)]
 pub struct WalkNetwork {
     walks: Vec<Promenade>,
     index: HashMap<(i32, i32), Vec<(u32, f32)>>,
+    crossings: Vec<Crossing>,
+    /// Bouts de passage de chaque promenade : (abscisse, bout = 2 × passage + côté).
+    ends_by_walk: Vec<Vec<(f32, usize)>>,
 }
 
 impl WalkNetwork {
@@ -505,7 +579,145 @@ impl WalkNetwork {
             }
             network.walks.push(Promenade { path, length, closed, arc, bands: points.iter().map(|p| p.1).collect(), outer });
         }
+        network.link_crossings(roads);
         network
+    }
+
+    /// Passages dessinés (`roads`, `EndCap::crossing`) dont les deux bouts
+    /// touchent une promenade.
+    fn link_crossings(&mut self, roads: &RoadNetworkMesh) {
+        for (i, (strip, caps)) in roads.strips.iter().zip(&roads.caps).enumerate() {
+            let profile = Profile::of(strip.spec);
+            if profile.sidewalk <= 0.0 || strip.progress < 1.0 || strip.points.len() < 2 {
+                continue;
+            }
+            let path = Path::capped(&strip.points, caps);
+            let total = path.length();
+            // Mêmes abscisses que le marquage (`roads::road`).
+            let cores = [caps[0].core.min(total * 0.5), (total - caps[1].core).max(total * 0.5)];
+            for (k, cap) in caps.iter().enumerate() {
+                if !cap.crossing {
+                    continue;
+                }
+                let dir = if k == 0 { 1.0 } else { -1.0 };
+                let (a, b) = (cores[k] + dir * CROSSING_GAP_M, cores[k] + dir * (CROSSING_GAP_M + CROSSING_WIDTH_M));
+                let (center, normal) = path.at((a + b) * 0.5);
+                let half = profile.half_width();
+                let reach = half + walk_center(profile.sidewalk);
+                let end = |side: f32| {
+                    let q = [center[0] + normal[0] * reach * side, center[2] + normal[1] * reach * side];
+                    self.nearest(q[0], q[1]).filter(|e| e.2 < 3.0).map(|e| (e.0, e.1))
+                };
+                if let (Some(e0), Some(e1)) = (end(-1.0), end(1.0)) {
+                    self.crossings.push(Crossing { strip: i as u32, s: [a.min(b), a.max(b)], center, normal, half, ends: [e0, e1] });
+                }
+            }
+        }
+        self.ends_by_walk = vec![Vec::new(); self.walks.len()];
+        for (c, crossing) in self.crossings.iter().enumerate() {
+            for (side, (walk, s)) in crossing.ends.iter().enumerate() {
+                self.ends_by_walk[*walk].push((*s, 2 * c + side));
+            }
+        }
+        for list in &mut self.ends_by_walk {
+            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    }
+
+    /// Passages piétons.
+    #[must_use]
+    pub fn crossings(&self) -> &[Crossing] {
+        &self.crossings
+    }
+
+    /// Sens et longueur du plus court chemin de `a` à `b` sur une promenade.
+    fn along(&self, walk: usize, a: f32, b: f32) -> (f32, f32) {
+        let w = &self.walks[walk];
+        if w.closed {
+            let (up, down) = (w.ahead(a, b, 1.0), w.ahead(a, b, -1.0));
+            if up <= down { (1.0, up) } else { (-1.0, down) }
+        } else if b >= a {
+            (1.0, b - a)
+        } else {
+            (-1.0, a - b)
+        }
+    }
+
+    /// Plus court trajet à pied de `from` à `to` (promenade, abscisse), au
+    /// plus `max` mètres : étapes et longueur.
+    fn route(&self, from: (usize, f32), to: (usize, f32), max: f32) -> Option<(Vec<Hop>, f32)> {
+        let ends = 2 * self.crossings.len();
+        let end_at = |e: usize| self.crossings[e / 2].ends[e % 2];
+        let width = |e: usize| self.crossings[e / 2].half * 2.0 + CROSSING_COST_M;
+        // Coût pour se tenir au bout `e`, et d'où l'on vient (`None` : départ).
+        let mut best = vec![f32::INFINITY; ends];
+        let mut came: Vec<Option<(usize, bool)>> = vec![None; ends];
+        let mut done = vec![false; ends];
+        let mut finish = (f32::INFINITY, None::<usize>);
+        if from.0 == to.0 {
+            finish.0 = self.along(from.0, from.1, to.1).1;
+        }
+        for &(s, e) in &self.ends_by_walk[from.0] {
+            best[e] = self.along(from.0, from.1, s).1;
+        }
+        // Quelques centaines de bouts : une recherche linéaire suffit.
+        while let Some(u) = (0..ends).filter(|e| !done[*e] && best[*e] < finish.0.min(max)).min_by(|a, b| best[*a].total_cmp(&best[*b])) {
+            done[u] = true;
+            let (walk, s) = end_at(u);
+            if walk == to.0 {
+                let total = best[u] + self.along(walk, s, to.1).1;
+                if total < finish.0 {
+                    finish = (total, Some(u));
+                }
+            }
+            // Traverser.
+            let v = u ^ 1;
+            let crossed = best[u] + width(u);
+            if crossed < best[v] {
+                best[v] = crossed;
+                came[v] = Some((u, true));
+            }
+            // Longer le trottoir vers un autre passage (seulement après une
+            // traversée : sinon le départ l'a déjà fait).
+            if came[u].is_some_and(|c| c.1) {
+                for &(t, w) in &self.ends_by_walk[walk] {
+                    let d = best[u] + self.along(walk, s, t).1;
+                    if w != u && d < best[w] {
+                        best[w] = d;
+                        came[w] = Some((u, false));
+                    }
+                }
+            }
+        }
+        if finish.0 > max {
+            return None;
+        }
+        // Remonte la chaîne des bouts.
+        let mut chain = Vec::new();
+        let mut at = finish.1;
+        while let Some(e) = at {
+            chain.push(e);
+            at = came[e].map(|c| c.0);
+        }
+        chain.reverse();
+        let mut hops = Vec::new();
+        let mut here = from;
+        for (k, &e) in chain.iter().enumerate() {
+            let (walk, s) = end_at(e);
+            if walk == here.0 && !(k > 0 && came[e].is_some_and(|c| c.1)) {
+                let (dir, length) = self.along(walk, here.1, s);
+                hops.push(Hop::Walk { walk, dir, length });
+                here = (walk, s);
+            }
+            if chain.get(k + 1) == Some(&(e ^ 1)) {
+                hops.push(Hop::Cross { id: e / 2, from: e % 2 });
+                here = end_at(e ^ 1);
+            }
+        }
+        let (dir, length) = self.along(to.0, here.1, to.1);
+        hops.push(Hop::Walk { walk: to.0, dir, length });
+        hops.retain(|h| !matches!(h, Hop::Walk { length, .. } if *length < 1e-3));
+        Some((hops, finish.0))
     }
 
     /// Promenade la plus proche d'un point, à moins de `CELL_M` : (indice,
@@ -593,6 +805,70 @@ pub struct Walker {
     heading: f32,
     scale: f32,
     leaving: bool,
+    /// Étapes suivantes, la prochaine à la fin.
+    plan: Vec<Hop>,
+    /// Sur un passage (ou au bord, à attendre).
+    cross: Option<OnCrossing>,
+}
+
+impl CrossingTraffic {
+    /// Une voiture centrée en `lat` en travers, qui aurait dégagé le passage
+    /// dans `clear_s` secondes, doit-elle s'arrêter ? Oui si un piéton est
+    /// sur sa voie, ou l'atteindrait avant qu'elle soit passée (avec marge).
+    #[must_use]
+    pub fn blocks(&self, lat: f32, clear_s: f32) -> bool {
+        const HALF_M: f32 = 2.4;
+        self.busy.iter().any(|&[o, dir, speed]| {
+            let ahead = dir * (lat - o);
+            if ahead < -HALF_M {
+                return false; // déjà passé
+            }
+            let reach = (ahead - HALF_M).max(0.0) / speed.max(0.5);
+            reach < clear_s + 1.5
+        })
+    }
+}
+
+/// Une traversée en cours.
+#[derive(Clone, Debug)]
+struct OnCrossing {
+    id: usize,
+    /// Bout de départ (0 : côté −normale).
+    from: usize,
+    /// Trottoir de départ, bords de chaussée, trottoir d'arrivée.
+    points: [[f32; 3]; 4],
+    /// Chemin fait le long des points, et longueur totale.
+    t: f32,
+    length: f32,
+    waiting: bool,
+    /// Temps passé à attendre (s).
+    waited: f32,
+}
+
+impl OnCrossing {
+    /// Point à `t` mètres du départ, et direction de marche.
+    fn at(&self, t: f32) -> ([f32; 3], [f32; 2]) {
+        let mut left = t.clamp(0.0, self.length);
+        for k in 0..3 {
+            let (a, b) = (self.points[k], self.points[k + 1]);
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let l = (d[0] * d[0] + d[2] * d[2]).sqrt();
+            if left <= l || k == 2 {
+                let f = if l > 1e-4 { (left / l).min(1.0) } else { 1.0 };
+                let dir = if l > 1e-4 { [d[0] / l, d[2] / l] } else { self.across() };
+                return ([a[0] + d[0] * f, a[1] + d[1] * f, a[2] + d[2] * f], dir);
+            }
+            left -= l;
+        }
+        (self.points[3], self.across())
+    }
+
+    /// Direction d'un bord de chaussée à l'autre.
+    fn across(&self) -> [f32; 2] {
+        let (a, b) = (self.points[1], self.points[2]);
+        let l = ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt().max(1e-3);
+        [(b[0] - a[0]) / l, (b[2] - a[2]) / l]
+    }
 }
 
 /// Ce qu'il faut pour dessiner un piéton.
@@ -635,6 +911,10 @@ pub struct CrowdView {
     populated: bool,
     /// Nombre maximal de piétons (préréglage graphique).
     pub limit: usize,
+    /// État des passages, partagé avec la circulation.
+    pub crossings: Vec<CrossingTraffic>,
+    /// Traversées terminées (mesure).
+    pub crossed: u64,
 }
 
 impl Default for CrowdView {
@@ -653,6 +933,8 @@ impl Default for CrowdView {
             credit: 0.0,
             populated: false,
             limit: 800,
+            crossings: Vec::new(),
+            crossed: 0,
         }
     }
 }
@@ -680,7 +962,13 @@ impl CrowdView {
     pub fn set_network(&mut self, network: WalkNetwork) {
         let old = std::mem::replace(&mut self.network, network);
         let network = &self.network;
+        self.crossings = network.crossings.iter().map(|c| CrossingTraffic { strip: c.strip, s: c.s, ..CrossingTraffic::default() }).collect();
         self.walkers.retain_mut(|w| {
+            // Les passages ont changé : on finit le trottoir en cours.
+            if w.cross.is_some() {
+                return false;
+            }
+            w.plan.clear();
             let (p, t) = old.walks[w.walk].at(w.s, w.lat);
             let Some((walk, s, gap)) = network.nearest(p[0], p[2]) else { return false };
             if gap > 1.5 {
@@ -746,7 +1034,8 @@ impl CrowdView {
         ((self.residents as f32 * OUTSIDE_PERMILLE / 1000.0 * activity(hour) * rain) as usize).min(self.limit)
     }
 
-    /// Avance de `dt` secondes de jeu.
+    /// Avance de `dt` secondes de jeu. Lit `crossings[..].danger` (rempli par
+    /// la circulation) et y écrit les bandes occupées.
     pub fn step(&mut self, world: &World, hour: f32, dt: f32) {
         self.refresh_doors(world);
         let rain = if world.climate().is_some_and(|c| c.precipitation_mm() > 0) { 0.6 } else { 1.0 };
@@ -772,6 +1061,26 @@ impl CrowdView {
         for _ in 0..steps as u32 {
             self.advance(h);
         }
+        self.publish_crossings();
+    }
+
+    /// Bandes occupées sur chaque passage : la place de chacun, étendue vers
+    /// où il va.
+    fn publish_crossings(&mut self) {
+        for c in &mut self.crossings {
+            c.busy.clear();
+            c.waiting = false;
+        }
+        for w in &self.walkers {
+            if let Some(state) = w.cross.as_ref().filter(|c| c.waiting && c.waited > PATIENCE_S && !w.leaving).and_then(|c| self.crossings.get_mut(c.id)) {
+                state.waiting = true;
+            }
+            let Some(on) = w.cross.as_ref().filter(|c| !c.waiting) else { continue };
+            let (Some(state), Some(crossing)) = (self.crossings.get_mut(on.id), self.network.crossings.get(on.id)) else { continue };
+            let (p, _) = on.at(on.t);
+            let dir = if on.from == 0 { 1.0 } else { -1.0 };
+            state.busy.push([crossing.across(p), dir, w.speed.max(w.cruise * 0.8)]);
+        }
     }
 
     fn pick(list: &[(u64, usize)], roll: u64) -> Option<usize> {
@@ -793,10 +1102,34 @@ impl CrowdView {
         let Door { walk, s: start, home } = self.doors[door];
         let promenade = &self.network.walks[walk];
         let (length, closed) = (promenade.length, promenade.closed);
-        // Destination : une autre porte du même îlot, de l'autre sorte de
-        // préférence ; sinon une simple promenade.
+        // Destination : une porte de l'autre sorte, à pied, en traversant au
+        // besoin ; sinon une porte du même îlot ; sinon une simple promenade.
+        let mut plan: Vec<Hop> = Vec::new();
         let mut goal: Option<(f32, f32)> = None;
+        let (here, _) = self.network.walks[walk].at(start, 0.0);
+        for _ in 0..6 {
+            let roll = self.random();
+            let list = if home { &self.others } else { &self.homes };
+            let Some(other) = Self::pick(list, roll) else { break };
+            let Door { walk: to, s: at, .. } = self.doors[other];
+            let (there, _) = self.network.walks[to].at(at, 0.0);
+            let crow = ((there[0] - here[0]).powi(2) + (there[2] - here[2]).powi(2)).sqrt();
+            if !(TRIP_M[0]..TRIP_M[1] * 0.75).contains(&crow) {
+                continue;
+            }
+            let Some((hops, length)) = self.network.route((walk, start), (to, at), TRIP_M[1]) else { continue };
+            if length < TRIP_M[0] || hops.is_empty() {
+                continue;
+            }
+            let Hop::Walk { dir, length, .. } = hops[0] else { continue };
+            goal = Some((dir, length));
+            plan = hops[1..].iter().rev().copied().collect();
+            break;
+        }
         for attempt in 0..8 {
+            if goal.is_some() {
+                break;
+            }
             let count = self.by_walk[walk].len() as u64;
             let roll = (self.random() % count.max(1)) as usize;
             let other = self.by_walk[walk][roll];
@@ -838,6 +1171,8 @@ impl CrowdView {
         let pace = 0.9 + 0.2 * self.unit();
         let cruise = if jog { PEOPLE[model].2 } else { PEOPLE[model].1 } * pace;
         let gone = if anywhere { left * self.unit() * 0.9 } else { 0.0 };
+        // Un trajet est court : la pause n'a lieu que sur la dernière étape.
+        let last = plan.is_empty();
         let left = left - gone;
         let promenade = &self.network.walks[walk];
         let s = promenade.wrap(start + dir * gone);
@@ -852,7 +1187,7 @@ impl CrowdView {
         let (a, b) = (self.random(), self.random());
         // Les cheveux blancs des seniors restent blancs.
         let hair = if PEOPLE[model].4 == Age::Senior { 0 } else { (b % HAIR_TINTS.len() as u64) as u32 };
-        let pause = (!jog && left > 30.0 && self.unit() < 0.15).then(|| (left * (0.3 + 0.5 * self.unit()), 6.0 + 14.0 * self.unit(), self.unit() < 0.5));
+        let pause = (last && !jog && left > 30.0 && self.unit() < 0.15).then(|| (left * (0.3 + 0.5 * self.unit()), 6.0 + 14.0 * self.unit(), self.unit() < 0.5));
         let phase = self.unit();
         self.walkers.push(Walker {
             model,
@@ -873,6 +1208,8 @@ impl CrowdView {
             heading: (t[0] * dir).atan2(t[1] * dir),
             scale: if anywhere { 1.0 } else { 0.0 },
             leaving: false,
+            plan,
+            cross: None,
         });
     }
 
@@ -882,7 +1219,10 @@ impl CrowdView {
         // Voisins : les marcheurs de chaque promenade, par abscisse.
         let mut rows: HashMap<usize, Vec<(f32, usize)>> = HashMap::new();
         for (i, w) in self.walkers.iter().enumerate() {
-            rows.entry(w.walk).or_default().push((w.s, i));
+            // Sur la chaussée, on n'est plus sur le trottoir.
+            if w.cross.as_ref().is_none_or(|c| c.waiting) {
+                rows.entry(w.walk).or_default().push((w.s, i));
+            }
         }
         for row in rows.values_mut() {
             row.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -890,10 +1230,23 @@ impl CrowdView {
         // (vitesse visée, écart visé, poussée latérale)
         let mut plans = Vec::with_capacity(self.walkers.len());
         for (i, w) in self.walkers.iter().enumerate() {
+            if w.cross.is_some() {
+                plans.push((0.0, w.lat, 0.0));
+                continue;
+            }
             let walk = &self.network.walks[w.walk];
             let band = walk.band(w.s);
             let mut speed = if w.still > 0.0 || w.leaving { 0.0 } else { w.cruise };
-            let mut side = if w.still > 0.0 || (w.left < 4.0 && w.motion == Motion::Walk) { walk.outer * band } else { w.dir * w.habit * band };
+            let arriving = w.plan.is_empty() && w.left < 4.0 && w.motion == Motion::Walk;
+            // Bientôt au bord d'un passage : côté chaussée.
+            let kerb = !w.plan.is_empty() && w.left < 4.0;
+            let mut side = if w.still > 0.0 || arriving {
+                walk.outer * band
+            } else if kerb {
+                -walk.outer * band * 0.6
+            } else {
+                w.dir * w.habit * band
+            };
             let mut push = 0.0f32;
             let mut around: Vec<(f32, &Walker)> = Vec::new();
             let row = &rows[&w.walk];
@@ -968,7 +1321,12 @@ impl CrowdView {
             }
             plans.push((speed, side, push));
         }
-        for (w, (speed, side, push)) in self.walkers.iter_mut().zip(plans) {
+        let mut crossed = 0;
+        for (index, (w, (speed, side, push))) in self.walkers.iter_mut().zip(plans).enumerate() {
+            if w.cross.is_some() {
+                crossed += u64::from(cross_step(w, &self.network, &self.crossings, dt, index));
+                continue;
+            }
             let walk = &self.network.walks[w.walk];
             w.speed += (speed - w.speed).clamp(-2.0 * ACCEL * dt, ACCEL * dt);
             let before = w.lat;
@@ -1017,19 +1375,39 @@ impl CrowdView {
             let mut turn = dx.atan2(dz) - w.heading;
             turn = (turn + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             w.heading += turn.clamp(-5.0 * dt, 5.0 * dt);
-            // --- apparition, arrivée
-            if w.left <= 0.05 {
-                w.leaving = true;
+            // --- apparition, arrivée, ou bord d'un passage
+            if w.left <= 0.05 && w.still <= 0.0 {
+                match w.plan.pop() {
+                    Some(Hop::Cross { id, from }) if id < self.network.crossings.len() => {
+                        let crossing = &self.network.crossings[id];
+                        // Chacun garde sa droite dans la largeur du passage.
+                        let along = if from == 0 { -0.7 } else { 0.7 } + (w.habit - 0.55) * 0.6;
+                        let (p0, _) = walk.at(w.s, w.lat);
+                        let (end, s_end) = crossing.ends[1 - from];
+                        let (p3, _) = self.network.walks[end].at(s_end, 0.0);
+                        let points = [p0, crossing.edge(from, along), crossing.edge(1 - from, along), p3];
+                        let length = points.windows(2).map(|q| ((q[1][0] - q[0][0]).powi(2) + (q[1][2] - q[0][2]).powi(2)).sqrt()).sum();
+                        w.cross = Some(OnCrossing { id, from, points, t: 0.0, length, waiting: true, waited: 0.0 });
+                    }
+                    _ => {
+                        w.plan.clear();
+                        w.leaving = true;
+                    }
+                }
             }
             w.scale = (w.scale + if w.leaving { -dt } else { dt } * 3.0).clamp(0.0, 1.0);
         }
+        self.crossed += crossed;
         self.walkers.retain(|w| !(w.leaving && w.scale <= 0.0));
     }
 
     /// Pose d'un piéton.
     #[must_use]
     pub fn pose(&self, w: &Walker) -> WalkerPose {
-        let (position, _) = self.network.walks[w.walk].at(w.s, w.lat);
+        let position = match &w.cross {
+            Some(on) => on.at(on.t).0,
+            None => self.network.walks[w.walk].at(w.s, w.lat).0,
+        };
         let clip = people().models[w.model].clip(w.motion);
         WalkerPose {
             position,
@@ -1038,6 +1416,63 @@ impl CrowdView {
             row: clip.start as f32 + w.phase * clip.frames as f32,
         }
     }
+}
+
+/// Un pas au bord d'un passage ou dessus ; `true` à l'arrivée en face.
+fn cross_step(w: &mut Walker, network: &WalkNetwork, states: &[CrossingTraffic], dt: f32, index: usize) -> bool {
+    let Some(on) = w.cross.as_mut() else { return false };
+    let mut arrived = false;
+    if on.waiting {
+        on.waited += dt;
+        // Une voiture sur le passage ou trop près pour s'arrêter : on attend.
+        let danger = states.get(on.id).is_none_or(|c| c.danger);
+        // Ceux qui attendaient ne partent pas tous à la même image.
+        if on.waited > GIVE_UP_S {
+            // Trop long : on renonce (on rentre).
+            w.leaving = true;
+        } else if !danger && on.waited > 0.3 + (index % 7) as f32 * 0.1 {
+            on.waiting = false;
+            w.motion = if w.cruise > PEOPLE[w.model].1 * 1.3 { Motion::Run } else { Motion::Walk };
+            w.phase = 0.0;
+        } else if w.speed < 0.2 && w.motion != Motion::Idle {
+            w.motion = Motion::Idle;
+            w.phase = 0.0;
+        }
+    }
+    let target = if on.waiting { 0.0 } else { w.cruise };
+    w.speed += (target - w.speed).clamp(-2.0 * ACCEL * dt, ACCEL * dt);
+    let travel = w.speed * dt;
+    on.t += travel;
+    let clip = people().models[w.model].clip(w.motion);
+    let person = &PEOPLE[w.model];
+    w.phase = (w.phase + match w.motion {
+        Motion::Walk => travel / (person.1 * clip.seconds),
+        Motion::Run => travel / (person.2 * clip.seconds),
+        Motion::Idle | Motion::Phone => dt / clip.seconds,
+    })
+    .fract();
+    // Face au passage en attendant, dans le sens de la marche ensuite.
+    let d = if on.waiting { on.across() } else { on.at(on.t + 0.5).1 };
+    let mut turn = d[0].atan2(d[1]) - w.heading;
+    turn = (turn + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    w.heading += turn.clamp(-5.0 * dt, 5.0 * dt);
+    if on.t >= on.length {
+        let crossing = &network.crossings[on.id];
+        let (walk, s) = crossing.ends[1 - on.from];
+        (w.walk, w.s, w.lat) = (walk, s, 0.0);
+        w.cross = None;
+        arrived = true;
+        match w.plan.pop() {
+            Some(Hop::Walk { walk: next, dir, length }) if next == walk => (w.dir, w.left) = (dir, length),
+            _ => {
+                w.plan.clear();
+                w.left = 0.0;
+                w.leaving = true;
+            }
+        }
+    }
+    w.scale = (w.scale + if w.leaving { -dt } else { dt } * 3.0).clamp(0.0, 1.0);
+    arrived
 }
 
 /// Étiquette d'instance (`MeshTag`) lue par `shaders/person.wesl` : ligne
@@ -1053,13 +1488,131 @@ mod tests {
     use super::*;
 
     fn demo() -> (World, WalkNetwork) {
+        let (world, _, walks) = demo_with_lanes();
+        (world, walks)
+    }
+
+    fn demo_with_lanes() -> (World, crate::vehicles::LaneNetwork, WalkNetwork) {
         let mut world = crate::scene::demo_city();
         for _ in 0..crate::session::NEW_GAME_TICKS {
             world.tick();
         }
         let strips = crate::scene::roads(&world);
-        let (_, _, walks) = crate::vehicles::LaneNetwork::with_mesh(&world, &strips);
-        (world, walks)
+        let (_, lanes, walks) = crate::vehicles::LaneNetwork::with_mesh(&world, &strips);
+        (world, lanes, walks)
+    }
+
+    #[test]
+    fn crossings_join_the_sidewalks_across_the_drawn_zebras() {
+        let (_, walks) = demo();
+        let crossings = walks.crossings();
+        assert!(crossings.len() > 40, "{} passages", crossings.len());
+        for c in crossings {
+            assert!(c.s[1] - c.s[0] > 2.9 && c.half > 1.5, "{:?} {}", c.s, c.half);
+            for side in 0..2 {
+                // Le bout de trottoir est en face du bord de chaussée.
+                let (walk, s) = c.ends[side];
+                let (p, _) = walks.walks[walk].at(s, 0.0);
+                let o = c.across(p);
+                assert!(o.signum() == if side == 0 { -1.0 } else { 1.0 } && (o.abs() - c.half) < 4.5 && o.abs() > c.half, "bout à {o} m, chaussée de {} m", c.half);
+            }
+            assert_ne!(c.ends[0].0, c.ends[1].0, "un passage relie deux trottoirs");
+        }
+    }
+
+    #[test]
+    fn trips_cross_the_street_when_it_is_shorter() {
+        let (_, walks) = demo();
+        let (mut crossing, mut found) = (0, 0);
+        for c in walks.crossings().iter().step_by(3) {
+            let [(a, sa), (b, sb)] = c.ends;
+            // D'un peu avant un bout à un peu après l'autre.
+            let from = (a, walks.walks[a].wrap(sa - 6.0));
+            let to = (b, walks.walks[b].wrap(sb + 6.0));
+            let Some((hops, length)) = walks.route(from, to, 600.0) else { continue };
+            found += 1;
+            crossing += usize::from(hops.iter().any(|h| matches!(h, Hop::Cross { .. })));
+            // Chaque étape part de là où la précédente arrive.
+            let mut here = from;
+            let mut total = 0.0;
+            for h in &hops {
+                match *h {
+                    Hop::Walk { walk, dir, length } => {
+                        assert_eq!(walk, here.0);
+                        here = (walk, walks.walks[walk].wrap(here.1 + dir * length));
+                        total += length;
+                    }
+                    Hop::Cross { id, from } => {
+                        let end = walks.crossings()[id].ends[from];
+                        assert_eq!(end.0, here.0);
+                        assert!((walks.walks[end.0].ahead(here.1, end.1, 1.0).min(walks.walks[end.0].ahead(here.1, end.1, -1.0))) < 0.01);
+                        here = walks.crossings()[id].ends[1 - from];
+                        total += walks.crossings()[id].half * 2.0 + CROSSING_COST_M;
+                    }
+                }
+            }
+            assert_eq!(here.0, to.0);
+            assert!((total - length).abs() < 0.1, "{total} / {length}");
+        }
+        assert!(found > 10 && crossing * 10 >= found * 9, "{crossing} traversées sur {found} trajets");
+    }
+
+    /// Voitures et piétons ensemble à l'heure de pointe : (traversées,
+    /// images-piéton sur la chaussée, contacts, attente la plus longue,
+    /// distance parcourue par les voitures).
+    fn rush_hour(with_crossings: bool) -> (u64, usize, usize, f32, f32) {
+        let (world, lanes, walks) = demo_with_lanes();
+        let mut crowd = CrowdView::default();
+        crowd.set_network(walks);
+        let mut traffic = crate::vehicles::TrafficView::default();
+        traffic.set_network(lanes);
+        let (dt, hour) = (0.05, 8.0);
+        let (mut hits, mut on_road, mut longest, mut driven) = (0, 0usize, 0.0f32, 0.0f32);
+        for _ in 0..(150.0 / dt) as u32 {
+            let crossings = if with_crossings { &mut crowd.crossings[..] } else { &mut [][..] };
+            traffic.step_with(&world, hour, dt, crossings);
+            crowd.step(&world, hour, dt);
+            driven += traffic.vehicles().iter().map(crate::vehicles::Vehicle::speed).sum::<f32>() * dt;
+            let cars: Vec<_> = traffic.vehicles().iter().map(|v| (v.pose(traffic.network()), crate::vehicles::fleet()[v.model].length())).collect();
+            for w in crowd.walkers() {
+                let Some(on) = &w.cross else { continue };
+                if on.waiting {
+                    longest = longest.max(on.waited);
+                    continue;
+                }
+                let c = &crowd.network.crossings[on.id];
+                let p = crowd.pose(w).position;
+                // Seulement sur la chaussée.
+                if c.across(p).abs() > c.half - 0.3 {
+                    continue;
+                }
+                on_road += 1;
+                // Le piéton dans la caisse (élargie de 20 cm) d'une voiture.
+                for (pose, length) in &cars {
+                    let d = pose.direction;
+                    let rel = [p[0] - pose.position[0], p[2] - pose.position[2]];
+                    let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-3);
+                    let along = (rel[0] * d[0] + rel[1] * d[2]) / flat;
+                    let side = (rel[0] * d[2] - rel[1] * d[0]).abs() / flat;
+                    hits += usize::from(along.abs() < length * 0.5 + 0.2 && side < 1.1 && pose.scale > 0.5);
+                }
+            }
+        }
+        (crowd.crossed, on_road, hits, longest, driven)
+    }
+
+    #[test]
+    fn cars_stop_for_people_on_crossings_and_people_wait_for_cars() {
+        let (crossed, on_road, hits, longest, driven) = rush_hour(true);
+        let (_, _, ignored, _, free) = rush_hour(false);
+        eprintln!("{crossed} traversées, {on_road} images-piéton sur la chaussée, {hits} contacts (sans priorité : {ignored}) ; attente la plus longue {longest:.0} s ; voitures : {driven:.0} m contre {free:.0} m");
+        assert!(crossed > 300, "{crossed} traversées");
+        assert_eq!(hits, 0, "{hits} contacts pour {on_road}");
+        assert!(ignored > 1_000, "sans priorité, l'essai doit voir des contacts ({ignored})");
+        // Qui renonce s'efface en un tiers de seconde.
+        assert!(longest <= GIVE_UP_S + 0.5, "{longest} s");
+        // Les piétons coûtent du temps aux voitures, sans tout bloquer.
+        assert!(driven > free * 0.45, "{driven} m contre {free} m");
     }
 
     fn walk_demo(seconds: f32, hour: f32, mut check: impl FnMut(&CrowdView, f32)) -> CrowdView {

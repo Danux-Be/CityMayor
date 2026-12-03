@@ -23,7 +23,7 @@ use std::sync::OnceLock;
 use sim_core::{BuildingId, BuildingKind, SegmentId, World};
 
 use crate::roads::{merge_with_pieces, road_network, EndCap, Path, Profile};
-use crate::pedestrians::WalkNetwork;
+use crate::pedestrians::{CrossingTraffic, WalkNetwork};
 use crate::scene::RoadStrip;
 use crate::urban::UrbanMesh;
 
@@ -525,6 +525,27 @@ const MAX_STEP_S: f32 = 0.06;
 /// Part des véhicules de l'heure de pointe visibles en même temps (‰).
 const VISIBLE_PERMILLE: f32 = 260.0;
 
+/// Un passage piéton devant un véhicule.
+#[derive(Clone, Copy, Debug)]
+struct ZebraAhead {
+    id: usize,
+    /// Distance de l'avant au début du passage.
+    gap: f32,
+    /// Longueur du passage le long de la voie.
+    span: f32,
+    /// Position latérale du véhicule quand il y sera.
+    lat: f32,
+}
+
+/// Attente au bord d'un passage après laquelle une voiture passe (s).
+const TURN_S: f32 = 6.0;
+
+/// Distance pour s'arrêter sans brusquer (réaction comprise), marge
+/// comprise : plus près, un piéton n'oserait pas s'engager (m).
+fn stopping_m(speed: f32) -> f32 {
+    speed * speed / (2.0 * 3.5) + speed * 0.5 + 2.0
+}
+
 /// Activité de la circulation selon l'heure (1 = pointe).
 #[must_use]
 pub fn activity(hour: f32) -> f32 {
@@ -552,6 +573,16 @@ pub struct TrafficView {
     cumulative: Vec<u64>,
     shops: Vec<BuildingId>,
     factories: Vec<BuildingId>,
+    /// Passages piétons de chaque ruban (abscisses) : on n'y naît ni ne s'y gare.
+    zebras: HashMap<u32, Vec<[f32; 2]>>,
+}
+
+impl Vehicle {
+    /// Vitesse (m/s).
+    #[must_use]
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
 }
 
 impl Default for TrafficView {
@@ -567,6 +598,7 @@ impl Default for TrafficView {
             cumulative: Vec::new(),
             shops: Vec::new(),
             factories: Vec::new(),
+            zebras: HashMap::new(),
         }
     }
 }
@@ -664,8 +696,26 @@ impl TrafficView {
         ((total * VISIBLE_PERMILLE / 1000.0 * activity(hour)) as usize).min(self.limit)
     }
 
-    /// Avance de `dt` secondes de jeu.
+    /// Avance de `dt` secondes de jeu, sans piétons.
     pub fn step(&mut self, world: &World, hour: f32, dt: f32) {
+        self.step_with(world, hour, dt, &mut []);
+    }
+
+    /// Avance de `dt` secondes de jeu. Cède le passage aux piétons engagés
+    /// (`crossings[..].busy`) et dit où une voiture ne pourrait plus
+    /// s'arrêter (`crossings[..].danger`).
+    pub fn step_with(&mut self, world: &World, hour: f32, dt: f32, crossings: &mut [CrossingTraffic]) {
+        // Avant les apparitions : personne ne naît sur un passage.
+        let mut by_strip: HashMap<u32, Vec<usize>> = HashMap::new();
+        self.zebras.clear();
+        for (i, c) in crossings.iter().enumerate() {
+            // Voirie et trottoirs viennent du même calcul ; par prudence,
+            // un passage d'une autre voirie est ignoré.
+            if self.network.strips.get(c.strip as usize).is_some_and(|s| c.s[1] <= s.length + 0.5) {
+                by_strip.entry(c.strip).or_default().push(i);
+                self.zebras.entry(c.strip).or_default().push(c.s);
+            }
+        }
         self.refresh_trips(world);
         let target = self.target(hour);
         if !self.populated && target > 0 {
@@ -688,8 +738,31 @@ impl TrafficView {
         let steps = (dt / MAX_STEP_S).ceil().clamp(1.0, 8.0);
         let h = (dt / steps).min(MAX_STEP_S);
         for _ in 0..steps as u32 {
-            self.drive(h);
+            self.drive(h, crossings, &by_strip);
         }
+    }
+
+    /// Ni départ ni arrêt sur un passage piéton : tout le véhicule juste
+    /// avant, ou juste après, sans sortir de `[lo, hi]` (la partie utile de
+    /// la voie). `None` si ni l'un ni l'autre n'y tient.
+    fn off_zebra(&self, leg: Leg, d: f32, length: f32, lo: f32, hi: f32) -> Option<f32> {
+        let total = self.network.strips[leg.strip as usize].length;
+        let mut d = d;
+        for z in self.zebras.get(&leg.strip).into_iter().flatten() {
+            let (z0, z1) = if leg.forward { (z[0], z[1]) } else { (total - z[1], total - z[0]) };
+            // `d` est l'essieu avant ; avec toute la longueur, on est large.
+            let (before, after) = (z0 - 1.0 - length, z1 + length);
+            if d > before && d < after {
+                let fits = |x: f32| (lo..=hi).contains(&x);
+                d = match (fits(before), fits(after)) {
+                    (true, true) => if d - before < after - d { before } else { after },
+                    (true, false) => before,
+                    (false, true) => after,
+                    (false, false) => return None,
+                };
+            }
+        }
+        Some(d)
     }
 
     /// Met un véhicule en circulation sur un trajet tiré au sort.
@@ -729,8 +802,11 @@ impl TrafficView {
         let end = self.network.project(route[route.len() - 1].0, last, b);
         let (r0, r1) = self.network.range(first);
         let (e0, e1) = self.network.range(last);
-        let end = end.clamp(e0.min(e1), e1.max(e0));
-        let mut d = start.clamp(r0, (r1 - 1.0).max(r0));
+        let length = fleet().iter().map(VehicleModel::length).fold(4.5, f32::max);
+        let (e0, e1) = (e0.min(e1), e1.max(e0));
+        let Some(end) = self.off_zebra(last, end.clamp(e0, e1), length, e0, e1) else { return };
+        let r1 = (r1 - 1.0).max(r0);
+        let Some(mut d) = self.off_zebra(first, start.clamp(r0, r1), length, r0, r1) else { return };
         if legs.len() == 1 && end - d < 12.0 {
             return;
         }
@@ -744,7 +820,9 @@ impl TrafficView {
             if hi - lo < 6.0 {
                 return;
             }
-            d = lo + (hi - lo) * self.unit() * 0.9;
+            let at = lo + (hi - lo) * self.unit() * 0.9;
+            let Some(at) = self.off_zebra(legs[leg], at, length, lo, hi) else { return };
+            d = at;
         }
         let model = if freight {
             if self.unit() < 0.6 { TRUCK } else { VAN }
@@ -800,10 +878,61 @@ impl TrafficView {
         });
     }
 
+    /// Passages devant l'avant du véhicule.
+    fn crossings_ahead(&self, v: &Vehicle, by_strip: &HashMap<u32, Vec<usize>>, crossings: &[CrossingTraffic]) -> Vec<ZebraAhead> {
+        let network = &self.network;
+        let m = &fleet()[v.model];
+        let mut out = Vec::new();
+        let mut on_leg = |leg: Leg, offset: f32, lat: f32, from: f32| {
+            let length = network.strips[leg.strip as usize].length;
+            for &id in by_strip.get(&leg.strip).into_iter().flatten() {
+                let c = &crossings[id];
+                let d0 = if leg.forward { c.s[0] } else { length - c.s[1] };
+                if d0 + 0.5 >= from {
+                    out.push(ZebraAhead { id, gap: offset + d0, span: c.s[1] - c.s[0], lat });
+                }
+            }
+        };
+        let leg = v.legs[v.leg];
+        let next = v.legs.get(v.leg + 1).copied();
+        match &v.connector {
+            Some(c) => {
+                // L'arrière peut encore être sur le passage qu'on quitte.
+                let exit = network.range(leg).1;
+                on_leg(leg, -(exit + v.d + m.front), v.lat, exit - 6.0);
+                if let Some(n) = next {
+                    let start = network.range(n).0;
+                    let lat = network.lanes(n).get(v.next_lane as usize).copied().unwrap_or(0.0);
+                    on_leg(n, c.length - v.d - m.front - start, lat, start);
+                }
+            }
+            None => {
+                let nose = v.d + m.front;
+                // Ceux qu'on a déjà passés ne comptent plus (l'arrière y est encore).
+                on_leg(leg, -nose, v.lat, v.d - m.wheelbase - m.rear - 3.5);
+                let exit = network.range(leg).1;
+                if let Some(n) = next.filter(|_| exit - nose < 30.0) {
+                    let start = network.range(n).0;
+                    let (p, _) = network.pose(leg, exit, 0.0);
+                    let (q, _) = network.pose(n, start, 0.0);
+                    let hop = ((p[0] - q[0]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+                    let lat = network.lanes(n).get(v.next_lane as usize).copied().unwrap_or(0.0);
+                    on_leg(n, exit - nose + hop - start, lat, start);
+                }
+            }
+        }
+        out
+    }
+
     /// Un pas de conduite.
     #[allow(clippy::too_many_lines)]
-    fn drive(&mut self, dt: f32) {
+    fn drive(&mut self, dt: f32, crossings: &mut [CrossingTraffic], by_strip: &HashMap<u32, Vec<usize>>) {
         let models = fleet();
+        // Passages : qui doit s'arrêter, et où une voiture ne le pourrait plus.
+        let ahead_of: Vec<Vec<ZebraAhead>> =
+            if by_strip.is_empty() { Vec::new() } else { self.vehicles.iter().map(|v| self.crossings_ahead(v, by_strip, crossings)).collect() };
+        // Qui s'arrête pour quel passage (décidé plus bas).
+        let mut yielding: Vec<(usize, usize)> = Vec::new();
         let network = &self.network;
         // Files : véhicules de chaque voie, triés par position.
         let mut queues: HashMap<Track, Vec<(f32, f32, f32)>> = HashMap::with_capacity(self.vehicles.len());
@@ -830,7 +959,7 @@ impl TrafficView {
             let i = q.partition_point(|e| e.0 <= d + 1e-3);
             q.get(i).map(|e| (e.1, e.2))
         };
-        for v in &mut self.vehicles {
+        for (k, v) in self.vehicles.iter_mut().enumerate() {
             let m = &models[v.model];
             let leg = v.legs[v.leg];
             let nose = v.d + m.front;
@@ -893,6 +1022,37 @@ impl TrafficView {
             }
             if stop_at < f32::MAX {
                 limit = limit.min((2.0 * BRAKE * 0.6 * stop_at.max(0.0)).sqrt() + 0.15);
+            }
+            // Piéton engagé sur sa voie, ou qui attend au bord quand on peut
+            // encore s'arrêter en douceur (sauf après une longue attente :
+            // c'est alors notre tour) : arrêt avant le passage.
+            let body = m.front + m.wheelbase + m.rear;
+            // Le véhicule de devant avant les passages (la file du carrefour).
+            let queue = leader;
+            for &ZebraAhead { id: i, gap, span, lat } in ahead_of.get(k).into_iter().flatten() {
+                let c = &crossings[i];
+                // On s'arrête 80 cm avant les bandes.
+                let stop = (gap - 0.8).max(0.0) + MIN_GAP_M;
+                // Ne pas s'arrêter sur un passage : sans place derrière lui
+                // pour tout le véhicule, on attend avant.
+                let blocked_after = queue.is_some_and(|(g, s)| s < 2.0 && g < gap + span + body + MIN_GAP_M);
+                if blocked_after && gap > 0.3 && gap < LOOK_AHEAD_M && leader.is_none_or(|(g, _)| stop < g) {
+                    leader = Some((stop, 0.0));
+                }
+                // Temps pour dégager le passage à l'allure actuelle : seulement
+                // lancé et sans personne devant dans cette longueur ; sinon le
+                // piéton garde la voie jusqu'à l'avoir franchie.
+                let room = gap.max(0.0) + span + body + 0.5;
+                let free = queue.is_none_or(|(g, _)| g > room + 2.0 * MIN_GAP_M);
+                let clear_s = if v.speed > 3.0 && free { room / v.speed } else { f32::INFINITY };
+                let engaged = gap > -0.2 && c.blocks(lat, clear_s);
+                let courtesy = c.waiting && v.stuck <= TURN_S && gap - 0.8 >= v.speed * v.speed / (2.0 * 3.5);
+                if (engaged || courtesy) && gap < LOOK_AHEAD_M {
+                    yielding.push((k, i));
+                    if leader.is_none_or(|(g, _)| stop < g) {
+                        leader = Some((stop, 0.0));
+                    }
+                }
             }
 
             // --- accélération (IDM)
@@ -1014,6 +1174,24 @@ impl TrafficView {
             }
             v.scale = (v.scale + if v.leaving { -dt } else { dt } * 2.5).clamp(0.0, 1.0);
         }
+        // Où un piéton ne peut pas s'engager : une voiture dessus, une qui ne
+        // cède pas et ne pourrait plus s'arrêter, ou une qui attend depuis
+        // longtemps (son tour).
+        for c in crossings.iter_mut() {
+            c.danger = false;
+        }
+        for (k, (v, list)) in self.vehicles.iter().zip(&ahead_of).enumerate() {
+            let m = &models[v.model];
+            let body = m.front + m.wheelbase + m.rear;
+            for &ZebraAhead { id: i, gap, span, .. } in list {
+                let on_it = gap < 0.0 && gap + span + body > 0.0;
+                let rushing = v.speed > 0.3 && gap < stopping_m(v.speed) && !yielding.contains(&(k, i));
+                let turn = gap < 4.0 && v.stuck > TURN_S;
+                if on_it || (gap >= 0.0 && (rushing || turn)) {
+                    crossings[i].danger = true;
+                }
+            }
+        }
         self.vehicles.retain(|v| !(v.leaving && v.scale <= 0.0));
     }
 }
@@ -1048,6 +1226,37 @@ mod tests {
                 assert!(lod.positions.iter().all(|p| p[1] > if level < 2 { -0.02 } else { -0.1 }), "{name} niveau {level} sous le sol");
             }
         }
+    }
+
+    #[test]
+    fn trips_start_and_end_inside_their_lanes_beside_zebras() {
+        let mut world = crate::scene::demo_city();
+        for _ in 0..crate::session::NEW_GAME_TICKS {
+            world.tick();
+        }
+        let strips = crate::scene::roads(&world);
+        let (_, network, walks) = LaneNetwork::with_mesh(&world, &strips);
+        let mut crowd = crate::pedestrians::CrowdView::default();
+        crowd.set_network(walks);
+        let mut view = TrafficView::default();
+        view.set_network(network);
+        let mut seen = 0;
+        for _ in 0..200 {
+            view.step_with(&world, 8.0, 0.05, &mut crowd.crossings);
+            for v in &view.vehicles {
+                let (e0, e1) = view.network.range(v.legs[v.legs.len() - 1]);
+                assert!(v.end >= e0.min(e1) - 1e-3 && v.end <= e1.max(e0) + 1e-3, "fin à {} hors de {e0}..{e1}", v.end);
+                // Fin de trajet à l'écart des passages.
+                let last = v.legs[v.legs.len() - 1];
+                let total = view.network.strips[last.strip as usize].length;
+                for z in view.zebras.get(&last.strip).into_iter().flatten() {
+                    let (z0, z1) = if last.forward { (z[0], z[1]) } else { (total - z[1], total - z[0]) };
+                    assert!(v.end <= z0 - 1.0 || v.end >= z1, "fin à {} sur le passage {z0}..{z1}", v.end);
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen > 10_000 && !view.zebras.is_empty());
     }
 
     /// Ville de démonstration animée pendant `seconds`, vue par `check` à

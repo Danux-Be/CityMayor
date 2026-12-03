@@ -124,7 +124,7 @@ plupart sont aux niveaux 1 et 2.
 | Lot | Contenu | Dépend de |
 |---|---|---|
 | A (fait) | Réseau piéton, dessin par texture d'os, foule visible le long des trottoirs | — |
-| B | Traversées aux passages, voitures qui cèdent | A |
+| B (fait) | Traversées aux passages, voitures qui cèdent | A |
 | C | Choix du mode dans la simulation, vue « piétons » | A |
 | D | Feux piétons | B, lot trafic 3 |
 | E | Arrêts, bancs, loisirs, saisons (manteaux) | A |
@@ -143,6 +143,42 @@ plupart sont aux niveaux 1 et 2.
   ≈ 2 ms. Écart d'image non mesurable (20,7 à 20,9 ms sans, 20,5 à 20,8 ms avec),
   mais la mesure semble plafonnée à 48 i/s : le coût graphique reste à mesurer.
 - Le zoom s'arrête à 25 m : les visages ne se voient jamais de près en jeu.
+
+### Lot B, tel que fait
+
+- Passages : un par zébra dessiné (bras de carrefour à trois branches ou plus,
+  hors autoroutes), qui relie les deux trottoirs en face. 83 dans la ville de
+  démonstration.
+- Trajets : de porte à porte, d'un îlot à l'autre, par le plus court chemin
+  (Dijkstra sur les bouts de passages ; une traversée compte sa largeur plus
+  12 m, pour ne pas traverser pour rien). Sinon, comme au lot A, sur l'îlot.
+- Au bord : le piéton se range côté chaussée, attend, et s'engage quand aucune
+  voiture n'est sur le passage ni trop près pour s'arrêter en douceur. Il
+  renonce après 60 s.
+- Voitures : elles s'arrêtent 80 cm avant les bandes tant qu'un piéton est sur
+  leur voie ou l'atteindra avant qu'elles soient passées. Une voiture lancée et
+  sans file devant elle peut passer devant un piéton encore loin ; arrêtée ou
+  dans une file, elle attend qu'il ait franchi sa voie.
+- Politesse : un piéton qui attend depuis 5 s fait s'arrêter les voitures qui
+  le peuvent sans freiner fort. Une voiture arrêtée au bord depuis 6 s passe à
+  son tour : personne ne s'engage devant elle.
+- On ne s'arrête pas sur un passage : sans place derrière lui pour tout le
+  véhicule, on attend avant. Ni apparition ni arrêt de fin de trajet dessus.
+- Mesures (ville de démonstration, 150 s simulées) :
+
+  | Heure | Traversées | Contacts voiture-piéton | Distance des voitures |
+  |---|---|---|---|
+  | 8 h | 818 | 0 (28 681 sans priorité) | −40 % |
+  | 14 h | 501 | 0 | −36 % |
+  | 21 h | 242 | 0 | −23 % |
+
+  La moitié des départs se fait en moins d'une seconde d'attente, 90 % en
+  moins de 21 s. Calcul par pas (release) : circulation 0,40 → 0,63 ms, foule
+  0,27 → 0,30 ms pour 785 piétons. Image inchangée (20,7 ms).
+- Limites : les carrefours à feux ne règlent pas encore les piétons (lot D),
+  d'où le gros coût pour les voitures aux heures chargées ; la foule reste
+  dessinée, la simulation ne compte toujours pas la marche (lot C). Un
+  piéton traverse en ligne droite, sans contourner un autre piéton en face.
 
 ## Sources
 
