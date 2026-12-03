@@ -705,6 +705,17 @@ impl TrafficView {
     /// (`crossings[..].busy`) et dit où une voiture ne pourrait plus
     /// s'arrêter (`crossings[..].danger`).
     pub fn step_with(&mut self, world: &World, hour: f32, dt: f32, crossings: &mut [CrossingTraffic]) {
+        // Avant les apparitions : personne ne naît sur un passage.
+        let mut by_strip: HashMap<u32, Vec<usize>> = HashMap::new();
+        self.zebras.clear();
+        for (i, c) in crossings.iter().enumerate() {
+            // Voirie et trottoirs viennent du même calcul ; par prudence,
+            // un passage d'une autre voirie est ignoré.
+            if self.network.strips.get(c.strip as usize).is_some_and(|s| c.s[1] <= s.length + 0.5) {
+                by_strip.entry(c.strip).or_default().push(i);
+                self.zebras.entry(c.strip).or_default().push(c.s);
+            }
+        }
         self.refresh_trips(world);
         let target = self.target(hour);
         if !self.populated && target > 0 {
@@ -726,35 +737,32 @@ impl TrafficView {
         }
         let steps = (dt / MAX_STEP_S).ceil().clamp(1.0, 8.0);
         let h = (dt / steps).min(MAX_STEP_S);
-        let mut by_strip: HashMap<u32, Vec<usize>> = HashMap::new();
-        self.zebras.clear();
-        for (i, c) in crossings.iter().enumerate() {
-            // Voirie et trottoirs viennent du même calcul ; par prudence,
-            // un passage d'une autre voirie est ignoré.
-            if self.network.strips.get(c.strip as usize).is_some_and(|s| c.s[1] <= s.length + 0.5) {
-                by_strip.entry(c.strip).or_default().push(i);
-                self.zebras.entry(c.strip).or_default().push(c.s);
-            }
-        }
         for _ in 0..steps as u32 {
             self.drive(h, crossings, &by_strip);
         }
     }
 
     /// Ni départ ni arrêt sur un passage piéton : tout le véhicule juste
-    /// avant, ou juste après.
-    fn off_zebra(&self, leg: Leg, d: f32, length: f32) -> f32 {
+    /// avant, ou juste après, sans sortir de `[lo, hi]` (la partie utile de
+    /// la voie). `None` si ni l'un ni l'autre n'y tient.
+    fn off_zebra(&self, leg: Leg, d: f32, length: f32, lo: f32, hi: f32) -> Option<f32> {
         let total = self.network.strips[leg.strip as usize].length;
-        self.zebras.get(&leg.strip).into_iter().flatten().fold(d, |d, z| {
+        let mut d = d;
+        for z in self.zebras.get(&leg.strip).into_iter().flatten() {
             let (z0, z1) = if leg.forward { (z[0], z[1]) } else { (total - z[1], total - z[0]) };
             // `d` est l'essieu avant ; avec toute la longueur, on est large.
             let (before, after) = (z0 - 1.0 - length, z1 + length);
             if d > before && d < after {
-                if d - before < after - d { before } else { after }
-            } else {
-                d
+                let fits = |x: f32| (lo..=hi).contains(&x);
+                d = match (fits(before), fits(after)) {
+                    (true, true) => if d - before < after - d { before } else { after },
+                    (true, false) => before,
+                    (false, true) => after,
+                    (false, false) => return None,
+                };
             }
-        })
+        }
+        Some(d)
     }
 
     /// Met un véhicule en circulation sur un trajet tiré au sort.
@@ -795,8 +803,10 @@ impl TrafficView {
         let (r0, r1) = self.network.range(first);
         let (e0, e1) = self.network.range(last);
         let length = fleet().iter().map(VehicleModel::length).fold(4.5, f32::max);
-        let end = self.off_zebra(last, end.clamp(e0.min(e1), e1.max(e0)), length);
-        let mut d = self.off_zebra(first, start.clamp(r0, (r1 - 1.0).max(r0)), length);
+        let (e0, e1) = (e0.min(e1), e1.max(e0));
+        let Some(end) = self.off_zebra(last, end.clamp(e0, e1), length, e0, e1) else { return };
+        let r1 = (r1 - 1.0).max(r0);
+        let Some(mut d) = self.off_zebra(first, start.clamp(r0, r1), length, r0, r1) else { return };
         if legs.len() == 1 && end - d < 12.0 {
             return;
         }
@@ -811,7 +821,8 @@ impl TrafficView {
                 return;
             }
             let at = lo + (hi - lo) * self.unit() * 0.9;
-            d = self.off_zebra(legs[leg], at, length);
+            let Some(at) = self.off_zebra(legs[leg], at, length, lo, hi) else { return };
+            d = at;
         }
         let model = if freight {
             if self.unit() < 0.6 { TRUCK } else { VAN }
@@ -1215,6 +1226,37 @@ mod tests {
                 assert!(lod.positions.iter().all(|p| p[1] > if level < 2 { -0.02 } else { -0.1 }), "{name} niveau {level} sous le sol");
             }
         }
+    }
+
+    #[test]
+    fn trips_start_and_end_inside_their_lanes_beside_zebras() {
+        let mut world = crate::scene::demo_city();
+        for _ in 0..crate::session::NEW_GAME_TICKS {
+            world.tick();
+        }
+        let strips = crate::scene::roads(&world);
+        let (_, network, walks) = LaneNetwork::with_mesh(&world, &strips);
+        let mut crowd = crate::pedestrians::CrowdView::default();
+        crowd.set_network(walks);
+        let mut view = TrafficView::default();
+        view.set_network(network);
+        let mut seen = 0;
+        for _ in 0..200 {
+            view.step_with(&world, 8.0, 0.05, &mut crowd.crossings);
+            for v in &view.vehicles {
+                let (e0, e1) = view.network.range(v.legs[v.legs.len() - 1]);
+                assert!(v.end >= e0.min(e1) - 1e-3 && v.end <= e1.max(e0) + 1e-3, "fin à {} hors de {e0}..{e1}", v.end);
+                // Fin de trajet à l'écart des passages.
+                let last = v.legs[v.legs.len() - 1];
+                let total = view.network.strips[last.strip as usize].length;
+                for z in view.zebras.get(&last.strip).into_iter().flatten() {
+                    let (z0, z1) = if last.forward { (z[0], z[1]) } else { (total - z[1], total - z[0]) };
+                    assert!(v.end <= z0 - 1.0 || v.end >= z1, "fin à {} sur le passage {z0}..{z1}", v.end);
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen > 10_000 && !view.zebras.is_empty());
     }
 
     /// Ville de démonstration animée pendant `seconds`, vue par `check` à
