@@ -2206,6 +2206,7 @@ fn day_night(
     mut urban: ResMut<Assets<UrbanMaterial>>,
     mut water: ResMut<Assets<WaterMaterial>>,
     mut sky_timer: Local<f32>,
+    cars: Res<Cars>,
 ) {
     let config = sim.world.config();
     // `CITYMAYOR_HOUR=21` fige l'heure (vérification visuelle).
@@ -2247,7 +2248,9 @@ fn day_night(
         }
     }
     if let Some(mut material) = urban.get_mut(&handles.urban) {
-        material.extension.lighting = Vec4::new(sky.night, time.elapsed_secs(), NIGHT_LIGHT_SCALE, 0.0);
+        // Les feux suivent l'horloge de la circulation (temps de jeu) : ce
+        // qu'on voit est ce que respectent les voitures.
+        material.extension.lighting = Vec4::new(sky.night, cars.view.clock(), NIGHT_LIGHT_SCALE, 0.0);
     }
     if let Some(mut material) = water.get_mut(&handles.water) {
         let glint = (1.0 - sky.night) * 2.5;
