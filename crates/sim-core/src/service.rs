@@ -331,8 +331,9 @@ impl World {
     /// service ?
     #[must_use]
     pub fn service_in_the_way(&self, points: &[Point], reach: Fixed) -> bool {
-        // Même tolérance d'arrondi qu'à la pose (`plot_clear_of_roads`).
-        let margin = reach - ROAD_SLACK;
+        // Même tolérance d'arrondi qu'à la pose (`plot_clear_of_roads`) ;
+        // les règles 1 toléraient 1 m.
+        let margin = reach - if self.rules() < 2 { Fixed::ONE } else { ROAD_SLACK };
         self.services().iter().any(|s| points.iter().any(|p| s.plot.contains(*p, margin)))
     }
 
@@ -345,9 +346,15 @@ impl World {
     /// Emprise d'un service posé au curseur : façade au bord de la route la
     /// plus proche, du côté du curseur.
     fn service_plot(&self, kind: ServiceKind, cursor: Point, setback: Fixed) -> Option<Plot> {
-        // Une autoroute ne dessert rien : la rue derrière elle compte.
-        let (segment, t, _) = self.roads().nearest_on_road_where(cursor, Fixed::from_int(ROAD_REACH_M), |s| s.spec.class != RoadClass::Highway)?;
+        // Une autoroute ne dessert rien : la rue derrière elle compte (les
+        // règles 1 renonçaient si l'autoroute était la plus proche).
+        let reach = Fixed::from_int(ROAD_REACH_M);
+        let found = if self.rules() < 2 { self.roads().nearest_on_road(cursor, reach) } else { self.roads().nearest_on_road_where(cursor, reach, |s| s.spec.class != RoadClass::Highway) };
+        let (segment, t, _) = found?;
         let seg = self.roads().segment(segment)?;
+        if seg.spec.class == RoadClass::Highway {
+            return None;
+        }
         let (p, d) = (seg.curve.eval(t), seg.curve.derivative(t));
         let length = d.distance(Point::default());
         if length.is_zero() {
@@ -546,6 +553,21 @@ mod tests {
         assert_eq!(plan.plot.front, at(0, -1));
         // Une autoroute seule ne dessert rien.
         assert_eq!(w.plan_service(ServiceKind::Playground, at(200, 360)).unwrap_err().0, ServiceError::NoRoad);
+    }
+
+    #[test]
+    fn rules_1_keep_the_old_behaviour_for_old_saves() {
+        let mut w = world();
+        w.set_rules(1);
+        w.queue(Command::BuildRoad { from: at(40, 320), to: at(470, 320), spec: RoadSpec::HIGHWAY });
+        w.queue(Command::BuildService { kind: ServiceKind::Playground, at: at(200, 270) });
+        w.tick();
+        assert_eq!(w.plan_service(ServiceKind::Playground, at(200, 290)).unwrap_err().0, ServiceError::NoRoad);
+        // Une route qui mord d'un demi-mètre passait.
+        let back = w.services()[0].plot.at(Fixed::ZERO, -w.services()[0].plot.half_depth).y;
+        let y = back + RoadSpec::TWO_WAY.reach_m() - Fixed::HALF;
+        let (from, to) = (Point::new(Fixed::from_int(150), y), Point::new(Fixed::from_int(260), y));
+        assert!(errors(&mut w, Command::BuildRoad { from, to, spec: RoadSpec::TWO_WAY }).is_empty());
     }
 
     #[test]

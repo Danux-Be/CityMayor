@@ -13,7 +13,8 @@
 //!
 //! # Format (texte, une entrée par ligne)
 //! ```text
-//! citymayor-save 1
+//! citymayor-save 2
+//! rules 2
 //! scenario demo
 //! name My city
 //! saved-at 1795712912
@@ -31,8 +32,9 @@ use crate::paint::{PaintStroke, Surface};
 use crate::terraform::{BrushKind, TerrainStroke, MAX_STROKE_POINTS};
 use crate::zoning::ZoneType;
 
-/// Version du format de sauvegarde.
-pub const SAVE_VERSION: u32 = 1;
+/// Version du format de sauvegarde. La version 1 n'a pas de ligne `rules` :
+/// ses parties suivent les règles 1 (`crate::world::RULES`).
+pub const SAVE_VERSION: u32 = 2;
 
 /// Partie sauvegardée.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +50,8 @@ pub struct SaveGame {
     pub skip: usize,
     /// Tick atteint.
     pub tick: u64,
+    /// Règles de la partie (`World::rules`), à rétablir avant le rejeu.
+    pub rules: u32,
     /// Journal complet : `(tick de mise en file, commande)`.
     pub entries: Vec<(u64, Command)>,
 }
@@ -57,7 +61,8 @@ impl SaveGame {
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut out = format!(
-            "citymayor-save {SAVE_VERSION}\nscenario {}\nname {}\nsaved-at {}\nskip {}\ntick {}\n",
+            "citymayor-save {SAVE_VERSION}\nrules {}\nscenario {}\nname {}\nsaved-at {}\nskip {}\ntick {}\n",
+            self.rules,
             self.scenario,
             self.name.replace('\n', " "),
             self.saved_at,
@@ -78,10 +83,12 @@ impl SaveGame {
         let mut lines = text.lines();
         let header = lines.next().ok_or("fichier vide")?;
         let version = header.strip_prefix("citymayor-save ").ok_or("pas une sauvegarde CityMayor")?;
-        if version.trim().parse::<u32>().map_err(|e| e.to_string())? != SAVE_VERSION {
+        let version = version.trim().parse::<u32>().map_err(|e| e.to_string())?;
+        if !(1..=SAVE_VERSION).contains(&version) {
             return Err(format!("version de sauvegarde inconnue : {version}"));
         }
-        let mut save = SaveGame { scenario: String::new(), name: String::new(), saved_at: 0, skip: 0, tick: 0, entries: Vec::new() };
+        let mut save = SaveGame { scenario: String::new(), name: String::new(), saved_at: 0, skip: 0, tick: 0, rules: 1, entries: Vec::new() };
+        let mut rules = None;
         for line in lines {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
             match key {
@@ -90,6 +97,7 @@ impl SaveGame {
                 "saved-at" => save.saved_at = rest.parse().map_err(|e| format!("saved-at : {e}"))?,
                 "skip" => save.skip = rest.parse().map_err(|e| format!("skip : {e}"))?,
                 "tick" => save.tick = rest.parse().map_err(|e| format!("tick : {e}"))?,
+                "rules" if version >= 2 => rules = Some(rest.parse().map_err(|e| format!("rules : {e}"))?),
                 "cmd" => {
                     let (tick, command) = rest.split_once(' ').ok_or("commande sans tick")?;
                     save.entries.push((tick.parse().map_err(|e| format!("tick de commande : {e}"))?, decode(command)?));
@@ -100,6 +108,12 @@ impl SaveGame {
         }
         if save.scenario.is_empty() {
             return Err("scénario absent".into());
+        }
+        if version >= 2 {
+            save.rules = rules.ok_or("règles absentes")?;
+        }
+        if !(1..=crate::world::RULES).contains(&save.rules) {
+            return Err(format!("règles inconnues : {}", save.rules));
         }
         if save.skip > save.entries.len() {
             return Err("journal tronqué".into());
@@ -338,11 +352,22 @@ mod tests {
             saved_at: 1_795_712_912,
             skip: 2,
             tick: 3600,
+            rules: 2,
             entries: samples().into_iter().enumerate().map(|(i, c)| (i as u64 * 10, c)).collect(),
         };
         assert_eq!(SaveGame::from_text(&save.to_text()).unwrap(), save);
         assert!(SaveGame::from_text("hello").is_err());
         assert!(SaveGame::from_text("citymayor-save 99\nscenario demo\n").is_err());
         assert!(SaveGame::from_text("citymayor-save 1\nscenario demo\ncmd 0 teleport 1\n").is_err());
+        assert!(SaveGame::from_text("citymayor-save 2\nscenario demo\n").is_err(), "règles absentes");
+        assert!(SaveGame::from_text("citymayor-save 2\nrules 99\nscenario demo\n").is_err());
+    }
+
+    #[test]
+    fn version_1_saves_keep_rules_1() {
+        let old = SaveGame::from_text("citymayor-save 1\nscenario demo\nname Old\nsaved-at 1\nskip 0\ntick 10\n").unwrap();
+        assert_eq!(old.rules, 1);
+        // Réécrite, elle garde ses règles.
+        assert_eq!(SaveGame::from_text(&old.to_text()).unwrap(), old);
     }
 }

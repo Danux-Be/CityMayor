@@ -118,6 +118,8 @@ pub fn load(save: &SaveGame, progress: &mut dyn FnMut(f32)) -> Result<Session, S
     if world.journal().len() != save.skip {
         return Err("la sauvegarde ne correspond pas à ce scénario".into());
     }
+    // Une partie ancienne garde les règles de sa version, pour toujours.
+    world.set_rules(save.rules);
     let replay = &save.entries[save.skip..];
     let mut next = 0;
     let start = world.current_tick().raw();
@@ -153,6 +155,7 @@ pub fn make_save(world: &World, scenario: &str, skip: usize, name: &str) -> Save
         saved_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         skip,
         tick: world.current_tick().raw(),
+        rules: world.rules(),
         entries: world.journal().to_vec(),
     }
 }
@@ -514,6 +517,20 @@ mod tests {
         assert_eq!(loaded.world.snapshot(), session.world.snapshot());
         assert_eq!(loaded.world.treasury().tax_percent, [12, 8]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn version_1_saves_replay_with_their_own_rules() {
+        let session = new_game("block", "Old town", 20, &mut |_| {}).unwrap();
+        assert_eq!(session.world.rules(), sim_core::RULES);
+        // Le même fichier, tel qu'écrit avant les règles 2.
+        let text = session.to_save().to_text().replace("citymayor-save 2\nrules 2\n", "citymayor-save 1\n");
+        let loaded = load(&SaveGame::from_text(&text).unwrap(), &mut |_| {}).unwrap();
+        assert_eq!(loaded.world.rules(), 1);
+        assert_eq!(loaded.world.snapshot(), session.world.snapshot());
+        // Réenregistrée, elle garde ses règles.
+        assert_eq!(loaded.to_save().rules, 1);
+        assert_eq!(load(&loaded.to_save(), &mut |_| {}).unwrap().world.rules(), 1);
     }
 
     #[test]
