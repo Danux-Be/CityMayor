@@ -31,6 +31,17 @@ launcher-update-banner = { $version } is out
 launcher-update-banner-detail = You have { $current }. See what changed on the Updates page.
 launcher-update-see = What's new
 launcher-update-download = Download
+launcher-update-install = Install update
+launcher-update-downloading = Downloading { $version }…
+launcher-update-progress = { $done } MB of { $total } MB
+launcher-update-verifying = Checking the download…
+launcher-update-installing = Installing…
+launcher-update-done = { $version } is installed
+launcher-update-done-detail = Restart the launcher to use it.
+launcher-update-restart = RESTART
+launcher-update-failed = The update failed: { $reason }. Nothing was changed.
+launcher-update-manual = This folder cannot be updated from here: the release page is open in your browser.
+launcher-update-busy = Close the game or wait for the test to end before updating.
 
 ## Graphics
 

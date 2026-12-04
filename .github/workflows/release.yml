@@ -1,6 +1,7 @@
 # Publication d'une version : pousser une étiquette `vX.Y.Z` compile le jeu
 # (`city-viewer`) et le lanceur (`citymayor-launcher`) pour Linux et
-# Windows, et publie la version GitHub avec les deux archives. Le lanceur
+# Windows, et publie la version GitHub avec les deux archives et leur
+# empreinte SHA-256. Le lanceur
 # lit ensuite ces versions et leurs notes (page Mises à jour).
 name: Release
 
@@ -32,7 +33,7 @@ jobs:
             platform: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
@@ -54,14 +55,20 @@ jobs:
           cp target/release/city-viewer target/release/citymayor-launcher dist/CityMayor/
           cp README.md dist/CityMayor/
           tar -C dist -czf "CityMayor-$TAG-${{ matrix.platform }}.tar.gz" CityMayor
+          # Empreinte vérifiée par le lanceur avant toute installation.
+          sha256sum "CityMayor-$TAG-${{ matrix.platform }}.tar.gz" > "CityMayor-$TAG-${{ matrix.platform }}.tar.gz.sha256"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/CityMayor | Out-Null
           Copy-Item target/release/city-viewer.exe, target/release/citymayor-launcher.exe, README.md dist/CityMayor/
-          Compress-Archive -Path dist/CityMayor -DestinationPath "CityMayor-$env:TAG-${{ matrix.platform }}.zip"
-      - uses: actions/upload-artifact@v4
+          $zip = "CityMayor-$env:TAG-${{ matrix.platform }}.zip"
+          Compress-Archive -Path dist/CityMayor -DestinationPath $zip
+          # Empreinte vérifiée par le lanceur avant toute installation.
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          Set-Content -NoNewline -Encoding ascii -Path "$zip.sha256" -Value "$hash  $zip`n"
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
           path: CityMayor-*
@@ -70,8 +77,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

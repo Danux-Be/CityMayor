@@ -28,6 +28,12 @@ cargo run -p citymayor-app --features viewer --bin city-viewer   # fenêtre 3D
   environ) et dit si le préréglage est fluide ; « Trouver le meilleur
   préréglage » monte tant que c'est fluide, descend sinon.
 - **Mises à jour** : versions publiées sur GitHub et leurs notes.
+  « Install update » télécharge l'archive de la plateforme, vérifie son
+  empreinte SHA-256, remplace les fichiers (les anciens deviennent `.old`,
+  remis en place à la moindre erreur) et propose de relancer. Si le dossier
+  n'est pas modifiable, le bouton ouvre la page de la version. `--update`
+  installe la dernière version dès l'ouverture ; `CITYMAYOR_RELEASES_URL`
+  remplace la liste de GitHub (essais avec un serveur local).
 - **JOUER** : suit le démarrage (`CITYMAYOR_PROGRESS=1`, étapes dans
   `render::progress`), réduit la fenêtre quand le menu est prêt, compte le
   temps de jeu. `--play` lance le jeu dès l'ouverture.

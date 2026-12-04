@@ -10,6 +10,7 @@
 //! GitHub, `config` garde ce qui est propre au lanceur, `style` dessine.
 //!
 //! `--play` : lance le jeu dès l'ouverture (raccourci de bureau).
+//! `--update` : installe la dernière version dès qu'elle est connue.
 //!
 //! `CITYMAYOR_LAUNCHER_SHOT=page.png` (et `CITYMAYOR_LAUNCHER_PAGE=home`,
 //! `graphics`, `updates` ou `settings`) : capture d'une page, puis sortie.
@@ -20,6 +21,7 @@ mod game;
 mod releases;
 mod style;
 mod system;
+mod update;
 
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -181,6 +183,10 @@ struct App {
     /// Capture demandée (`CITYMAYOR_LAUNCHER_SHOT`).
     shot: Option<PathBuf>,
     shot_requested: bool,
+    /// Installation d'une mise à jour : version, suivi, dernier état.
+    install: Option<(String, Receiver<update::Progress>, update::Progress)>,
+    /// `--update` : installer dès que la liste des versions arrive.
+    update_asked: bool,
     opened: Instant,
 }
 
@@ -209,11 +215,17 @@ impl App {
             shot,
             shot_requested: false,
             opened: Instant::now(),
+            install: None,
+            update_asked: std::env::args().any(|a| a == "--update"),
             cfg,
             cfg_path,
         };
-        if app.cfg.check_updates || app.shot.is_some() {
+        if app.cfg.check_updates || app.shot.is_some() || app.update_asked {
             app.check_releases(ctx);
+        }
+        // Restes d'une mise à jour : anciens fichiers, dossier de travail.
+        if let Some(dir) = update::install_dir() {
+            update::cleanup(&dir);
         }
         if std::env::args().any(|a| a == "--play") {
             app.play(ctx);
@@ -261,7 +273,43 @@ impl App {
     }
 
     fn busy(&self) -> bool {
-        !matches!(self.task, Task::Idle)
+        !matches!(self.task, Task::Idle) || self.installing()
+    }
+
+    /// Mise à jour en cours (ou installée, en attente de relance).
+    fn installing(&self) -> bool {
+        self.install.as_ref().is_some_and(|(_, _, p)| !matches!(p, update::Progress::Failed(_)))
+    }
+
+    /// Peut-on installer cette version sur place ? Sinon on ouvre sa page.
+    fn installable(release: &Release) -> bool {
+        release.package(&releases::platform()).is_some() && update::install_dir().is_some_and(|d| update::writable(&d))
+    }
+
+    fn update_to(&mut self, ctx: &egui::Context, release: &Release) {
+        if self.busy() {
+            if !self.installing() {
+                self.message = Some((self.t("launcher-update-busy"), true));
+            }
+            return;
+        }
+        let (Some((archive, sum)), Some(dir)) = (release.package(&releases::platform()), update::install_dir().filter(|d| update::writable(d))) else {
+            system::open(&release.url);
+            self.message = Some((self.t("launcher-update-manual"), false));
+            return;
+        };
+        let wake = { let ctx = ctx.clone(); move || ctx.request_repaint() };
+        let rx = update::start(archive.clone(), sum.clone(), dir, wake);
+        self.message = None;
+        self.install = Some((release.name.clone(), rx, update::Progress::Downloading(0, archive.size)));
+    }
+
+    /// Relance le lanceur installé, puis ferme celui-ci.
+    fn restart(&mut self, ctx: &egui::Context, launcher: &std::path::Path) {
+        match std::process::Command::new(launcher).spawn() {
+            Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Err(e) => self.message = Some((self.f("launcher-update-failed", &[("reason", Arg::from(e.to_string()))]), true)),
+        }
     }
 
     fn play(&mut self, ctx: &egui::Context) {
@@ -316,6 +364,15 @@ impl App {
 
     /// Lit ce que disent le jeu et GitHub.
     fn poll(&mut self, ctx: &egui::Context) {
+        if let Some((_, rx, state)) = &mut self.install {
+            while let Ok(p) = rx.try_recv() {
+                *state = p;
+            }
+            if let update::Progress::Failed(reason) = state.clone() {
+                self.message = Some((self.f("launcher-update-failed", &[("reason", Arg::from(reason))]), true));
+                self.install = None;
+            }
+        }
         if let Releases::Checking(rx, before) = &self.releases
             && let Ok(result) = rx.try_recv()
         {
@@ -323,6 +380,12 @@ impl App {
                 Ok(list) => Releases::Ready(list),
                 Err(e) => Releases::Failed(e, before.clone()),
             };
+            if std::mem::take(&mut self.update_asked) {
+                match releases::newer(self.releases.list(), VERSION).cloned() {
+                    Some(release) => self.update_to(ctx, &release),
+                    None => self.message = Some((self.t("launcher-up-to-date"), false)),
+                }
+            }
         }
         // Fin du jeu : code de sortie, et pour un test, préréglage et mesure.
         type Finished = (Option<i32>, Option<(Quality, Option<Bench>)>);
@@ -470,10 +533,20 @@ impl App {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(26.0);
-                let playing = matches!(self.task, Task::Playing { .. });
-                let text = if playing { self.t("launcher-playing") } else { self.t("launcher-play") };
-                if style::primary(ui, &text, vec2(220.0, 58.0), !self.busy()).clicked() {
-                    self.play(&ctx);
+                let installed = match &self.install {
+                    Some((_, _, update::Progress::Done(path))) => Some(path.clone()),
+                    _ => None,
+                };
+                if let Some(path) = installed {
+                    if style::primary(ui, &self.t("launcher-update-restart"), vec2(220.0, 58.0), true).clicked() {
+                        self.restart(&ctx, &path);
+                    }
+                } else {
+                    let playing = matches!(self.task, Task::Playing { .. });
+                    let text = if playing { self.t("launcher-playing") } else { self.t("launcher-play") };
+                    if style::primary(ui, &text, vec2(220.0, 58.0), !self.busy()).clicked() {
+                        self.play(&ctx);
+                    }
                 }
                 ui.add_space(26.0);
                 if self.cfg.played_s >= 60 {
@@ -494,6 +567,27 @@ impl App {
 
     fn status(&self, ui: &mut Ui) {
         let width = 420.0;
+        if let Some((version, _, state)) = &self.install {
+            let mb = |b: u64| format!("{:.1}", b as f64 / 1_048_576.0);
+            let (title, fraction, detail) = match state {
+                update::Progress::Downloading(done, total) => (
+                    self.f("launcher-update-downloading", &[("version", Arg::from(version.clone()))]),
+                    (*total > 0).then(|| (*done as f32 / *total as f32).min(1.0)),
+                    Some(self.f("launcher-update-progress", &[("done", Arg::from(mb(*done))), ("total", Arg::from(mb(*total)))])),
+                ),
+                update::Progress::Verifying => (self.t("launcher-update-verifying"), None, None),
+                update::Progress::Installing => (self.t("launcher-update-installing"), None, None),
+                update::Progress::Done(_) => (self.f("launcher-update-done", &[("version", Arg::from(version.clone()))]), Some(1.0), Some(self.t("launcher-update-done-detail"))),
+                update::Progress::Failed(_) => (String::new(), None, None),
+            };
+            style::label(ui, title, 17.0, TEXT);
+            style::progress_bar(ui, fraction, width);
+            if let Some(detail) = detail {
+                style::label(ui, detail, 13.0, FAINT);
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            return;
+        }
         match &self.task {
             Task::Playing { run, ready_at } => {
                 let stage = run.last_stage();
@@ -590,8 +684,10 @@ impl App {
                             style::label(ui, self.f("launcher-update-banner-detail", &[("current", Arg::from(format!("v{VERSION}")))]), 13.5, DIM);
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if style::primary(ui, &self.t("launcher-update-download"), vec2(150.0, 36.0), true).clicked() {
-                                system::open(&release.url);
+                            let key = if Self::installable(&release) { "launcher-update-install" } else { "launcher-update-download" };
+                            if style::primary(ui, &self.t(key), vec2(170.0, 36.0), !self.busy()).clicked() {
+                                let ctx = ui.ctx().clone();
+                                self.update_to(&ctx, &release);
                             }
                             if style::secondary(ui, &self.t("launcher-update-see")).clicked() {
                                 self.page = Page::Updates;
@@ -835,13 +931,14 @@ impl App {
                 style::label(ui, latest.as_ref().map_or_else(|| "—".to_owned(), |r| format!("{} ({})", r.tag, r.date)), 14.0, TEXT);
                 ui.end_row();
                 style::label(ui, self.t("launcher-platform"), 14.0, DIM);
-                style::label(ui, format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH), 14.0, TEXT);
+                style::label(ui, releases::platform(), 14.0, TEXT);
                 ui.end_row();
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(r) = &newer {
-                    if style::primary(ui, &self.t("launcher-update-download"), vec2(160.0, 36.0), true).clicked() {
-                        system::open(&r.url);
+                    let key = if Self::installable(r) { "launcher-update-install" } else { "launcher-update-download" };
+                    if style::primary(ui, &self.t(key), vec2(170.0, 36.0), !self.busy()).clicked() {
+                        self.update_to(ctx, r);
                     }
                 }
                 let checking = matches!(self.releases, Releases::Checking(..));
