@@ -1924,7 +1924,7 @@ fn setup(
     // --- soleil : assez bas pour sculpter le relief, ombres en cascade
     commands.spawn((
         DirectionalLight {
-            illuminance: 11_000.0,
+            illuminance: 9_600.0,
             color: Color::srgb(1.0, 0.96, 0.88),
             shadow_maps_enabled: graphics.0.shadows.is_some() && !disabled("ombres"),
             ..default()
@@ -1937,7 +1937,7 @@ fn setup(
     }
     commands.insert_resource(GlobalAmbientLight {
         color: srgb(nature::HORIZON_COLOR),
-        brightness: 380.0,
+        brightness: 950.0,
         affects_lightmapped_meshes: false,
     });
 
