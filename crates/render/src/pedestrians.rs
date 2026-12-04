@@ -1705,6 +1705,25 @@ mod tests {
         assert!(driven > free * 0.45, "{driven} m contre {free} m");
     }
 
+    #[test]
+    fn signals_keep_running_without_cars() {
+        let (world, lanes, walks) = demo_with_lanes();
+        let mut crowd = CrowdView::default();
+        crowd.set_network(walks);
+        let mut traffic = crate::vehicles::TrafficView::default();
+        traffic.set_network(lanes);
+        let before = crowd.crossed;
+        let dt = 0.05;
+        for _ in 0..(120.0 / dt) as u32 {
+            traffic.step_signals(dt, &mut crowd.crossings);
+            crowd.step(&world, 8.0, dt);
+        }
+        let signalled = crowd.network.crossings.iter().filter(|c| c.signal.is_some()).count();
+        assert!(signalled > 0, "la démo a des passages à feux");
+        assert!(crowd.crossings.iter().any(|c| c.walk_s > 0.0), "vert piéton publié");
+        assert!(crowd.crossed > before + 100, "{} traversées", crowd.crossed - before);
+    }
+
     fn walk_demo(seconds: f32, hour: f32, mut check: impl FnMut(&CrowdView, f32)) -> CrowdView {
         let (world, walks) = demo();
         let mut view = CrowdView::default();

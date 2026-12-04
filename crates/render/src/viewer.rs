@@ -1184,7 +1184,13 @@ fn animate_traffic(
     mut shown: Query<(&mut Transform, &mut Visibility, &mut Mesh3d, &mut bevy::mesh::MeshTag), Without<OrbitCamera>>,
     mut beams: Query<&mut Visibility, (With<HeadlightBeam>, Without<bevy::mesh::MeshTag>)>,
 ) {
-    if disabled("vehicules") || cars.meshes.is_empty() {
+    if cars.meshes.is_empty() {
+        return;
+    }
+    if disabled("vehicules") {
+        // Sans voitures, les feux tournent quand même (piétons, feux dessinés).
+        let dt = time.delta_secs().min(0.1) * time_factor(&sim);
+        cars.view.step_signals(dt, &mut crowd.view.crossings);
         return;
     }
     let cars = &mut *cars;

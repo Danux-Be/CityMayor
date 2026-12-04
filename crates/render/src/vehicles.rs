@@ -835,7 +835,18 @@ impl TrafficView {
             // Un cycle suffit : l'horloge reste précise.
             self.clock = (self.clock + h) % (crate::roads::LIGHT_CYCLE_S * 1_000.0);
         }
-        // Vert piéton : le rouge des voitures du bras traversé.
+        self.publish_walk(crossings);
+    }
+
+    /// Feux seuls, sans voitures (véhicules désactivés) : l'horloge avance
+    /// et les piétons gardent leur vert.
+    pub fn step_signals(&mut self, dt: f32, crossings: &mut [CrossingTraffic]) {
+        self.clock = (self.clock + dt) % (crate::roads::LIGHT_CYCLE_S * 1_000.0);
+        self.publish_walk(crossings);
+    }
+
+    /// Vert piéton : le rouge des voitures du bras traversé.
+    fn publish_walk(&self, crossings: &mut [CrossingTraffic]) {
         for c in crossings.iter_mut() {
             c.walk_s = c.signal.map_or(0.0, |signal| crate::roads::red_left_s(self.clock, signal));
         }
