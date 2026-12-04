@@ -1,0 +1,21 @@
+[package]
+name = "citymayor-launcher"
+description = "Launcher: starts the game and follows its start, sets graphics before it loads, tests a preset, shows releases."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# Réglages et préréglages du jeu (sans Bevy : feature `viewer` éteinte).
+city-render = { path = "../render" }
+city-i18n = { workspace = true }
+# Même wgpu (30) et winit (0.30) que Bevy : rien de plus à compiler.
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+
+[lints]
+workspace = true

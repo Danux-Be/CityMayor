@@ -17,6 +17,7 @@ resolver = "3"
 members = [
     "crates/app",
     "crates/i18n",
+    "crates/launcher",
     "crates/render",
     "crates/sim-core",
     "crates/sim-economy",
@@ -25,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
