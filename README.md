@@ -1,200 +1,120 @@
-# CityMayor
+<p align="center">
+  <img src="docs/media/hero.jpg" alt="A CityMayor town on a river, with a bridge and mountains behind" width="100%">
+</p>
 
-City-builder 3D en Rust, inspiré de *Cities: Skylines* / *SimCity*.
-Cible : **1 M d'habitants**, routes **courbes**, rendu **Bevy**.
+<h1 align="center">CityMayor</h1>
 
-État : itération 1 terminée + itération 2a (viewer Bevy fonctionnel).
-**102 tests**, clippy muet, démo headless et viewer 3D opérationnels.
+<p align="center">
+  <b>Build the city of your dreams, street by street.</b><br>
+  A 3D city builder with curved roads, living streets and changing seasons.
+</p>
 
-```bash
-cargo test --workspace                # 102 tests, ~0,5 s (sans Bevy)
-cargo run -p citymayor-app            # ville de démo headless, 640 ticks
-cargo run -p citymayor-app --features viewer --bin city-viewer   # fenêtre 3D
-```
+<p align="center">
+  <a href="https://github.com/Danux-Be/CityMayor/releases/latest"><b>⬇ Download the latest version</b></a>
+  &nbsp;·&nbsp; Free &nbsp;·&nbsp; Windows &amp; Linux
+</p>
 
-> Passation / reprise : voir **[HANDOFF.md](HANDOFF.md)** (mémoire complète du projet).
+---
 
-## Lanceur
+## Shape the land
 
-`citymayor-launcher` (crate `crates/launcher`, egui) vit à côté de
-`city-viewer` et met le jeu en route :
+Start from a valley carved by rivers, with forests and mountains up to
+8 km wide. Raise hills, dig valleys, paint the ground, build dams and buy
+new land as your city grows. Snow falls in winter and leaves turn in
+autumn.
 
-- **Accueil** : carte graphique détectée, préréglage en cours, nouveautés de
-  la dernière version.
-- **Graphismes** : préréglage (avec la suggestion pour la carte), ce qu'il
-  dessine, plein écran, taille d'interface, cycle jour/nuit — les réglages
-  du jeu (`settings.cfg`), écrits avant qu'il ne charge. **Test graphique** :
-  le jeu survole la ville de démonstration (`CITYMAYOR_BENCH=1`, une minute
-  environ) et dit si le préréglage est fluide ; « Trouver le meilleur
-  préréglage » monte tant que c'est fluide, descend sinon.
-- **Mises à jour** : versions publiées sur GitHub et leurs notes.
-  « Install update » télécharge l'archive de la plateforme, vérifie son
-  empreinte SHA-256, remplace les fichiers (les anciens deviennent `.old`,
-  remis en place à la moindre erreur) et propose de relancer. Si le dossier
-  n'est pas modifiable, le bouton ouvre la page de la version. `--update`
-  installe la dernière version dès l'ouverture ; `CITYMAYOR_RELEASES_URL`
-  remplace la liste de GitHub (essais avec un serveur local).
-- **JOUER** : suit le démarrage (`CITYMAYOR_PROGRESS=1`, étapes dans
-  `render::progress`), réduit la fenêtre quand le menu est prêt, compte le
-  temps de jeu. `--play` lance le jeu dès l'ouverture.
+<p align="center"><img src="docs/media/landscape.jpg" alt="Rivers, forests and mountains" width="80%"></p>
 
-```bash
-cargo build --release -p citymayor-app --features viewer --bin city-viewer
-cargo run --release -p citymayor-launcher
-```
+## Draw your roads
 
-Publier une version : pousser une étiquette `vX.Y.Z` ; le workflow
-`.github/workflows/release.yml` compile Linux et Windows et joint les
-archives (jeu + lanceur) à la version GitHub.
+Lay smooth curved streets, avenues, tree-lined boulevards, one-way streets
+and highways. Cross rivers on bridges, go under hills in tunnels, and
+place roundabouts where traffic meets. New roads open after their works.
 
-## Décisions verrouillées
+<p align="center"><img src="docs/media/roundabout.jpg" alt="A roundabout in the town centre, with the build tools" width="80%"></p>
 
-| Sujet | Choix | Conséquence |
-|---|---|---|
-| Moteur | **Bevy 0.20.1**, isolé derrière la feature `viewer` | `cargo test` ne compile pas Bevy (3 s) |
-| Routes | **Bézier cubique** en point fixe, une poignée sortante par nœud | continuité G1 structurelle, courbes éditables |
-| Échelle | **1 M d'habitants** | croissance composée, budgets proportionnels à la carte, slab compact |
-| Simulation | **20 Hz fixe**, 100 % entiers (`Fixed` Q48.16) | déterminisme bit-à-bit, replay possible |
+## Watch it grow
 
-## Arborescence
+Zone homes, shops and industry, and see each building rise through its
+construction stages, from scaffolding to finished facade. More than 200
+buildings, from cottages to apartment blocks, plus 55 city services to
+place: schools, hospitals, fire stations, parks and more.
 
-```
-Cargo.toml                    workspace, lints partagés, profils
-crates/
-  sim-core/                   simulation déterministe, zéro dépendance, zéro unsafe
-    fixed.rs                  Q48.16
-    rng.rs                    PCG32 (contrat de reproductibilité)
-    time.rs                   Tick, FixedStepClock, Calendar
-    grid.rs                   grille dense row-major (toutes les couches partagent TileId)
-    terrain.rs                heightmap cm, constructibilité par pente
-    relief.rs                 érosion, affluents, part constructible garantie
-    paint.rs                  peinture du sol : plan d'un geste, annulation
-    terraform.rs              terrassement : plan d'un geste, verrous, coût
-    resources.rs, climate.rs  ressources naturelles, saisons et neige
-    water.rs, dam.rs          surface de l'eau par tuile, crues, barrages
-    territory.rs              parcelles possédées, achat, prix
-    history.rs                annulation générique (pile de gestes)
-    zoning.rs                 R/C/I/Unzoned par tuile
-    spline.rs                 Bézier cubique : longueur d'arc, courbure, échantillonnage
-    road.rs                   graphe + poignées + adjacence CSR + desserte rasterisée
-    building.rs               slab 1 bâtiment/tuile + slab compact des logements
-    population.rs             census, emploi, vacance, bonheur (EMA)
-    demand.rs                 signaux RCI
-    land_value.rs             valeur foncière, recalcul borné par curseur
-    economy.rs                trésorerie, règlement mensuel
-    command.rs                Command (seule porte d'entrée), Rect
-    metrics.rs                Snapshot + enum Overlay
-    world.rs                  état complet + pipeline de tick
-    tests/vertical_slice.rs   scénarios causaux, déterminisme, échelle 256²
-  render/                     présentation
-    map_preview.rs            aperçu et chiffres d'une carte (sans Bevy)
-    scene.rs                  World -> blocs/ribans/maillage (testé sans GPU)
-    viewer.rs                 viewer Bevy (feature `viewer`)
-  app/                        binaire headless + bin `city-viewer`
-  sim-transport/              stub it. 3 (trafic, pathfinding, agents)
-  sim-economy/                stub it. 5
-  ui/                         stub it. 2 (HUD, outils)
-```
+<p align="center"><img src="docs/media/districts.jpg" alt="Districts seen from above" width="80%"></p>
 
-## Frontières
+## Living streets
 
-```
-app ──► sim-core, render(optionnel)
-render ──► sim-core          (lecture seule)
-ui ──► sim-core              (Command -> World, Snapshot <- World)
-sim-transport ──► sim-core
-sim-economy ──► sim-core
-sim-core ──► std
-```
+Every car and every passer-by is on its way somewhere. Cars stop at
+lights, stop signs and zebra crossings; people wait for the green, sit on
+benches, look in shop windows, and wear coats when winter comes. At
+night, windows and streetlights come on.
 
-`sim-core` n'a **aucune** dépendance externe. Le rendu ne possède aucun état de
-simulation : il dérive (`scene.rs`) puis jette.
+<p align="center">
+  <img src="docs/media/street.jpg" alt="A busy crossing by day" width="49%">
+  <img src="docs/media/night.jpg" alt="The same crossing at night" width="49%">
+</p>
+<p align="center"><img src="docs/media/winter.jpg" alt="People in winter coats crossing a snowy street" width="80%"></p>
 
-## Déterminisme
+## Ready to play in one click
 
-1. Aucun flottant dans l'état simulé (`f32` uniquement à l'affichage).
-2. La simulation ne voit jamais `dt`, seulement `Tick`.
-3. Itérations dans l'ordre des indices (`Vec`, `Grid`) — jamais un `HashMap`
-   (réservé aux lookups).
-4. Mutations uniquement via `Command`, FIFO en début de tick.
-5. Un flux RNG par système (aucun système n'en consomme encore).
-6. Tests de garde : `simulation_is_deterministic_across_runs`,
-   `different_seeds_do_not_change_a_deterministic_pipeline`.
+The launcher finds your graphics card and picks the right settings. It
+can test each preset on your machine, and it installs new versions for
+you.
 
-## Temps et pipeline
+<p align="center"><img src="docs/media/launcher.jpg" alt="The CityMayor launcher" width="70%"></p>
 
-| Concept | Défaut |
+---
+
+## Get the game
+
+1. Download the archive for your system from the
+   [latest release](https://github.com/Danux-Be/CityMayor/releases/latest).
+2. Unpack it anywhere.
+3. Run **citymayor-launcher** (`citymayor-launcher.exe` on Windows) and
+   press **PLAY**.
+
+| | Minimum |
 |---|---|
-| tick | 50 ms (20 Hz) |
-| rattrapage max | 5 ticks/frame (au-delà, temps jeté) |
-| jour | 1 200 ticks (60 s) |
-| mois | 30 jours |
+| System | Windows 10 or Linux, 64-bit |
+| Graphics | A card with Vulkan or DirectX 12 |
 
-```
-apply_commands → refresh_road_access → land_value → move_population
-→ grow → census → demand → budget (1×/mois)
-```
+Tested on Linux with a GeForce GTX 1080 Ti. The Windows version is built
+by the same process but has been tested less.
 
-Le coût d'un tick ne dépend pas de la taille de la carte : budgets de tuiles et
-de bâtiments par tick, curseurs persistants, census O(1) (agrégats tenus par
-`Buildings`), listes de tuiles candidates par zone pour la croissance
-(reconstruites seulement quand le zonage, une démolition ou la desserte
-changent). En faillite, un départ minimal s'applique
-(`bankruptcy_outflow_rate`). Les budgets foncier/population sont
-dérivés de la surface (`tuiles/400`, bornés 4 096..65 536).
+## Controls
 
-## Modèle de simulation (MVP)
-
-```
-demande_R = 0.25 + 0.50·emplois_ouverts + 0.35·(1 − 2·vacance) + 0.20·(bonheur − 0.5)
-demande_C = (0.30 + 1.50·(0.30 − emplois_C/habitants)) · min(1, habitants/12)
-demande_I = (0.30 + 1.20·(0.45 − emplois_I/habitants) + 0.30·chômage) · min(1, habitants/8)
-bonheur   = 0.30 + 0.40·(1 − chômage) + 0.30·logement_disponible   (EMA 2 %/tick)
-valeur    = 0.30 + 0.25·desserte + bonus_de_zone                   (borné [0,1])
-```
-
-Croissance **composée** : `quota = excès · max(1, 1 % du stock)`, plafonné à
-64/tick/zone. Immigration pilotée par la vacance : `5 % × logements vides`,
-plancher 6/tick. Sortie plafonnée sous l'entrée (anti death wave), aucune
-démolition automatique.
-
-## Routes courbes
-
-- Un nœud a **une** poignée sortante (`handle`, mètres). Segment `a→b` :
-  `c0 = a + handle_a`, `c1 = b − handle_b`. Poignée nulle = droite exacte.
-- Deux segments voisins partagent la tangente : **G1 par construction**.
-- `BezierCubic` fournit `eval`, `derivative`, `length` (somme de cordes),
-  `min_curvature_radius`, `sample_into`.
-- La desserte (`rasterize_access`) suit la courbe échantillonnée, pas la corde.
-- `Command::BuildCurve` porte les poignées ; les poignées ne s'appliquent qu'aux
-  nœuds **créés** par la commande.
-
-## Rendu (itération 2a)
-
-- `scene.rs` : aucun Bevy, testé (blocs sains, rubans courbes, maillage valide,
-  déterminisme).
-- `viewer.rs` : terrain (grille), bâtiments fusionnés en un mesh coloré, routes
-  en rubans, caméra orbitale (WASD déplacer, QE tourner, TG incliner, RF zoomer), arrêtée par les bâtiments (`camera.rs`), lumière directionnelle.
-- Reconstruction des meshes seulement quand `(bâtiments, segments, mois)` change.
-- Capture : `citymayor-auto.png` après 4 s, `F12` pour une capture manuelle.
-
-## Limites connues
-
-- Viewer : pas de LOD ni d'instancing GPU, pas de ciel/ombres, caméra clavier
-  seulement, ville sparse au démarrage (pas de pré-simulation), overlays non
-  branchés.
-- Simulation : pas d'agents (pas de trafic), zonage par tuile, pas de niveaux de
-  bâtiment, pas de services/pollution/réseaux, pas de sérialisation.
-- Budget volontairement excédentaire (aucune charge de service).
-- Desserte rasterisée naïve : index spatial nécessaire au-delà de quelques
-  milliers de segments.
-
-## Roadmap
-
-| It. | Contenu | Critère de sortie |
+| Action | Mouse | Keyboard |
 |---|---|---|
-| 2b | pré-sim, caméra souris, overlays, outils de construction, UI | ville lisible et pilotable à 60 fps |
-| 3 | trafic (hybride agents/flot), A* déterministe, cache de chemins | 50 k trajets sans casser le tick |
-| 4 | parcelles/front de rue, niveaux, services, pollution/bruit | densité émergente stable |
-| 5 | entreprises, chaînes, marché foncier | économie lisible |
-| 6 | sérialisation, replay, benchmarks CI | sauvegarde sans perte, tick < 5 ms |
+| Move | Middle-drag | W A S D |
+| Rotate | Right-drag | Q E |
+| Tilt | | T G |
+| Zoom | Wheel | R F |
+| Pause | | Space |
+| Undo | | Ctrl + Z |
+| Cancel a tool | | Esc |
+| Screenshot | | F12 |
+
+## Early days
+
+CityMayor is in early development (version 0.0.x). New features arrive
+with every version. Expect rough edges, and saves from one version may not
+always open in the next. Ideas and bug reports are welcome in
+[Issues](https://github.com/Danux-Be/CityMayor/issues).
+
+## Build from source
+
+You need [Rust](https://rustup.rs) (stable).
+
+```bash
+cargo run --release -p citymayor-app --features viewer --bin city-viewer   # the game
+cargo run --release -p citymayor-launcher                                  # the launcher
+```
+
+Architecture and development notes: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Credits
+
+Code under the MIT or Apache-2.0 licence. Textures, people and building
+props are CC0 (Poly Haven, Poly Pizza, MakeHuman). Vehicles are adapted
+from models by comrade1280 under CC BY 4.0. Details are in the
+`CREDITS.md` files under `crates/render/assets/`.
