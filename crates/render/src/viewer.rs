@@ -58,11 +58,12 @@ type VehicleMaterial = ExtendedMaterial<StandardMaterial, VehicleExtension>;
 type PersonMaterial = ExtendedMaterial<StandardMaterial, PersonExtension>;
 type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeExtension>;
 
-/// Feuillage : matériau standard (atlas détouré par l'alpha), mais **hors
-/// pré-passe de profondeur**. Les transitions entre niveaux de détail se
-/// font par tramage (`VisibilityRange`), appliqué en passe principale mais
-/// pas en pré-passe : un arbre effacé par le tramage y écrivait quand même
-/// sa profondeur, et le ciel apparaissait au travers.
+/// Feuillage : matériau standard (atlas détouré par l'alpha). Dans la
+/// pré-passe de profondeur, avec son propre shader : celui de Bevy (sans
+/// sortie de couleur) ne trame pas les transitions entre niveaux de détail
+/// (`VisibilityRange`) ; un arbre effacé y écrivait sa profondeur et le
+/// ciel apparaissait au travers. Hors pré-passe, c'était l'inverse : sans
+/// profondeur, voitures et bords de route passaient devant le feuillage.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 struct TreeExtension {
     /// Neige à 0 m et 300 m, automne, hiver.
@@ -75,8 +76,8 @@ impl MaterialExtension for TreeExtension {
         "embedded://city_render/shaders/tree.wesl".into()
     }
 
-    fn enable_prepass() -> bool {
-        false
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://city_render/shaders/tree_prepass.wesl".into()
     }
 }
 
@@ -290,6 +291,7 @@ pub fn run() {
     }));
     embedded_asset!(app, "shaders/terrain.wesl");
     embedded_asset!(app, "shaders/tree.wesl");
+    embedded_asset!(app, "shaders/tree_prepass.wesl");
     embedded_asset!(app, "shaders/water.wesl");
     embedded_asset!(app, "shaders/urban.wesl");
     embedded_asset!(app, "shaders/vehicle.wesl");
@@ -329,6 +331,7 @@ pub fn run() {
             refresh_city,
             (trial_dam, trial_paint, stream_rivers).chain(),
             animate_traffic,
+            signal_clock,
             animate_crowd,
             stream_forest,
             (auto_screenshot, screenshot_on_key).chain(),
@@ -1922,7 +1925,7 @@ fn setup(
     // --- soleil : assez bas pour sculpter le relief, ombres en cascade
     commands.spawn((
         DirectionalLight {
-            illuminance: 11_000.0,
+            illuminance: 9_600.0,
             color: Color::srgb(1.0, 0.96, 0.88),
             shadow_maps_enabled: graphics.0.shadows.is_some() && !disabled("ombres"),
             ..default()
@@ -1935,7 +1938,7 @@ fn setup(
     }
     commands.insert_resource(GlobalAmbientLight {
         color: srgb(nature::HORIZON_COLOR),
-        brightness: 380.0,
+        brightness: 950.0,
         affects_lightmapped_meshes: false,
     });
 
@@ -2193,6 +2196,16 @@ pub(crate) struct DayNightEnabled(pub(crate) bool);
 /// Cycle jour/nuit : l'heure du jeu fixe la lumière principale, l'ambiance,
 /// le ciel, l'eau et l'allumage des lumières de la ville.
 #[allow(clippy::too_many_arguments)]
+/// Les feux dessinés suivent l'horloge de la circulation (temps de jeu),
+/// lue après son pas de l'image : ce qu'on voit est ce que respectent les
+/// voitures, même quand une phase change pendant l'image.
+fn signal_clock(cars: Res<Cars>, handles: Res<Handles>, mut urban: ResMut<Assets<UrbanMaterial>>) {
+    if let Some(mut material) = urban.get_mut(&handles.urban) {
+        material.extension.lighting.y = cars.view.clock();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn day_night(
     time: Res<Time>,
     sim: Res<Sim>,
@@ -2206,7 +2219,6 @@ fn day_night(
     mut urban: ResMut<Assets<UrbanMaterial>>,
     mut water: ResMut<Assets<WaterMaterial>>,
     mut sky_timer: Local<f32>,
-    cars: Res<Cars>,
 ) {
     let config = sim.world.config();
     // `CITYMAYOR_HOUR=21` fige l'heure (vérification visuelle).
@@ -2248,9 +2260,9 @@ fn day_night(
         }
     }
     if let Some(mut material) = urban.get_mut(&handles.urban) {
-        // Les feux suivent l'horloge de la circulation (temps de jeu) : ce
-        // qu'on voit est ce que respectent les voitures.
-        material.extension.lighting = Vec4::new(sky.night, cars.view.clock(), NIGHT_LIGHT_SCALE, 0.0);
+        // y : horloge des feux, posée après la circulation (`signal_clock`).
+        let clock = material.extension.lighting.y;
+        material.extension.lighting = Vec4::new(sky.night, clock, NIGHT_LIGHT_SCALE, 0.0);
     }
     if let Some(mut material) = water.get_mut(&handles.water) {
         let glint = (1.0 - sky.night) * 2.5;
