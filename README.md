@@ -14,6 +14,33 @@ cargo run -p citymayor-app --features viewer --bin city-viewer   # fenêtre 3D
 
 > Passation / reprise : voir **[HANDOFF.md](HANDOFF.md)** (mémoire complète du projet).
 
+## Lanceur
+
+`citymayor-launcher` (crate `crates/launcher`, egui) vit à côté de
+`city-viewer` et met le jeu en route :
+
+- **Accueil** : carte graphique détectée, préréglage en cours, nouveautés de
+  la dernière version.
+- **Graphismes** : préréglage (avec la suggestion pour la carte), ce qu'il
+  dessine, plein écran, taille d'interface, cycle jour/nuit — les réglages
+  du jeu (`settings.cfg`), écrits avant qu'il ne charge. **Test graphique** :
+  le jeu survole la ville de démonstration (`CITYMAYOR_BENCH=1`, une minute
+  environ) et dit si le préréglage est fluide ; « Trouver le meilleur
+  préréglage » monte tant que c'est fluide, descend sinon.
+- **Mises à jour** : versions publiées sur GitHub et leurs notes.
+- **JOUER** : suit le démarrage (`CITYMAYOR_PROGRESS=1`, étapes dans
+  `render::progress`), réduit la fenêtre quand le menu est prêt, compte le
+  temps de jeu. `--play` lance le jeu dès l'ouverture.
+
+```bash
+cargo build --release -p citymayor-app --features viewer --bin city-viewer
+cargo run --release -p citymayor-launcher
+```
+
+Publier une version : pousser une étiquette `vX.Y.Z` ; le workflow
+`.github/workflows/release.yml` compile Linux et Windows et joint les
+archives (jeu + lanceur) à la version GitHub.
+
 ## Décisions verrouillées
 
 | Sujet | Choix | Conséquence |

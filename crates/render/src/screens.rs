@@ -25,6 +25,7 @@ use city_ui::Arg;
 use sim_core::{MapType, SaveGame};
 
 use crate::hud::{self, HudFont};
+use crate::progress::Stage;
 use crate::map_preview::{self, MapPreview, MapStats};
 use crate::session::{self, Session, Settings, UI_SCALES};
 use crate::viewer::{Graphics, Sim, Texts};
@@ -260,19 +261,19 @@ impl Plugin for ScreensPlugin {
             .init_resource::<NewGame>()
             .init_resource::<MenuError>()
             .init_resource::<PauseMenu>()
-            .add_systems(Startup, (load_assets, apply_settings).chain())
-            .add_systems(OnEnter(AppState::Splash), (ensure_menu_camera, spawn_splash).chain())
+            .add_systems(Startup, (load_assets, apply_settings, report_stage(Stage::Window)).chain())
+            .add_systems(OnEnter(AppState::Splash), (ensure_menu_camera, spawn_splash, report_stage(Stage::Assets)).chain())
             .add_systems(Update, splash.run_if(in_state(AppState::Splash)))
-            .add_systems(OnEnter(AppState::MainMenu), (ensure_menu_camera, refresh_saves, spawn_main_menu).chain())
+            .add_systems(OnEnter(AppState::MainMenu), (ensure_menu_camera, refresh_saves, spawn_main_menu, report_stage(Stage::Menu)).chain())
             .add_systems(
                 Update,
                 (menu_hover, menu_clicks, new_game_page, rebuild_page, animate_backdrop, show_error)
                     .chain()
                     .run_if(in_state(AppState::MainMenu)),
             )
-            .add_systems(OnEnter(AppState::Loading), (ensure_menu_camera, start_loading).chain())
+            .add_systems(OnEnter(AppState::Loading), (ensure_menu_camera, start_loading, report_stage(Stage::Loading)).chain())
             .add_systems(Update, loading.run_if(in_state(AppState::Loading)))
-            .add_systems(OnEnter(AppState::InGame), remove_menu_camera)
+            .add_systems(OnEnter(AppState::InGame), (remove_menu_camera, report_stage(Stage::Game)))
             .add_systems(OnExit(AppState::InGame), cleanup_game)
             .add_systems(
                 Update,
@@ -316,6 +317,11 @@ fn load_assets(
         .expect("image de menu embarquée illisible")
     };
     commands.insert_resource(MenuArt { menu: images.add(decode(MENU_ART)), loading: images.add(decode(LOADING_ART)) });
+}
+
+/// Annonce une étape du démarrage au lanceur (`progress`).
+fn report_stage(stage: Stage) -> impl Fn() {
+    move || crate::progress::report(stage)
 }
 
 /// La carte graphique en service est-elle une puce intégrée (ou un rendu
@@ -1007,7 +1013,7 @@ fn loading(
         let done = job.result.lock().ok().and_then(|mut slot| slot.take());
         match done {
             Some(Ok(session)) => {
-                let tour_active = std::env::var_os("CITYMAYOR_TOUR").is_some();
+                let tour_active = std::env::var_os("CITYMAYOR_TOUR").is_some() || crate::viewer::bench_mode();
                 commands.insert_resource(crate::viewer::Tour::new(tour_active, &session.world));
                 commands.insert_resource(SessionMeta { scenario: session.scenario.clone(), skip: session.skip, name: session.name.clone() });
                 commands.insert_resource(Sim::new(session.world));

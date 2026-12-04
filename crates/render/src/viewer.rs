@@ -252,7 +252,8 @@ impl MaterialExtension for PersonExtension {
 /// chargement.
 pub fn run() {
     let tool_test = std::env::var_os("CITYMAYOR_TOOLTEST").is_some();
-    let tour = std::env::var_os("CITYMAYOR_TOUR").is_some();
+    crate::progress::report(crate::progress::Stage::Start);
+    let tour = std::env::var_os("CITYMAYOR_TOUR").is_some() || bench_mode();
     let (start, request) = if tool_test {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "block".into(), ticks: 1_500 }))
     } else if let Some(name) = std::env::var_os("CITYMAYOR_NEWGAME") {
@@ -2533,6 +2534,16 @@ pub(crate) struct Tour {
     frame_time: f32,
     /// Vues : nom, point visé (m), lacet, inclinaison, distance.
     views: Vec<(String, Vec3, f32, f32, f32)>,
+    /// Test graphique : chaque temps d'image mesuré (s).
+    times: Vec<f32>,
+}
+
+/// Test graphique du lanceur (`CITYMAYOR_BENCH=1`) : le tour de la ville de
+/// démonstration, sans captures, puis le résultat sur la sortie standard
+/// (`progress::BENCH_PREFIX`).
+#[must_use]
+pub fn bench_mode() -> bool {
+    std::env::var_os("CITYMAYOR_BENCH").is_some()
 }
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
@@ -2559,7 +2570,7 @@ const LANDMARK_VIEWS: [(&str, f32, f32, f32); 17] = [
 
 impl Tour {
     fn inactive() -> Self {
-        Self { active: false, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views: Vec::new() }
+        Self { active: false, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views: Vec::new(), times: Vec::new() }
     }
 
     pub(crate) fn new(active: bool, world: &World) -> Self {
@@ -2578,7 +2589,7 @@ impl Tour {
                     [(format!("{name}-dessus"), Vec3::from(p), 0.3, 1.25, 38.0), (format!("{name}-biais"), Vec3::from(p), 2.0, 0.45, 32.0)]
                 })
                 .collect();
-            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views };
+            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views, times: Vec::new() };
         }
         // Bancs : `CITYMAYOR_BENCHES=n`, les n premiers de près, et rien d'autre.
         if let Some(count) = std::env::var("CITYMAYOR_BENCHES").ok().and_then(|v| v.parse::<usize>().ok()) {
@@ -2596,7 +2607,7 @@ impl Tour {
                     (format!("banc-{k}"), Vec3::from(b.center) + Vec3::Y * 0.6, side[0].atan2(side[1]), 0.4, 11.0)
                 })
                 .collect();
-            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views };
+            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, times: Vec::new(), views };
         }
         // Territoire : la ville et ses parcelles à vendre, d'en haut.
         if world.territory().is_some() {
@@ -2675,7 +2686,11 @@ impl Tour {
                 views.push((name.to_owned(), Vec3::from(*p), yaw, pitch, distance));
             }
         }
-        Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views }
+        // Test graphique : une vue sur deux (une minute environ).
+        if bench_mode() {
+            views = views.into_iter().step_by(2).collect();
+        }
+        Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views, times: Vec::new() }
     }
 }
 
@@ -2704,7 +2719,9 @@ fn tour_step(
         return;
     }
     let Some((name, focus, yaw, pitch, distance)) = tour.views.get(tour.step).cloned() else {
-        if tour.frames > 0 {
+        if let Some(bench) = crate::progress::Bench::of(&tour.times).filter(|_| bench_mode()) {
+            println!("{}{}", crate::progress::BENCH_PREFIX, bench.to_line());
+        } else if tour.frames > 0 {
             let average = tour.frame_time / tour.frames as f32;
             println!(
                 "tour : {} images, {:.1} ms/image en moyenne ({:.0} i/s)",
@@ -2721,6 +2738,9 @@ fn tour_step(
         // Mesure hors des sauts de caméra (reconstructions éventuelles).
         tour.frames += 1;
         tour.frame_time += time.delta_secs();
+        if bench_mode() {
+            tour.times.push(time.delta_secs());
+        }
     }
     // Une seule fois par vue, quel que soit le temps d'image (à 8 i/s, une
     // image dure plus que la fenêtre de 0,1 s d'avant).
@@ -2731,7 +2751,7 @@ fn tour_step(
             camera.look_at(focus, yaw, pitch, distance);
         }
     }
-    if tour.elapsed > 2.5 && !tour.shot_taken {
+    if tour.elapsed > 2.5 && !tour.shot_taken && !bench_mode() {
         tour.shot_taken = true;
         commands
             .spawn(Screenshot::primary_window())
