@@ -331,6 +331,7 @@ pub fn run() {
             refresh_city,
             (trial_dam, trial_paint, stream_rivers).chain(),
             animate_traffic,
+            signal_clock,
             animate_crowd,
             stream_forest,
             (auto_screenshot, screenshot_on_key).chain(),
@@ -2195,6 +2196,16 @@ pub(crate) struct DayNightEnabled(pub(crate) bool);
 /// Cycle jour/nuit : l'heure du jeu fixe la lumière principale, l'ambiance,
 /// le ciel, l'eau et l'allumage des lumières de la ville.
 #[allow(clippy::too_many_arguments)]
+/// Les feux dessinés suivent l'horloge de la circulation (temps de jeu),
+/// lue après son pas de l'image : ce qu'on voit est ce que respectent les
+/// voitures, même quand une phase change pendant l'image.
+fn signal_clock(cars: Res<Cars>, handles: Res<Handles>, mut urban: ResMut<Assets<UrbanMaterial>>) {
+    if let Some(mut material) = urban.get_mut(&handles.urban) {
+        material.extension.lighting.y = cars.view.clock();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn day_night(
     time: Res<Time>,
     sim: Res<Sim>,
@@ -2249,7 +2260,9 @@ fn day_night(
         }
     }
     if let Some(mut material) = urban.get_mut(&handles.urban) {
-        material.extension.lighting = Vec4::new(sky.night, time.elapsed_secs(), NIGHT_LIGHT_SCALE, 0.0);
+        // y : horloge des feux, posée après la circulation (`signal_clock`).
+        let clock = material.extension.lighting.y;
+        material.extension.lighting = Vec4::new(sky.night, clock, NIGHT_LIGHT_SCALE, 0.0);
     }
     if let Some(mut material) = water.get_mut(&handles.water) {
         let glint = (1.0 - sky.night) * 2.5;

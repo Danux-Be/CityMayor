@@ -403,6 +403,10 @@ pub(crate) struct EndCap {
     pub crossing: bool,
     /// Régime de l'entrée : ligne au sol et signalisation.
     pub control: Control,
+    /// Carrefour de ce bout (1 et plus ; 0 : aucun).
+    pub junction: u32,
+    /// Feux : groupe (axe du carrefour) et graine du cycle (`light`).
+    pub light: (u8, f32),
     /// Continuité sans carrefour : normale commune (droite du sens `a → b`
     /// de ce ruban) pour que les deux rubans se coupent sur la même ligne.
     pub normal: Option<[f32; 2]>,
@@ -837,6 +841,7 @@ pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMe
         ends.entry(strip.nodes[1]).or_default().push((i, false));
     }
     let mut caps = vec![[EndCap::default(); 2]; strips.len()];
+    let mut junctions = 0u32;
     let mut walks = Vec::new();
     let inner_sides: Vec<Option<f32>> = strips
         .iter()
@@ -883,7 +888,8 @@ pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMe
             continue;
         }
         let ring_node = arms.iter().any(|a| strips[a.strip].ring_center.is_some());
-        junction(world, &carve, &mut mesh, &arms, ring_node, &mut caps, &mut walks);
+        junctions += 1;
+        junction(world, &carve, &mut mesh, &arms, ring_node, junctions, &mut caps, &mut walks);
     }
 
     for ((strip, cap), inner) in strips.iter().zip(&caps).zip(&inner_sides) {
@@ -1331,7 +1337,8 @@ fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], lift: f32) -> V
 
 /// Carrefour : polygone de chaussée, coins de trottoir arrondis, raccords
 /// des bras (`caps`).
-fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, caps: &mut [[EndCap; 2]], joints: &mut Vec<WalkJoint>) {
+#[allow(clippy::too_many_arguments)]
+fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, id: u32, caps: &mut [[EndCap; 2]], joints: &mut Vec<WalkJoint>) {
     let mut arms = arms.to_vec();
     arms.sort_by(|a, b| a.angle.total_cmp(&b.angle));
     let n = arms.len();
@@ -1352,7 +1359,10 @@ fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm]
     }
     let controls = controls(&arms, ring_node);
     for (arm, control) in arms.iter().zip(&controls) {
-        caps[arm.strip][usize::from(!arm.start)].control = *control;
+        let cap = &mut caps[arm.strip][usize::from(!arm.start)];
+        cap.control = *control;
+        cap.junction = id;
+        cap.light = light_of(&arms, arm);
     }
     signals(mesh, &arms, &cores, &controls, caps);
 
@@ -1479,9 +1489,6 @@ fn incoming_lanes(arm: &Arm) -> Vec<(f32, f32)> {
 /// Panneaux et feux à l'entrée de chaque bras, à droite des conducteurs
 /// qui arrivent, juste avant la ligne d'arrêt.
 fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Control], caps: &[[EndCap; 2]]) {
-    let base = arms[0].dir;
-    // Graine du carrefour (décale son cycle de feux) et groupe d'axe.
-    let seed = ((arms[0].node[0] * 0.37 + arms[0].node[2] * 0.73).abs() as i32 % 97) as f32;
     for (k, arm) in arms.iter().enumerate() {
         let control = controls[k];
         let lanes = incoming_lanes(arm);
@@ -1497,14 +1504,48 @@ fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Contro
             Control::GiveWay if arm_ring_entry(arms) => sign_post(mesh, arm, foot, &[(SignFace::GiveWay, 2.0), (SignFace::Roundabout, 2.85)]),
             Control::GiveWay => sign_post(mesh, arm, foot, &[(SignFace::GiveWay, 2.2)]),
             Control::Lights => {
-                let along = (arm.dir[0] * base[0] + arm.dir[1] * base[1]).abs() > 0.7;
-                let group = if along { 0.0 } else { 1.0 };
+                let (group, seed) = light_of(arms, arm);
+                let group = f32::from(group);
                 let mast = lanes.len() >= 2;
                 let over = lanes.iter().map(|l| (l.0 + l.1) * 0.5).sum::<f32>() / lanes.len() as f32;
                 traffic_light(mesh, arm, foot, o, over, mast, group, seed);
             }
             Control::Priority => {}
         }
+    }
+}
+
+/// Feux d'un bras : groupe (0 pour l'axe du premier bras, 1 en travers) et
+/// graine du carrefour, qui décale son cycle.
+fn light_of(arms: &[Arm], arm: &Arm) -> (u8, f32) {
+    let base = arms[0].dir;
+    let seed = ((arms[0].node[0] * 0.37 + arms[0].node[2] * 0.73).abs() as i32 % 97) as f32;
+    let along = (arm.dir[0] * base[0] + arm.dir[1] * base[1]).abs() > 0.7;
+    (u8::from(!along), seed)
+}
+
+/// Couleur d'un feu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Light {
+    Green,
+    Amber,
+    Red,
+}
+
+/// Durée d'un cycle de feux (s) : vert 17 s, orange 3 s, rouge 20 s, les
+/// deux axes décalés d'un demi-cycle.
+pub(crate) const LIGHT_CYCLE_S: f32 = 40.0;
+
+/// Couleur d'un feu à l'horloge `clock` (s), comme `shaders/urban.wesl`.
+#[must_use]
+pub(crate) fn light(clock: f32, (group, seed): (u8, f32)) -> Light {
+    let phase = (clock + (seed * 0.618).fract() * LIGHT_CYCLE_S + f32::from(group) * 20.0).rem_euclid(LIGHT_CYCLE_S);
+    if phase < 17.0 {
+        Light::Green
+    } else if phase < 20.0 {
+        Light::Amber
+    } else {
+        Light::Red
     }
 }
 

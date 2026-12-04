@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 
 use sim_core::{BuildingId, BuildingKind, SegmentId, World};
 
-use crate::roads::{merge_with_pieces, road_network, EndCap, Path, Profile};
+use crate::roads::{light, merge_with_pieces, road_network, Control, EndCap, Light, Path, Profile, CROSSING_GAP_M, CROSSING_WIDTH_M};
 use crate::pedestrians::{CrossingTraffic, WalkNetwork};
 use crate::scene::RoadStrip;
 use crate::urban::UrbanMesh;
@@ -193,6 +193,20 @@ struct Strip {
     /// Centres des voies (décalage à droite du ruban), de la bordure vers
     /// l'axe, pour chaque sens : `[retour, aller]`.
     lanes: [Vec<f32>; 2],
+    /// Entrée du carrefour à chaque bout (début, fin).
+    ends: [Entry; 2],
+}
+
+/// Entrée d'un carrefour, pour qui y arrive.
+#[derive(Clone, Copy, Debug, Default)]
+struct Entry {
+    /// Carrefour (0 : aucun, simple continuité).
+    junction: u32,
+    control: Control,
+    /// Feux : groupe et graine.
+    light: (u8, f32),
+    /// Ligne d'arrêt : recul depuis la fin utile du tronçon (m).
+    line: f32,
 }
 
 /// Un tronçon d'itinéraire : un ruban, dans un sens.
@@ -249,6 +263,13 @@ impl LaneNetwork {
                 speed: f32::from(strip.spec.speed_kph) / 3.6,
                 open: strip.progress >= 1.0,
                 lanes,
+                ends: cap.map(|c| Entry {
+                    junction: c.junction,
+                    control: c.control,
+                    light: c.light,
+                    // Comme le marquage de `roads::road`.
+                    line: if c.crossing { CROSSING_GAP_M + CROSSING_WIDTH_M + 0.45 } else { 0.6 },
+                }),
                 path,
             });
             let mut s = 0.0;
@@ -310,6 +331,11 @@ impl LaneNetwork {
 
     fn lanes(&self, leg: Leg) -> &[f32] {
         &self.strips[leg.strip as usize].lanes[usize::from(leg.forward)]
+    }
+
+    /// Entrée du carrefour au bout du tronçon.
+    fn entry(&self, leg: Leg) -> &Entry {
+        &self.strips[leg.strip as usize].ends[usize::from(leg.forward)]
     }
 
     /// Début et fin utiles du tronçon (hors carrefours).
@@ -448,6 +474,11 @@ pub struct Vehicle {
     scale: f32,
     leaving: bool,
     stuck: f32,
+    /// Arrêt marqué au stop de ce tronçon.
+    halted: bool,
+    /// Numéro unique (suivi d'une image à l'autre, dans les tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    serial: u32,
 }
 
 /// Ce qu'il faut pour dessiner un véhicule.
@@ -537,6 +568,57 @@ struct ZebraAhead {
     lat: f32,
 }
 
+/// Attente à un stop ou un cédez-le-passage après laquelle on s'engage
+/// quand même (s).
+const GIVE_UP_YIELD_S: f32 = 20.0;
+/// Créneau demandé devant un véhicule prioritaire (s).
+const GAP_S: f32 = 3.0;
+
+/// Un véhicule autour d'un carrefour.
+#[derive(Clone, Copy, Debug)]
+struct Approach {
+    vehicle: usize,
+    /// Tronçon d'où il arrive.
+    from: Leg,
+    control: Control,
+    light_group: u8,
+    /// Dans le carrefour (sur un raccord), ou temps avant d'y entrer (s).
+    inside: bool,
+    eta: f32,
+}
+
+/// À qui céder.
+#[derive(Clone, Copy, Debug)]
+enum Yield {
+    /// Axe prioritaire : à qui est entré depuis une branche secondaire.
+    InJunctionFromMinor,
+    /// Feu vert : à qui est encore dedans, venu de l'autre axe.
+    InJunctionCrossAxis(u8),
+    /// Stop, cédez-le-passage : à tous ceux qui sont dedans, et aux
+    /// prioritaires qui arrivent.
+    Everyone,
+}
+
+/// Temps pour parcourir `d` mètres depuis la vitesse `v`, en accélérant
+/// (un véhicule arrêté tout près repart vite).
+fn arrival_s(d: f32, v: f32) -> f32 {
+    (-v + (v * v + 2.0 * ACCEL * d).sqrt()) / ACCEL
+}
+
+/// Faut-il attendre avant d'entrer dans le carrefour `junction` ?
+fn conflict(junctions: &HashMap<u32, Vec<Approach>>, junction: u32, me: usize, from: Leg, rule: Yield) -> bool {
+    junctions.get(&junction).into_iter().flatten().any(|a| {
+        if a.vehicle == me || a.from == from {
+            return false;
+        }
+        match rule {
+            Yield::InJunctionFromMinor => a.inside && matches!(a.control, Control::Stop | Control::GiveWay),
+            Yield::InJunctionCrossAxis(group) => a.inside && (a.control != Control::Lights || a.light_group != group),
+            Yield::Everyone => a.inside || (a.control == Control::Priority && a.eta < GAP_S),
+        }
+    })
+}
+
 /// Attente au bord d'un passage après laquelle une voiture passe (s).
 const TURN_S: f32 = 6.0;
 
@@ -575,6 +657,9 @@ pub struct TrafficView {
     factories: Vec<BuildingId>,
     /// Passages piétons de chaque ruban (abscisses) : on n'y naît ni ne s'y gare.
     zebras: HashMap<u32, Vec<[f32; 2]>>,
+    /// Horloge des feux (s de jeu), partagée avec leur dessin.
+    clock: f32,
+    serials: u32,
 }
 
 impl Vehicle {
@@ -599,6 +684,8 @@ impl Default for TrafficView {
             shops: Vec::new(),
             factories: Vec::new(),
             zebras: HashMap::new(),
+            clock: 0.0,
+            serials: 0,
         }
     }
 }
@@ -696,6 +783,12 @@ impl TrafficView {
         ((total * VISIBLE_PERMILLE / 1000.0 * activity(hour)) as usize).min(self.limit)
     }
 
+    /// Horloge des feux (s) : `shaders/urban.wesl` la reçoit pour les dessiner.
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        self.clock
+    }
+
     /// Avance de `dt` secondes de jeu, sans piétons.
     pub fn step(&mut self, world: &World, hour: f32, dt: f32) {
         self.step_with(world, hour, dt, &mut []);
@@ -739,6 +832,8 @@ impl TrafficView {
         let h = (dt / steps).min(MAX_STEP_S);
         for _ in 0..steps as u32 {
             self.drive(h, crossings, &by_strip);
+            // Un cycle suffit : l'horloge reste précise.
+            self.clock = (self.clock + h) % (crate::roads::LIGHT_CYCLE_S * 1_000.0);
         }
     }
 
@@ -848,11 +943,19 @@ impl TrafficView {
         let side = if legs[leg].forward { 1.0 } else { -1.0 };
         // Au départ, le véhicule quitte le bord de la chaussée.
         let lat = if anywhere { self.network.lanes(legs[leg])[lane as usize] } else { side * (strip.half - 0.9) };
-        let cruise = if anywhere { strip.speed * 0.7 } else { 0.0 };
+        // Lancé, mais de quoi s'arrêter avant la prochaine ligne d'arrêt.
+        let cruise = if anywhere {
+            let line = self.network.range(legs[leg]).1 - self.network.entry(legs[leg]).line - d - fleet()[model].front;
+            let room = if leg + 1 < legs.len() { line.max(0.0) } else { f32::MAX };
+            (strip.speed * 0.7).min((2.0 * BRAKE * 0.6 * room).sqrt())
+        } else {
+            0.0
+        };
         let (front, t) = self.network.pose(legs[leg], d, lat);
         let wheelbase = fleet()[model].wheelbase;
         let back = [front[0] - t[0] * wheelbase, front[1], front[2] - t[1] * wheelbase];
         let pace = 0.88 + 0.2 * self.unit();
+        self.serials = self.serials.wrapping_add(1);
         self.vehicles.push(Vehicle {
             model,
             paint,
@@ -875,7 +978,48 @@ impl TrafficView {
             scale: if anywhere { 1.0 } else { 0.0 },
             leaving: false,
             stuck: 0.0,
+            halted: false,
+            serial: self.serials,
         });
+    }
+
+    /// Véhicules autour de chaque carrefour : dedans, ou qui arrivent par un
+    /// axe prioritaire.
+    fn junction_traffic(&self) -> HashMap<u32, Vec<Approach>> {
+        let network = &self.network;
+        let models = fleet();
+        let mut out: HashMap<u32, Vec<Approach>> = HashMap::new();
+        for (k, v) in self.vehicles.iter().enumerate() {
+            let mut push = |junction: u32, from: Leg, inside: bool, eta: f32| {
+                let entry = network.entry(from);
+                out.entry(junction).or_default().push(Approach { vehicle: k, from, control: entry.control, light_group: entry.light.0, inside, eta });
+            };
+            // Dedans : le carrefour au bout du tronçon qu'on quitte.
+            let mut leg = v.leg;
+            let mut ahead = match &v.connector {
+                Some(c) => {
+                    push(network.entry(v.legs[leg]).junction, v.legs[leg], true, 0.0);
+                    leg += 1;
+                    let n = v.legs[leg];
+                    c.length - v.d + network.range(n).1 - network.range(n).0
+                }
+                None => network.range(v.legs[leg]).1 - v.d - models[v.model].front,
+            };
+            // Puis le premier carrefour devant, à travers les simples
+            // continuités, s'il est proche.
+            while ahead < 45.0 && leg + 1 < v.legs.len() {
+                let from = v.legs[leg];
+                let entry = network.entry(from);
+                if entry.junction != 0 {
+                    push(entry.junction, from, false, arrival_s(ahead.max(0.0), v.speed));
+                    break;
+                }
+                leg += 1;
+                let n = v.legs[leg];
+                ahead += network.range(n).1 - network.range(n).0;
+            }
+        }
+        out
     }
 
     /// Passages devant l'avant du véhicule.
@@ -933,6 +1077,8 @@ impl TrafficView {
             if by_strip.is_empty() { Vec::new() } else { self.vehicles.iter().map(|v| self.crossings_ahead(v, by_strip, crossings)).collect() };
         // Qui s'arrête pour quel passage (décidé plus bas).
         let mut yielding: Vec<(usize, usize)> = Vec::new();
+        let junctions = self.junction_traffic();
+        let clock = self.clock;
         let network = &self.network;
         // Files : véhicules de chaque voie, triés par position.
         let mut queues: HashMap<Track, Vec<(f32, f32, f32)>> = HashMap::with_capacity(self.vehicles.len());
@@ -1022,6 +1168,72 @@ impl TrafficView {
             }
             if stop_at < f32::MAX {
                 limit = limit.min((2.0 * BRAKE * 0.6 * stop_at.max(0.0)).sqrt() + 0.15);
+            }
+            // Feux, stop, cédez-le-passage aux entrées des carrefours à venir :
+            // celle du tronçon (ou du suivant, depuis un raccord), et celle
+            // d'après si elle est proche.
+            let mut lines: Vec<(Leg, f32, bool)> = Vec::with_capacity(2);
+            {
+                // (tronçon, distance de l'avant à sa fin utile)
+                let (here, to_exit, first) = match &v.connector {
+                    Some(c) => match next {
+                        Some(n) => (Some(n), c.length - v.d - m.front + network.range(n).1 - network.range(n).0, v.leg + 2 < v.legs.len()),
+                        None => (None, 0.0, false),
+                    },
+                    None => (Some(leg), network.range(leg).1 - nose, next.is_some()),
+                };
+                if let (Some(l), true) = (here, first) {
+                    lines.push((l, to_exit - network.entry(l).line, v.connector.is_none()));
+                    let after = if v.connector.is_some() { v.leg + 2 } else { v.leg + 1 };
+                    if let (Some(&n), true) = (v.legs.get(after), after + 1 < v.legs.len()) {
+                        let start = network.range(n).0;
+                        let (p, _) = network.pose(l, network.range(l).1, 0.0);
+                        let (q, _) = network.pose(n, start, 0.0);
+                        let hop = ((p[0] - q[0]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+                        let far = to_exit + hop + network.range(n).1 - start - network.entry(n).line;
+                        lines.push((n, far, false));
+                    }
+                }
+            }
+            // Place pour tout le véhicule à la sortie du carrefour ?
+            let jammed = match (&v.connector, next) {
+                (None, Some(n)) => {
+                    let start = network.range(n).0;
+                    let target = v.next_lane.min(network.lanes(n).len().saturating_sub(1) as u8);
+                    ahead(&Track::Lane(n, target), start - 1.0).is_some_and(|(rear, s)| s < 2.0 && rear - start < m.length() + 2.0 * MIN_GAP_M)
+                }
+                _ => false,
+            };
+            for &(at, to_line, current) in &lines {
+                let entry = network.entry(at);
+                if entry.junction != 0 && to_line > -0.3 && to_line < LOOK_AHEAD_M {
+                    let blocked = current && jammed;
+                    let hold = blocked || match entry.control {
+                        Control::Priority => current && conflict(&junctions, entry.junction, k, at, Yield::InJunctionFromMinor),
+                        Control::Lights => match light(clock, entry.light) {
+                            Light::Green => current && conflict(&junctions, entry.junction, k, at, Yield::InJunctionCrossAxis(entry.light.0)),
+                            // À l'orange, on passe si l'on ne peut plus s'arrêter.
+                            Light::Amber => to_line >= v.speed * v.speed / (2.0 * 3.0) - 0.5,
+                            Light::Red => true,
+                        },
+                        Control::Stop | Control::GiveWay => {
+                            if current && entry.control == Control::Stop && !v.halted && v.speed < 0.15 && to_line < 2.0 {
+                                v.halted = true;
+                            }
+                            let must_halt = entry.control == Control::Stop && !(current && v.halted);
+                            // Longue attente : on finit par s'engager (pas d'interblocage).
+                            must_halt || (current && v.stuck < GIVE_UP_YIELD_S && conflict(&junctions, entry.junction, k, at, Yield::Everyone))
+                        }
+                    };
+                    if hold {
+                        // L'avant s'arrête 50 cm avant la ligne (point fixe : qui l'a
+                        // dépassé freine au lieu de glisser).
+                        let stop = to_line - 0.5 + MIN_GAP_M;
+                        if leader.is_none_or(|(g, _)| stop < g) {
+                            leader = Some((stop, 0.0));
+                        }
+                    }
+                }
             }
             // Piéton engagé sur sa voie, ou qui attend au bord quand on peut
             // encore s'arrêter en douceur (sauf après une longue attente :
@@ -1121,6 +1333,7 @@ impl TrafficView {
                     v.lane = v.next_lane;
                     v.lat = network.lanes(v.legs[v.leg])[v.lane as usize];
                     v.connector = None;
+                    v.halted = false;
                 }
             } else if let Some(n) = next {
                 let exit = network.range(leg).1;
@@ -1130,7 +1343,9 @@ impl TrafficView {
                     let (p1, t1) = network.pose(n, start, network.lanes(n)[v.next_lane as usize]);
                     let dist = ((p1[0] - p0[0]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt();
                     let excess = v.d - exit;
-                    if dist < 4.0 && t0[0] * t1[0] + t0[1] * t1[1] > 0.9 {
+                    // Pas à travers un carrefour, même compact : sur un
+                    // raccord, la voiture y compte comme présente.
+                    if dist < 4.0 && t0[0] * t1[0] + t0[1] * t1[1] > 0.9 && network.entry(leg).junction == 0 {
                         // Continuité : on garde sa position latérale.
                         let (c, _) = network.pose(n, start, 0.0);
                         let (q, _) = network.pose(n, start, 1.0);
@@ -1138,6 +1353,7 @@ impl TrafficView {
                         v.leg += 1;
                         v.lane = v.next_lane;
                         v.d = start + excess;
+                        v.halted = false;
                     } else {
                         // Virage à droite : la courbe ne commence qu'à l'arrondi
                         // de bordure (sinon elle mord sur le trottoir).
@@ -1226,6 +1442,85 @@ mod tests {
                 assert!(lod.positions.iter().all(|p| p[1] > if level < 2 { -0.02 } else { -0.1 }), "{name} niveau {level} sous le sol");
             }
         }
+    }
+
+    #[test]
+    fn lights_cycle_like_the_shader() {
+        use crate::roads::{light, Light};
+        // Graine 0 : vert 17 s, orange 3 s, rouge 20 s ; l'autre axe décalé.
+        assert_eq!(light(0.0, (0, 0.0)), Light::Green);
+        assert_eq!(light(16.9, (0, 0.0)), Light::Green);
+        assert_eq!(light(18.0, (0, 0.0)), Light::Amber);
+        assert_eq!(light(25.0, (0, 0.0)), Light::Red);
+        assert_eq!(light(0.0, (1, 0.0)), Light::Red);
+        assert_eq!(light(25.0, (1, 0.0)), Light::Green);
+        // Jamais vert sur les deux axes à la fois.
+        for seed in [0.0, 13.0, 96.0] {
+            for t in 0..400 {
+                let t = t as f32 * 0.1;
+                assert!(!(light(t, (0, seed)) == Light::Green && light(t, (1, seed)) == Light::Green));
+            }
+        }
+    }
+
+    #[test]
+    fn drivers_obey_lights_stops_and_give_way() {
+        let (mut reds, mut red_stops, mut stops, mut unhalted, mut cut_in, mut entered) = (0, 0, 0, 0, 0, 0);
+        let mut moved = 0.0;
+        let mut was: HashMap<u32, (usize, f32, bool, usize, bool)> = HashMap::new();
+        // Attente la plus longue de chacun sur son tronçon.
+        let mut waited: HashMap<(u32, usize), f32> = HashMap::new();
+        let view = drive_demo(180.0, |view, dt| {
+            let network = &view.network;
+            let junctions = view.junction_traffic();
+            let now: HashMap<u32, (usize, f32, bool, usize, bool)> = view.vehicles.iter().map(|v| (v.serial, (v.leg, v.d + fleet()[v.model].front, v.connector.is_some(), v.legs.len(), v.halted))).collect();
+            for (k, v) in view.vehicles.iter().enumerate() {
+                let w = waited.entry((v.serial, v.leg)).or_insert(0.0);
+                *w = w.max(v.stuck);
+                moved += v.speed * dt;
+                let Some(&(leg, nose, inside, legs, halted)) = was.get(&v.serial) else { continue };
+                if legs != v.legs.len() || inside || leg + 1 >= legs || leg != v.leg {
+                    continue;
+                }
+                let l = v.legs[leg];
+                let entry = network.entry(l);
+                if entry.junction == 0 {
+                    continue;
+                }
+                let line = network.range(l).1 - entry.line;
+                let ahead = now[&v.serial].1;
+                let crossed = nose < line && ahead >= line;
+                if entry.control == Control::Lights && v.speed < 0.1 && (line - ahead).abs() < 3.0 && light(view.clock, entry.light) == Light::Red {
+                    red_stops += 1;
+                }
+                if !crossed {
+                    continue;
+                }
+                match entry.control {
+                    // Rouge franc : allumé depuis au moins une seconde (un orange
+                    // engagé peut finir juste après).
+                    Control::Lights => reds += usize::from(light(view.clock, entry.light) == Light::Red && light(view.clock - 1.0, entry.light) == Light::Red),
+                    Control::Stop | Control::GiveWay => {
+                        entered += 1;
+                        stops += usize::from(entry.control == Control::Stop);
+                        unhalted += usize::from(entry.control == Control::Stop && !halted && !v.halted);
+                        // Un prioritaire à moins d'une seconde du carrefour.
+                        let late = waited.get(&(v.serial, leg)).is_some_and(|w| *w >= GIVE_UP_YIELD_S - 0.1);
+                        let close = junctions.get(&entry.junction).into_iter().flatten().any(|a| a.vehicle != k && a.from != l && a.control == Control::Priority && !a.inside && a.eta < 1.0);
+                        cut_in += usize::from(close && !late);
+                    }
+                    Control::Priority => {}
+                }
+            }
+            was = now;
+        });
+        eprintln!("{reds} passages au rouge franc, {red_stops} images à l'arrêt au rouge ; {entered} entrées secondaires dont {stops} au stop ({unhalted} sans arrêt), {cut_in} sans créneau ; {moved:.0} m parcourus, {} véhicules", view.vehicles.len());
+        assert_eq!(reds, 0, "{reds} passages au rouge");
+        assert!(red_stops > 1_000, "personne ne s'arrête au rouge ({red_stops})");
+        assert!(entered > 30 && stops > 5, "{entered} entrées, {stops} stops");
+        assert_eq!(unhalted, 0);
+        assert!(cut_in * 50 <= entered, "{cut_in} entrées sans créneau sur {entered}");
+        assert!(moved > 100_000.0, "{moved} m");
     }
 
     #[test]
