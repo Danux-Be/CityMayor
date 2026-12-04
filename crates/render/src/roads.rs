@@ -446,9 +446,10 @@ fn approach_m(cap: &EndCap) -> f32 {
 /// glissières, talus. `caps` : raccords aux carrefours des deux bouts.
 /// `inner_side` : côté de l'îlot pour un anneau de rond-point (pas de
 /// trottoir de ce côté).
-fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2], inner_side: Option<f32>) {
+fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &RoadStrip, caps: [EndCap; 2], inner_side: Option<f32>) -> Vec<BenchSpot> {
+    let mut benches = Vec::new();
     if strip.points.len() < 2 {
-        return;
+        return benches;
     }
     let path = Path::capped(&strip.points, &caps);
     let total = path.length();
@@ -484,7 +485,7 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
             skirt(world, carve, mesh, &path, -half, a, b, 0.0, -1.0, Layer::Works, WHITE);
         }
         structures(world, mesh, &path, &runs, half, half, false);
-        return;
+        return benches;
     }
 
     // --- terre-plein
@@ -591,6 +592,25 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
             s += spacing;
             side = -side;
         }
+        // --- bancs : un tous les 64 m, en alternance, entre deux
+        // lampadaires du même côté ; dossier vers la chaussée.
+        if open {
+            let mut s = s0 + 24.0;
+            let mut side = 1.0f32;
+            while s < s1 - 4.0 {
+                let (w0, w1) = sidewalk_span(&caps, usize::from(side > 0.0), total);
+                let ground = runs.iter().any(|r| r.0 == Structure::Ground && s >= r.1 + 3.0 && s <= r.2 - 3.0);
+                if ground && s > w0 + 6.0 && s < w1 - 6.0 {
+                    let (p, n) = path.at(s);
+                    let center = offset(p, n, (half + BENCH_CURB_M) * side, CURB_M);
+                    let facing = [n[0] * side, n[1] * side];
+                    bench(mesh, center, facing);
+                    benches.push(BenchSpot { center, facing });
+                }
+                s += 2.0 * spacing;
+                side = -side;
+            }
+        }
     }
 
     // --- trottoirs (bordure, dessus pavé) ou talus
@@ -643,6 +663,7 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
     }
     let reach = if profile.sidewalk > 0.0 { half + profile.sidewalk } else { half };
     structures(world, mesh, &path, &runs, half, reach, profile.sidewalk > 0.0);
+    benches
 }
 
 /// Tronçons d'une route par nature : `(nature, abscisse de début, de fin)`.
@@ -760,6 +781,57 @@ fn portal(mesh: &mut UrbanMesh, path: &Path, s: f32, opening: f32, outward: f32)
     }
 }
 
+/// Un banc de rue : milieu du siège au sol, et direction du regard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BenchSpot {
+    pub center: [f32; 3],
+    pub facing: [f32; 2],
+}
+
+/// Milieu du siège depuis la bordure (m), hauteur du siège, demi-longueur.
+const BENCH_CURB_M: f32 = 0.42;
+pub(crate) const BENCH_SEAT_M: f32 = 0.43;
+pub(crate) const BENCH_HALF_M: f32 = 0.9;
+
+/// Pavé orienté : centre, axe horizontal `x` (unitaire), demi-tailles le
+/// long de `x`, en hauteur et en travers.
+#[allow(clippy::too_many_arguments)]
+fn slab(mesh: &mut UrbanMesh, c: [f32; 3], x: [f32; 2], hx: f32, hy: f32, hz: f32, layer: Layer, tint: [f32; 3]) {
+    let z = [-x[1], x[0]];
+    let p = |a: f32, b: f32, h: f32| [c[0] + x[0] * a * hx + z[0] * b * hz, c[1] + h * hy, c[2] + x[1] * a * hx + z[1] * b * hz];
+    let [um, vm] = layer.size_m();
+    let uv = |w: f32, h: f32| [[0.0, 0.0], [w / um, 0.0], [w / um, h / vm], [0.0, h / vm]];
+    let (lx, ly, lz) = (2.0 * hx, 2.0 * hy, 2.0 * hz);
+    mesh.polygon(&[p(-1.0, -1.0, 1.0), p(1.0, -1.0, 1.0), p(1.0, 1.0, 1.0), p(-1.0, 1.0, 1.0)], &uv(lx, lz), layer, tint, UP);
+    mesh.polygon(&[p(-1.0, -1.0, -1.0), p(1.0, -1.0, -1.0), p(1.0, 1.0, -1.0), p(-1.0, 1.0, -1.0)], &uv(lx, lz), layer, tint, [0.0, -1.0, 0.0]);
+    for (b, out) in [(-1.0f32, [-z[0], 0.0, -z[1]]), (1.0, [z[0], 0.0, z[1]])] {
+        mesh.polygon(&[p(-1.0, b, -1.0), p(1.0, b, -1.0), p(1.0, b, 1.0), p(-1.0, b, 1.0)], &uv(lx, ly), layer, tint, out);
+    }
+    for (a, out) in [(-1.0f32, [-x[0], 0.0, -x[1]]), (1.0, [x[0], 0.0, x[1]])] {
+        mesh.polygon(&[p(a, -1.0, -1.0), p(a, 1.0, -1.0), p(a, 1.0, 1.0), p(a, -1.0, 1.0)], &uv(lz, ly), layer, tint, out);
+    }
+}
+
+/// Banc : siège et dossier en lattes de bois, deux piètements d'acier.
+fn bench(mesh: &mut UrbanMesh, c: [f32; 3], facing: [f32; 2]) {
+    let along = [facing[1], -facing[0]];
+    let at = |f: f32, a: f32, y: f32| [c[0] + facing[0] * f + along[0] * a, c[1] + y, c[2] + facing[1] * f + along[1] * a];
+    let wood = [0.62, 0.42, 0.26];
+    let steel = [0.16, 0.17, 0.18];
+    // Siège : trois lattes ; dossier : deux.
+    for f in [-0.14, 0.0, 0.14] {
+        slab(mesh, at(f, 0.0, BENCH_SEAT_M - 0.02), along, BENCH_HALF_M, 0.02, 0.06, Layer::Concrete, wood);
+    }
+    for y in [0.62, 0.78] {
+        slab(mesh, at(-0.24, 0.0, y), along, BENCH_HALF_M, 0.05, 0.015, Layer::Concrete, wood);
+    }
+    for a in [-0.7, 0.7] {
+        crate::urban::tube(mesh, at(0.17, a, 0.0), at(0.17, a, BENCH_SEAT_M - 0.04), 0.025, Layer::Concrete, steel);
+        crate::urban::tube(mesh, at(-0.22, a, 0.0), at(-0.22, a, 0.86), 0.025, Layer::Concrete, steel);
+        crate::urban::tube(mesh, at(-0.22, a, BENCH_SEAT_M - 0.06), at(0.19, a, BENCH_SEAT_M - 0.06), 0.02, Layer::Concrete, steel);
+    }
+}
+
 /// Hauteur des lampadaires (m).
 pub const LAMP_HEIGHT_M: f32 = 8.0;
 
@@ -819,6 +891,7 @@ pub(crate) struct RoadNetworkMesh {
     pub caps: Vec<[EndCap; 2]>,
     pub inner_sides: Vec<Option<f32>>,
     pub walks: Vec<WalkJoint>,
+    pub benches: Vec<BenchSpot>,
 }
 
 /// Abscisses du trottoir d'un côté (`0` gauche, `1` droit), après les
@@ -892,8 +965,9 @@ pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMe
         junction(world, &carve, &mut mesh, &arms, ring_node, junctions, &mut caps, &mut walks);
     }
 
+    let mut benches = Vec::new();
     for ((strip, cap), inner) in strips.iter().zip(&caps).zip(&inner_sides) {
-        road(world, Some(&carve), &mut mesh, strip, *cap, *inner);
+        benches.extend(road(world, Some(&carve), &mut mesh, strip, *cap, *inner));
     }
     // Îlots centraux des ronds-points : pelouse surélevée bordée.
     for roundabout in world.roads().roundabouts() {
@@ -911,7 +985,7 @@ pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMe
             skirt_disc(world, &mut mesh, c, r);
         }
     }
-    RoadNetworkMesh { mesh, strips: merged, caps, inner_sides, walks }
+    RoadNetworkMesh { mesh, strips: merged, caps, inner_sides, walks, benches }
 }
 
 // ------------------------------------------------------------------ carrefours

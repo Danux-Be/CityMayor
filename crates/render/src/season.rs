@@ -39,6 +39,17 @@ impl SeasonLook {
         }
     }
 
+    /// Aspect forcé par `CITYMAYOR_SEASON=winter` (ou `autumn`), pour les
+    /// captures.
+    #[must_use]
+    pub fn forced() -> Option<Self> {
+        match std::env::var("CITYMAYOR_SEASON").as_deref() {
+            Ok("winter") => Some(Self { snow: [1.0; 2], autumn: 0.0, winter: 1.0 }),
+            Ok("autumn") => Some(Self { autumn: 1.0, ..Default::default() }),
+            _ => None,
+        }
+    }
+
     /// Se rapproche de `target` : la neige tombe et fond en douceur à l'écran.
     #[must_use]
     pub fn towards(self, target: Self, t: f32) -> Self {
