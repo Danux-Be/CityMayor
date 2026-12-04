@@ -20,6 +20,7 @@ overlay-land-value = Land value
 overlay-road-access = Road access
 overlay-population = Population density
 overlay-traffic = Traffic
+overlay-pedestrians = Pedestrians
 overlay-noise = Noise
 overlay-pollution = Pollution
 overlay-service-coverage = Service coverage

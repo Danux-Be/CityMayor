@@ -8,8 +8,14 @@
 //!   respectés, routes ouvertes seulement). Coût = temps de parcours
 //!   (longueur / vitesse) + une pénalité par carrefour, en millisecondes
 //!   entières : même monde → mêmes trajets, sur toutes les machines.
+//! - **Mode** (règles 3 et plus) : marche ou voiture selon le temps de
+//!   chacun, comme CS2. À pied à 1,4 m/s ; en voiture, le parcours plus le
+//!   temps d'aller à la voiture et de se garer. Une part entière (‰) des
+//!   actifs marche, d'autant plus que la marche est rapide en comparaison.
+//!   Avant les règles 3, tous les actifs roulent.
 //! - **Charge** : chaque route cumule les véhicules qui l'empruntent à
-//!   l'heure de pointe, rapportés à sa capacité (voies × débit).
+//!   l'heure de pointe, rapportés à sa capacité (voies × débit) ; et les
+//!   piétons qui la longent.
 //!
 //! Le travail est étalé : un balayage traite au plus [`ROUTES_PER_TICK`]
 //! trajets par tick ; la charge publiée est celle du dernier balayage complet.
@@ -30,8 +36,18 @@ use crate::time::Tick;
 pub const ROUTES_PER_TICK: usize = 64;
 /// Pénalité de carrefour (ms).
 const JUNCTION_PENALTY_MS: u64 = 4_000;
-/// Part des actifs qui prennent la voiture à l'heure de pointe (‰).
-const CAR_SHARE_PERMILLE: u64 = 600;
+/// Part des habitants qui vont travailler à l'heure de pointe (‰). Avant
+/// les règles 3, tous en voiture.
+const COMMUTER_PERMILLE: u64 = 600;
+/// Temps à pied (ms par mètre, 1,4 m/s).
+const WALK_MS_PER_M: u64 = 714;
+/// Aller à la voiture, se garer, revenir à pied (ms).
+const PARKING_MS: u64 = 240_000;
+/// Part des actifs qui marchent (‰) selon l'avance de la voiture (temps à
+/// pied − temps en voiture, en s) : points d'une courbe, interpolée.
+const WALK_SHARE: [(i64, i64); 6] = [(-300, 950), (0, 750), (250, 400), (500, 150), (900, 30), (1_500, 0)];
+/// Piétons par heure de pointe pour une vue « piétons » pleine.
+pub const WALK_FULL_PER_HOUR: u32 = 400;
 /// Débit d'une voie (véhicules / heure).
 pub const LANE_CAPACITY_PER_HOUR: u32 = 900;
 /// Candidats d'emploi tirés au sort par logement.
@@ -44,6 +60,8 @@ pub struct Trip {
     pub work: BuildingId,
     /// Véhicules à l'heure de pointe.
     pub vehicles: u32,
+    /// Actifs qui y vont à pied à l'heure de pointe.
+    pub walkers: u32,
     /// Segments parcourus, dans l'ordre, avec le sens (`true` : de `a` vers `b`).
     pub route: Vec<(SegmentId, bool)>,
 }
@@ -53,14 +71,16 @@ pub struct Trip {
 pub struct Traffic {
     /// Empreinte du réseau et du bâti pour laquelle le balayage en cours vaut.
     signature: (u32, u32, u32),
-    /// Trajets à calculer (logement, véhicules), dans l'ordre des logements.
+    /// Trajets à calculer (logement, actifs), dans l'ordre des logements.
     pending: Vec<(BuildingId, u32)>,
     cursor: usize,
-    /// Charge du balayage en cours, par indice de segment.
+    /// Charge du balayage en cours, par indice de segment : véhicules, piétons.
     building_load: Vec<u32>,
+    building_walk: Vec<u32>,
     building_trips: Vec<Trip>,
     /// Résultat publié (dernier balayage complet).
     load: Vec<u32>,
+    walk: Vec<u32>,
     trips: Vec<Trip>,
     /// Trajets sans itinéraire (réseau coupé) au dernier balayage.
     unreachable: u32,
@@ -79,6 +99,18 @@ impl Traffic {
     #[must_use]
     pub fn load(&self, segment: SegmentId) -> u32 {
         self.load.get(segment.index()).copied().unwrap_or(0)
+    }
+
+    /// Piétons à l'heure de pointe le long d'un segment.
+    #[must_use]
+    pub fn walk_load(&self, segment: SegmentId) -> u32 {
+        self.walk.get(segment.index()).copied().unwrap_or(0)
+    }
+
+    /// Actifs à pied et en voiture au dernier balayage.
+    #[must_use]
+    pub fn modes(&self) -> (u64, u64) {
+        self.trips.iter().fold((0, 0), |(w, v), t| (w + u64::from(t.walkers), v + u64::from(t.vehicles)))
     }
 
     /// Charge rapportée à la capacité (1 = saturé), 0 si inconnue.
@@ -110,7 +142,7 @@ impl Traffic {
     /// Avance d'un pas : recommence si le réseau ou le bâti a changé, calcule
     /// au plus [`ROUTES_PER_TICK`] trajets, publie la charge en fin de
     /// balayage.
-    pub fn step(&mut self, network: &RoadNetwork, buildings: &Buildings, lots: &LotLayer, now: Tick) {
+    pub fn step(&mut self, network: &RoadNetwork, buildings: &Buildings, lots: &LotLayer, now: Tick, rules: u32) {
         let open = network.segments().filter(|(_, s)| s.is_open(now)).count() as u32;
         let signature = (network.live_segments(), open, buildings.live_count());
         let idle = self.pending.is_empty() && self.cursor == 0;
@@ -124,18 +156,29 @@ impl Traffic {
         let jobs = JobIndex::new(buildings, lots);
         let mut done = 0;
         while done < ROUTES_PER_TICK && self.cursor < self.pending.len() {
-            let (home, vehicles) = self.pending[self.cursor];
+            let (home, commuters) = self.pending[self.cursor];
             self.cursor += 1;
             done += 1;
             let Some(work) = jobs.pick(buildings, lots, home) else { continue };
             match route(network, lots, buildings, home, work, now) {
                 Some(path) => {
+                    let walkers = if rules < 3 {
+                        0
+                    } else {
+                        // Sur une seule rue : d'une parcelle à l'autre.
+                        let apart = lot_center(buildings, lots, home).zip(lot_center(buildings, lots, work)).map(|(a, b)| a.distance(b));
+                        walkers(network, &path, apart, commuters)
+                    };
+                    let vehicles = commuters - walkers;
                     for (segment, _) in &path {
                         if let Some(slot) = self.building_load.get_mut(segment.index()) {
                             *slot = slot.saturating_add(vehicles);
                         }
+                        if let Some(slot) = self.building_walk.get_mut(segment.index()) {
+                            *slot = slot.saturating_add(walkers);
+                        }
                     }
-                    self.building_trips.push(Trip { home, work, vehicles, route: path });
+                    self.building_trips.push(Trip { home, work, vehicles, walkers, route: path });
                 }
                 None => self.unreachable += 1,
             }
@@ -144,6 +187,7 @@ impl Traffic {
             // Balayage complet : on publie, et on recommence au prochain pas
             // (les occupants évoluent).
             self.load = std::mem::take(&mut self.building_load);
+            self.walk = std::mem::take(&mut self.building_walk);
             self.trips = std::mem::take(&mut self.building_trips);
             self.generation = self.generation.wrapping_add(1);
             self.pending.clear();
@@ -156,10 +200,11 @@ impl Traffic {
         self.pending = buildings
             .iter()
             .filter(|(_, b)| b.is_household() && b.complete && b.occupants > 0)
-            .map(|(id, b)| (id, ((u64::from(b.occupants) * CAR_SHARE_PERMILLE).div_ceil(1000)) as u32))
+            .map(|(id, b)| (id, ((u64::from(b.occupants) * COMMUTER_PERMILLE).div_ceil(1000)) as u32))
             .collect();
         self.cursor = 0;
         self.building_load = vec![0; network.segment_slots()];
+        self.building_walk = vec![0; network.segment_slots()];
         self.building_trips.clear();
         self.unreachable = 0;
     }
@@ -168,10 +213,21 @@ impl Traffic {
     /// qui la traversent.
     #[must_use]
     pub fn tile_saturation(&self, network: &RoadNetwork, width: u32, height: u32, tile_size_m: i32) -> Grid<Fixed> {
+        self.tiles(network, width, height, tile_size_m, |id| self.saturation(network, id))
+    }
+
+    /// Piétons par tuile (vue d'information) : la rue la plus fréquentée qui
+    /// la traverse, rapportée à [`WALK_FULL_PER_HOUR`] (plafonnée à 1).
+    #[must_use]
+    pub fn tile_walking(&self, network: &RoadNetwork, width: u32, height: u32, tile_size_m: i32) -> Grid<Fixed> {
+        self.tiles(network, width, height, tile_size_m, |id| Fixed::from_ratio(self.walk_load(id).min(WALK_FULL_PER_HOUR) as i32, WALK_FULL_PER_HOUR as i32))
+    }
+
+    fn tiles(&self, network: &RoadNetwork, width: u32, height: u32, tile_size_m: i32, value_of: impl Fn(SegmentId) -> Fixed) -> Grid<Fixed> {
         let mut grid = Grid::new_filled(width, height, Fixed::ZERO);
         let mut samples = Vec::new();
         for (id, seg) in network.segments() {
-            let value = self.saturation(network, id);
+            let value = value_of(id);
             if value.is_zero() {
                 continue;
             }
@@ -247,6 +303,45 @@ fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+
+/// Actifs qui vont à pied, sur `commuters`, pour un itinéraire : selon
+/// l'avance de la voiture ([`WALK_SHARE`]).
+/// `apart` : distance entre les deux parcelles, qui suffit quand elles
+/// donnent sur la même rue.
+fn walkers(network: &RoadNetwork, path: &[(SegmentId, bool)], apart: Option<Fixed>, commuters: u32) -> u32 {
+    let (mut meters, mut drive_ms) = (0u64, PARKING_MS);
+    for (segment, _) in path {
+        if let Some(seg) = network.segment(*segment) {
+            meters += seg.length_m.raw().max(0) as u64 >> crate::fixed::FRAC_BITS;
+        }
+        drive_ms += travel_ms(network, *segment);
+    }
+    let apart = apart.map_or(0, |d| d.raw().max(0) as u64 >> crate::fixed::FRAC_BITS);
+    if path.len() < 2 {
+        meters = apart;
+    } else if let (Some(first), Some(last)) = (network.segment(path[0].0), network.segment(path[path.len() - 1].0)) {
+        // Départ et arrivée au milieu des segments d'extrémité (jamais moins
+        // qu'à vol d'oiseau).
+        let ends = (first.length_m.raw().max(0) as u64 + last.length_m.raw().max(0) as u64) >> (crate::fixed::FRAC_BITS + 1);
+        meters = meters.saturating_sub(ends).max(apart);
+    }
+    let lead_s = (meters * WALK_MS_PER_M) as i64 / 1000 - drive_ms as i64 / 1000;
+    (u64::from(commuters) * walk_share_permille(lead_s) / 1000) as u32
+}
+
+/// Part qui marche (‰) quand la voiture a `lead_s` secondes d'avance.
+fn walk_share_permille(lead_s: i64) -> u64 {
+    let (first, last) = (WALK_SHARE[0], WALK_SHARE[WALK_SHARE.len() - 1]);
+    if lead_s <= first.0 {
+        return first.1 as u64;
+    }
+    if lead_s >= last.0 {
+        return last.1 as u64;
+    }
+    let k = WALK_SHARE.windows(2).position(|w| lead_s < w[1].0).unwrap_or(0);
+    let ((x0, y0), (x1, y1)) = (WALK_SHARE[k], WALK_SHARE[k + 1]);
+    (y0 + (y1 - y0) * (lead_s - x0) / (x1 - x0)) as u64
 }
 
 /// Temps de parcours d'un segment (ms).
@@ -350,4 +445,35 @@ pub fn route(
     path.push((from_lot.segment, starts.iter().find(|(n, _)| *n == cur).is_none_or(|(_, f)| *f)));
     path.reverse();
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_street_trips_measure_from_lot_to_lot() {
+        let mut network = RoadNetwork::new();
+        let a = network.add_node(Point::new(Fixed::ZERO, Fixed::ZERO));
+        let b = network.add_node(Point::new(Fixed::from_int(2_000), Fixed::ZERO));
+        let segment = network.connect(a, b, crate::road::RoadSpec::TWO_WAY).expect("segment");
+        let path = [(segment, true)];
+        // 1,8 km sur la même rue : presque tous en voiture ; 60 m : à pied.
+        assert!(walkers(&network, &path, Some(Fixed::from_int(1_800)), 1_000) < 50);
+        assert!(walkers(&network, &path, Some(Fixed::from_int(60)), 1_000) > 800);
+    }
+
+    #[test]
+    fn walking_wins_when_it_is_quick() {
+        assert_eq!(walk_share_permille(-1_000), 950);
+        assert_eq!(walk_share_permille(0), 750);
+        assert_eq!(walk_share_permille(125), 575);
+        assert_eq!(walk_share_permille(2_000), 0);
+        let mut last = u64::MAX;
+        for lead in (-400..1_600).step_by(10) {
+            let share = walk_share_permille(lead);
+            assert!(share <= last && share <= 1000);
+            last = share;
+        }
+    }
 }

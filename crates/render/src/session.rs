@@ -524,7 +524,7 @@ mod tests {
         let session = new_game("block", "Old town", 20, &mut |_| {}).unwrap();
         assert_eq!(session.world.rules(), sim_core::RULES);
         // Le même fichier, tel qu'écrit avant les règles 2.
-        let text = session.to_save().to_text().replace("citymayor-save 2\nrules 2\n", "citymayor-save 1\n");
+        let text = session.to_save().to_text().replace(&format!("citymayor-save 2\nrules {}\n", sim_core::RULES), "citymayor-save 1\n");
         let loaded = load(&SaveGame::from_text(&text).unwrap(), &mut |_| {}).unwrap();
         assert_eq!(loaded.world.rules(), 1);
         assert_eq!(loaded.world.snapshot(), session.world.snapshot());

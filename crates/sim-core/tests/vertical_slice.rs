@@ -867,7 +867,12 @@ fn higher_taxes_bring_more_money_but_less_demand() {
 }
 
 fn commuter_town() -> World {
+    commuter_town_with(sim_core::RULES)
+}
+
+fn commuter_town_with(rules: u32) -> World {
     let mut world = World::new(instant_roads(), 7, Terrain::flat(48, 32));
+    world.set_rules(rules);
     world.queue(Command::BuildRoad { from: p(2, 10), to: p(44, 10), spec: RoadSpec::TWO_WAY });
     world.queue(Command::BuildRoad { from: p(24, 10), to: p(24, 28), spec: RoadSpec::ONE_WAY_SINGLE });
     world.queue(Command::BuildRoad { from: p(24, 28), to: p(44, 28), spec: RoadSpec::TWO_WAY });
@@ -893,6 +898,26 @@ fn commuters_get_routes_and_roads_get_loaded() {
     assert!(tiles > 10, "vue trafic vide ({tiles} tuiles)");
     // Déterministe : le même monde donne les mêmes trajets.
     assert_eq!(commuter_town().traffic().trips(), traffic.trips());
+}
+
+#[test]
+fn some_commuters_walk_and_old_saves_keep_driving() {
+    let world = commuter_town();
+    let (walkers, vehicles) = world.traffic().modes();
+    eprintln!("{walkers} à pied, {vehicles} en voiture");
+    assert!(walkers > 0 && vehicles > 0, "{walkers} à pied, {vehicles} en voiture");
+    for trip in world.traffic().trips() {
+        let on_foot: u32 = trip.route.iter().map(|(id, _)| world.traffic().walk_load(*id)).min().unwrap_or(0);
+        assert!(on_foot >= trip.walkers, "chaque rue du trajet compte ses piétons");
+    }
+    let tiles = world.zoning().grid().iter().filter(|(t, _)| world.overlay_cell(sim_core::Overlay::Pedestrians, *t).is_some_and(|v| v > Fixed::ZERO)).count();
+    assert!(tiles > 10, "vue piétons vide ({tiles} tuiles)");
+    // Règles 2 : tous les actifs roulent, comme avant.
+    let old = commuter_town_with(2);
+    let (old_walkers, old_vehicles) = old.traffic().modes();
+    assert_eq!(old_walkers, 0);
+    assert_eq!(old_vehicles, walkers + vehicles, "mêmes actifs, autre mode");
+    assert!(old.traffic().trips().iter().all(|t| t.walkers == 0));
 }
 
 #[test]
