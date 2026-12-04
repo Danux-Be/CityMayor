@@ -23,7 +23,7 @@ use std::sync::OnceLock;
 
 use sim_core::{BuildingKind, World};
 
-use crate::roads::{sidewalk_span, walk_center, walk_half_band, Path, Profile, RoadNetworkMesh, WalkEnd, CROSSING_GAP_M, CROSSING_WIDTH_M, CURB_M};
+use crate::roads::{Control, sidewalk_span, walk_center, walk_half_band, Path, Profile, RoadNetworkMesh, WalkEnd, CROSSING_GAP_M, CROSSING_WIDTH_M, CURB_M};
 use crate::vehicles::activity;
 
 // --------------------------------------------------------------------- modèles
@@ -408,6 +408,8 @@ pub struct Crossing {
     half: f32,
     /// Promenade et abscisse de chaque bout : côté −normale, puis +normale.
     ends: [(usize, f32); 2],
+    /// Bras à feux : groupe et graine du cycle (`roads::light`).
+    pub signal: Option<(u8, f32)>,
 }
 
 impl Crossing {
@@ -439,6 +441,11 @@ pub struct CrossingTraffic {
     pub waiting: bool,
     /// Une voiture est dessus, ou trop près pour s'arrêter : on attend.
     pub danger: bool,
+    /// Feux du bras traversé (groupe, graine), s'il en a.
+    pub signal: Option<(u8, f32)>,
+    /// Feux : secondes de « vert piéton » restantes (rempli par la
+    /// circulation, qui tient l'horloge).
+    pub walk_s: f32,
 }
 
 /// Une étape d'un trajet à pied.
@@ -609,7 +616,8 @@ impl WalkNetwork {
                     self.nearest(q[0], q[1]).filter(|e| e.2 < 3.0).map(|e| (e.0, e.1))
                 };
                 if let (Some(e0), Some(e1)) = (end(-1.0), end(1.0)) {
-                    self.crossings.push(Crossing { strip: i as u32, s: [a.min(b), a.max(b)], center, normal, half, ends: [e0, e1] });
+                    let signal = (cap.control == Control::Lights).then_some(cap.light);
+                    self.crossings.push(Crossing { strip: i as u32, s: [a.min(b), a.max(b)], center, normal, half, ends: [e0, e1], signal });
                 }
             }
         }
@@ -972,7 +980,7 @@ impl CrowdView {
     pub fn set_network(&mut self, network: WalkNetwork) {
         let old = std::mem::replace(&mut self.network, network);
         let network = &self.network;
-        self.crossings = network.crossings.iter().map(|c| CrossingTraffic { strip: c.strip, s: c.s, ..CrossingTraffic::default() }).collect();
+        self.crossings = network.crossings.iter().map(|c| CrossingTraffic { strip: c.strip, s: c.s, signal: c.signal, ..CrossingTraffic::default() }).collect();
         self.walkers.retain_mut(|w| {
             // Les passages ont changé : on finit le trottoir en cours.
             if w.cross.is_some() {
@@ -1089,7 +1097,8 @@ impl CrowdView {
             c.waiting = false;
         }
         for w in &self.walkers {
-            if let Some(state) = w.cross.as_ref().filter(|c| c.waiting && c.waited > PATIENCE_S && !w.leaving).and_then(|c| self.crossings.get_mut(c.id)) {
+            // Aux feux, on attend son vert : pas de courtoisie à demander.
+            if let Some(state) = w.cross.as_ref().filter(|c| c.waiting && c.waited > PATIENCE_S && !w.leaving).and_then(|c| self.crossings.get_mut(c.id)).filter(|c| c.signal.is_none()) {
                 state.waiting = true;
             }
             let Some(on) = w.cross.as_ref().filter(|c| !c.waiting) else { continue };
@@ -1442,12 +1451,16 @@ fn cross_step(w: &mut Walker, network: &WalkNetwork, states: &[CrossingTraffic],
     if on.waiting {
         on.waited += dt;
         // Une voiture sur le passage ou trop près pour s'arrêter : on attend.
-        let danger = states.get(on.id).is_none_or(|c| c.danger);
+        let state = states.get(on.id);
+        let danger = state.is_none_or(|c| c.danger);
+        // Aux feux : assez de vert piéton pour finir la traversée.
+        let left = (on.length - on.t).max(0.0) / w.cruise.max(0.5) + 1.0;
+        let red_man = state.is_some_and(|c| c.signal.is_some() && c.walk_s < left);
         // Ceux qui attendaient ne partent pas tous à la même image.
         if on.waited > GIVE_UP_S {
             // Trop long : on renonce (on rentre).
             w.leaving = true;
-        } else if !danger && on.waited > 0.3 + (index % 7) as f32 * 0.1 {
+        } else if !danger && !red_man && on.waited > 0.3 + (index % 7) as f32 * 0.1 {
             on.waiting = false;
             w.motion = if w.cruise > PEOPLE[w.model].1 * 1.3 { Motion::Run } else { Motion::Walk };
             w.phase = 0.0;
@@ -1625,7 +1638,10 @@ mod tests {
     /// Voitures et piétons ensemble à l'heure de pointe : (traversées,
     /// images-piéton sur la chaussée, contacts, attente la plus longue,
     /// distance parcourue par les voitures).
-    fn rush_hour(with_crossings: bool) -> (u64, usize, usize, f32, f32) {
+    /// Traversées, images sur la chaussée, contacts, plus longue attente,
+    /// distance des voitures, images sur la chaussée d'un bras à feux vert
+    /// depuis plus de 2 s, images sur la chaussée d'un bras à feux.
+    fn rush_hour(with_crossings: bool) -> (u64, usize, usize, f32, f32, usize, usize) {
         let (world, lanes, walks) = demo_with_lanes();
         let mut crowd = CrowdView::default();
         crowd.set_network(walks);
@@ -1633,6 +1649,7 @@ mod tests {
         traffic.set_network(lanes);
         let (dt, hour) = (0.05, 8.0);
         let (mut hits, mut on_road, mut longest, mut driven) = (0, 0usize, 0.0f32, 0.0f32);
+        let (mut on_green, mut signalled) = (0usize, 0usize);
         for _ in 0..(150.0 / dt) as u32 {
             let crossings = if with_crossings { &mut crowd.crossings[..] } else { &mut [][..] };
             traffic.step_with(&world, hour, dt, crossings);
@@ -1652,6 +1669,11 @@ mod tests {
                     continue;
                 }
                 on_road += 1;
+                if let Some(signal) = c.signal {
+                    signalled += 1;
+                    let green = |t: f32| crate::roads::light(t, signal) == crate::roads::Light::Green;
+                    on_green += usize::from(green(traffic.clock()) && green(traffic.clock() - 2.0));
+                }
                 // Le piéton dans la caisse (élargie de 20 cm) d'une voiture.
                 for (pose, length) in &cars {
                     let d = pose.direction;
@@ -1663,14 +1685,17 @@ mod tests {
                 }
             }
         }
-        (crowd.crossed, on_road, hits, longest, driven)
+        (crowd.crossed, on_road, hits, longest, driven, on_green, signalled)
     }
 
     #[test]
     fn cars_stop_for_people_on_crossings_and_people_wait_for_cars() {
-        let (crossed, on_road, hits, longest, driven) = rush_hour(true);
-        let (_, _, ignored, _, free) = rush_hour(false);
-        eprintln!("{crossed} traversées, {on_road} images-piéton sur la chaussée, {hits} contacts (sans priorité : {ignored}) ; attente la plus longue {longest:.0} s ; voitures : {driven:.0} m contre {free:.0} m");
+        let (crossed, on_road, hits, longest, driven, on_green, signalled) = rush_hour(true);
+        let (_, _, ignored, _, free, _, _) = rush_hour(false);
+        eprintln!("{crossed} traversées, {on_road} images-piéton sur la chaussée, {hits} contacts (sans priorité : {ignored}) ; attente la plus longue {longest:.0} s ; voitures : {driven:.0} m contre {free:.0} m ; aux feux : {signalled} images dont {on_green} au vert des voitures");
+        // Aux feux, on traverse pendant le rouge des voitures.
+        assert!(signalled > 1_000, "{signalled} images aux feux");
+        assert!(on_green * 100 <= signalled, "{on_green} images au vert sur {signalled}");
         assert!(crossed > 300, "{crossed} traversées");
         assert_eq!(hits, 0, "{hits} contacts pour {on_road}");
         assert!(ignored > 1_000, "sans priorité, l'essai doit voir des contacts ({ignored})");

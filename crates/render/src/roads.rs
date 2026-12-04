@@ -1509,6 +1509,9 @@ fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Contro
                 let mast = lanes.len() >= 2;
                 let over = lanes.iter().map(|l| (l.0 + l.1) * 0.5).sum::<f32>() / lanes.len() as f32;
                 traffic_light(mesh, arm, foot, o, over, mast, group, seed);
+                if cap.crossing {
+                    walk_lights(mesh, arm, t, o, group, seed);
+                }
             }
             Control::Priority => {}
         }
@@ -1547,6 +1550,14 @@ pub(crate) fn light(clock: f32, (group, seed): (u8, f32)) -> Light {
     } else {
         Light::Red
     }
+}
+
+/// Secondes de rouge restantes pour les voitures d'un bras (0 hors du
+/// rouge) : le temps des piétons qui le traversent.
+#[must_use]
+pub(crate) fn red_left_s(clock: f32, (group, seed): (u8, f32)) -> f32 {
+    let phase = (clock + (seed * 0.618).fract() * LIGHT_CYCLE_S + f32::from(group) * 20.0).rem_euclid(LIGHT_CYCLE_S);
+    if phase >= 20.0 { LIGHT_CYCLE_S - phase } else { 0.0 }
 }
 
 /// Un carrefour de rond-point a au moins un bras d'anneau.
@@ -1615,38 +1626,60 @@ fn traffic_light(mesh: &mut UrbanMesh, arm: &Arm, foot: [f32; 3], o_pole: f32, o
     let steel = [0.2, 0.21, 0.23];
     let height = if mast { 6.4 } else { 3.9 };
     crate::urban::tube(mesh, foot, [foot[0], foot[1] + height, foot[2]], 0.09, Layer::Concrete, steel);
-    signal_head(mesh, arm, [foot[0] + arm.dir[0] * 0.25, foot[1] + 2.5, foot[2] + arm.dir[1] * 0.25], group, seed);
+    signal_head(mesh, [foot[0] + arm.dir[0] * 0.25, foot[1] + 2.5, foot[2] + arm.dir[1] * 0.25], arm.dir, 3, group, seed);
     if mast {
         let r = arm.normal();
         let reach = o_over - o_pole;
         let top = foot[1] + height - 0.35;
         let tip = [foot[0] + r[0] * reach, top, foot[2] + r[1] * reach];
         crate::urban::tube(mesh, [foot[0], top, foot[2]], tip, 0.07, Layer::Concrete, steel);
-        signal_head(mesh, arm, [tip[0] + arm.dir[0] * 0.2, top - 1.25, tip[2] + arm.dir[1] * 0.2], group, seed);
+        signal_head(mesh, [tip[0] + arm.dir[0] * 0.2, top - 1.25, tip[2] + arm.dir[1] * 0.2], arm.dir, 3, group, seed);
     }
 }
 
-/// Caisson de feu : bas en `base`, face avant (couche `Signal`) vers +d.
-fn signal_head(mesh: &mut UrbanMesh, arm: &Arm, base: [f32; 3], group: f32, seed: f32) {
-    let (w, h, d) = (0.36, 1.0, 0.26);
+/// Feux piétons d'un passage à feux : un poteau de chaque côté de la
+/// chaussée, juste après le passage, caisson tourné vers l'autre rive (ceux
+/// qui vont traverser le regardent). Le côté droit des conducteurs porte
+/// déjà le feu tricolore.
+fn walk_lights(mesh: &mut UrbanMesh, arm: &Arm, t: f32, o_right: f32, group: f32, seed: f32) {
     let r = arm.normal();
-    let lateral = [-r[0], -r[1]];
-    let p = |x: f32, yy: f32, z: f32| [base[0] + lateral[0] * x + arm.dir[0] * z, base[1] + yy, base[2] + lateral[1] * x + arm.dir[1] * z];
+    let steel = [0.2, 0.21, 0.23];
+    // Groupe + 2 : le shader y lit un feu piéton (vert pendant le rouge des
+    // voitures de ce bras).
+    let walk = group + 2.0;
+    let near = arm.at(t, o_right, if arm.walk[0] > 0.0 { CURB_M } else { 0.0 });
+    signal_head(mesh, [near[0] + r[0] * 0.12, near[1] + 2.1, near[2] + r[1] * 0.12], r, 2, walk, seed);
+    if arm.walk[1] > 0.0 {
+        let o = arm.half + 0.7;
+        let far = arm.at(t, o, CURB_M);
+        crate::urban::tube(mesh, far, [far[0], far[1] + 3.0, far[2]], 0.06, Layer::Concrete, steel);
+        signal_head(mesh, [far[0] - r[0] * 0.12, far[1] + 2.1, far[2] - r[1] * 0.12], [-r[0], -r[1]], 2, walk, seed);
+    }
+}
+
+/// Caisson de feu à `optics` optiques (3 : tricolore, 2 : piéton) : bas en
+/// `base`, face avant (couche `Signal`) vers `facing`.
+fn signal_head(mesh: &mut UrbanMesh, base: [f32; 3], facing: [f32; 2], optics: u8, group: f32, seed: f32) {
+    let (w, h, d) = (0.36, 0.333 * f32::from(optics), 0.26);
+    // Droite de qui regarde la face.
+    let lateral = [facing[1], -facing[0]];
+    let p = |x: f32, yy: f32, z: f32| [base[0] + lateral[0] * x + facing[0] * z, base[1] + yy, base[2] + lateral[1] * x + facing[1] * z];
     let front = [p(-w / 2.0, 0.0, d / 2.0), p(w / 2.0, 0.0, d / 2.0), p(w / 2.0, h, d / 2.0), p(-w / 2.0, h, d / 2.0)];
     // u : groupe + bande centrale de la texture (optiques rondes) ;
-    // v : graine + position (v = 0 en haut de l'image).
+    // v : graine + position (v = 0 en haut de l'image), un tiers par optique.
     let (u0, u1) = (group + 0.5 - 0.18, group + 0.5 + 0.18);
-    let uv = [[u0, seed + 1.0], [u1, seed + 1.0], [u1, seed], [u0, seed]];
-    mesh.polygon(&front, &uv, Layer::Signal, WHITE, [arm.dir[0], 0.0, arm.dir[1]]);
+    let bottom = seed + f32::from(optics) / 3.0;
+    let uv = [[u0, bottom], [u1, bottom], [u1, seed], [u0, seed]];
+    mesh.polygon(&front, &uv, Layer::Signal, WHITE, [facing[0], 0.0, facing[1]]);
     let dark = [0.12, 0.12, 0.13];
     let corners = |z: f32| [p(-w / 2.0, 0.0, z), p(w / 2.0, 0.0, z), p(w / 2.0, h, z), p(-w / 2.0, h, z)];
     let (f, b) = (corners(d / 2.0), corners(-d / 2.0));
     let plain = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-    mesh.polygon(&[b[1], b[0], b[3], b[2]], &plain, Layer::Concrete, dark, [-arm.dir[0], 0.0, -arm.dir[1]]);
+    mesh.polygon(&[b[1], b[0], b[3], b[2]], &plain, Layer::Concrete, dark, [-facing[0], 0.0, -facing[1]]);
     for i in 0..4 {
         let j = (i + 1) % 4;
         let quad = [f[i], f[j], b[j], b[i]];
-        let mid = [(f[i][0] + f[j][0]) * 0.5 - (base[0] + arm.dir[0] * d / 2.0), (f[i][1] + f[j][1]) * 0.5 - (base[1] + h / 2.0), (f[i][2] + f[j][2]) * 0.5 - (base[2] + arm.dir[1] * d / 2.0)];
+        let mid = [(f[i][0] + f[j][0]) * 0.5 - (base[0] + facing[0] * d / 2.0), (f[i][1] + f[j][1]) * 0.5 - (base[1] + h / 2.0), (f[i][2] + f[j][2]) * 0.5 - (base[2] + facing[1] * d / 2.0)];
         mesh.polygon(&quad, &plain, Layer::Concrete, dark, mid);
     }
 }

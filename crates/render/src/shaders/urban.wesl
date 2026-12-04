@@ -81,7 +81,13 @@ fn fragment(
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     let layer = i32(round(in.color.a * 64.0));
-    let texel = textureSample(layers, layers_sampler, in.uv, layer).rgb;
+    // Feu piéton (groupe 2 ou 3) : deux optiques, la seconde prise sur le
+    // verre vert (le tiers du bas) plutôt que l'orange.
+    var uv = in.uv;
+    if (layer == LAYER_SIGNAL && uv.x >= 2.0 && fract(uv.y) >= 1.0 / 3.0) {
+        uv.y += 1.0 / 3.0;
+    }
+    let texel = textureSample(layers, layers_sampler, uv, layer).rgb;
     let detail = textureSample(details, details_sampler, in.uv, layer).rgb;
     var albedo = texel * in.color.rgb;
     // Neige sur ce qui regarde le ciel ; les chaussées sont déneigées.
@@ -144,17 +150,29 @@ fn fragment(
         // Feux : u = groupe (axe du carrefour) + position sur la face,
         // v = graine du carrefour + position. Cycle de 40 s, les deux axes
         // décalés d'un demi-cycle : vert 17 s, orange 3 s, rouge 20 s.
-        let group = floor(in.uv.x);
+        // Groupe 2 ou 3 : feu piéton du bras de groupe 0 ou 1 (deux
+        // optiques : bonhomme rouge en haut, vert en bas), vert pendant le
+        // rouge des voitures, clignotant ses 5 dernières secondes.
+        let raw = floor(in.uv.x);
+        let walk = raw >= 2.0;
+        let group = raw - select(0.0, 2.0, walk);
         let seed = floor(in.uv.y);
         let v = fract(in.uv.y);
         let phase = (params.lighting.y + fract(seed * 0.618) * 40.0 + group * 20.0) % 40.0;
         var slot = 0.0; // 0 rouge (en haut), 1 orange, 2 vert (en bas)
-        if (phase < 17.0) {
+        if (walk) {
+            if (phase >= 20.0 && (phase < 35.0 || fract(phase) < 0.5)) {
+                slot = 2.0;
+            }
+        } else if (phase < 17.0) {
             slot = 2.0;
         } else if (phase < 20.0) {
             slot = 1.0;
         }
-        let here = step(abs(floor(v * 3.0) - slot), 0.5);
+        // Feu piéton : l'optique du bas (vert) est la deuxième.
+        let lens_slot = select(slot, min(slot, 1.0), walk);
+        let here = step(abs(floor(v * 3.0) - lens_slot), 0.5);
+        // (`v` vient de `in.uv` : position sur la face, pas sur la texture.)
         let lens = smoothstep(0.08, 0.2, max(texel.r, max(texel.g, texel.b)));
         var color = vec3<f32>(1.0, 0.06, 0.03);
         if (slot == 1.0) {

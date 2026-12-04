@@ -126,7 +126,7 @@ plupart sont aux niveaux 1 et 2.
 | A (fait) | Réseau piéton, dessin par texture d'os, foule visible le long des trottoirs | — |
 | B (fait) | Traversées aux passages, voitures qui cèdent | A |
 | C (fait) | Choix du mode dans la simulation, vue « piétons » | A |
-| D | Feux piétons | B, lot trafic 3 |
+| D (fait) | Feux piétons | B, lot trafic 3 |
 | E | Arrêts, bancs, loisirs, saisons (manteaux) | A |
 
 ### Lot A, tel que fait
@@ -208,6 +208,28 @@ plupart sont aux niveaux 1 et 2.
 - Limites : les trajets ne sont que domicile-travail ; ni vélo ni transports
   en commun ; la marche ne tient pas compte du relief ni des passages ; la
   foule visible ne suit pas les trajets de la simulation un par un.
+
+### Lot D, tel que fait
+
+- Chaque passage d'un bras à feux connaît le groupe et la graine de ses feux.
+  La circulation, qui tient l'horloge (celle des feux dessinés), y publie le
+  temps de « vert piéton » restant : le rouge des voitures de ce bras.
+- Un piéton n'y part que s'il lui reste assez de vert pour finir la
+  traversée (plus une seconde). Il n'y demande pas la courtoisie des
+  voitures : il attend son tour. Les voitures qui tournent vers ce bras
+  cèdent toujours à ceux qui sont engagés.
+- Feux piétons dessinés à chaque bout du passage, caisson à deux optiques
+  (rouge en haut, vert en bas) tourné vers l'autre rive ; le vert clignote
+  ses 5 dernières secondes. Le côté droit des conducteurs porte le caisson
+  sur le mât du feu tricolore.
+- Mesure (heure de pointe, 150 s, ville de démonstration) : 0 contact,
+  0 image de piéton sur la chaussée d'un bras dont les voitures ont le vert
+  depuis plus de 2 s (sur 41 847 aux feux). Les voitures roulent 170 km
+  contre 200 km sans piétons, soit −15 % au lieu de −38 % avant les feux
+  piétons.
+- Limites : optiques rondes, sans pictogramme de bonhomme ; pas de bouton
+  d'appel ni de phase piétonne dédiée (le vert piéton est le rouge des
+  voitures du bras) ; les passages sans feux restent à la courtoisie.
 
 ## Sources
 
