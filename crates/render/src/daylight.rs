@@ -47,7 +47,9 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 /// Les quatre ambiances : (ciel à l'horizon, au zénith, lumière, lux,
-/// ambiance, luminosité ambiante).
+/// ambiance, luminosité ambiante). Le jour, le ciel remplit les ombres :
+/// une surface à l'ombre garde environ le quart de l'éclairage d'une
+/// surface au soleil (un dixième auparavant : ombres presque noires).
 struct Mood {
     horizon: [f32; 3],
     zenith: [f32; 3],
@@ -61,25 +63,25 @@ const NOON: Mood = Mood {
     horizon: [0.72, 0.80, 0.88],
     zenith: [0.30, 0.50, 0.80],
     light: [1.0, 0.96, 0.88],
-    lux: 11_000.0,
+    lux: 9_600.0,
     ambient: [0.72, 0.80, 0.88],
-    ambient_brightness: 380.0,
+    ambient_brightness: 950.0,
 };
 const GOLDEN: Mood = Mood {
     horizon: [0.95, 0.78, 0.60],
     zenith: [0.38, 0.52, 0.76],
     light: [1.0, 0.80, 0.56],
-    lux: 8_500.0,
+    lux: 7_400.0,
     ambient: [0.84, 0.74, 0.68],
-    ambient_brightness: 340.0,
+    ambient_brightness: 780.0,
 };
 const DUSK: Mood = Mood {
     horizon: [0.84, 0.64, 0.58],
     zenith: [0.22, 0.28, 0.48],
     light: [1.0, 0.64, 0.44],
-    lux: 4_200.0,
+    lux: 4_000.0,
     ambient: [0.64, 0.58, 0.66],
-    ambient_brightness: 300.0,
+    ambient_brightness: 520.0,
 };
 const NIGHT: Mood = Mood {
     horizon: [0.07, 0.10, 0.18],
@@ -181,7 +183,7 @@ mod tests {
         let midnight = sky_at(0.0);
         assert!(noon.light_dir[1] > 0.7, "soleil haut à midi");
         assert!(noon.night < 0.01 && midnight.night > 0.99);
-        assert!(noon.light_lux > 10_000.0 && midnight.light_lux < 1_000.0);
+        assert!(noon.light_lux > 9_000.0 && midnight.light_lux < 1_000.0);
         assert!(midnight.light_dir[1] > 0.3, "la lune éclaire d'en haut");
         assert!(midnight.ambient_brightness > 100.0, "la nuit reste lisible");
         assert!(midnight.zenith[2] < noon.zenith[2]);

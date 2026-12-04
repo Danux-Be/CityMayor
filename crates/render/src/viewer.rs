@@ -58,11 +58,12 @@ type VehicleMaterial = ExtendedMaterial<StandardMaterial, VehicleExtension>;
 type PersonMaterial = ExtendedMaterial<StandardMaterial, PersonExtension>;
 type TreeMaterial = ExtendedMaterial<StandardMaterial, TreeExtension>;
 
-/// Feuillage : matériau standard (atlas détouré par l'alpha), mais **hors
-/// pré-passe de profondeur**. Les transitions entre niveaux de détail se
-/// font par tramage (`VisibilityRange`), appliqué en passe principale mais
-/// pas en pré-passe : un arbre effacé par le tramage y écrivait quand même
-/// sa profondeur, et le ciel apparaissait au travers.
+/// Feuillage : matériau standard (atlas détouré par l'alpha). Dans la
+/// pré-passe de profondeur, avec son propre shader : celui de Bevy (sans
+/// sortie de couleur) ne trame pas les transitions entre niveaux de détail
+/// (`VisibilityRange`) ; un arbre effacé y écrivait sa profondeur et le
+/// ciel apparaissait au travers. Hors pré-passe, c'était l'inverse : sans
+/// profondeur, voitures et bords de route passaient devant le feuillage.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 struct TreeExtension {
     /// Neige à 0 m et 300 m, automne, hiver.
@@ -75,8 +76,8 @@ impl MaterialExtension for TreeExtension {
         "embedded://city_render/shaders/tree.wesl".into()
     }
 
-    fn enable_prepass() -> bool {
-        false
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://city_render/shaders/tree_prepass.wesl".into()
     }
 }
 
@@ -290,6 +291,7 @@ pub fn run() {
     }));
     embedded_asset!(app, "shaders/terrain.wesl");
     embedded_asset!(app, "shaders/tree.wesl");
+    embedded_asset!(app, "shaders/tree_prepass.wesl");
     embedded_asset!(app, "shaders/water.wesl");
     embedded_asset!(app, "shaders/urban.wesl");
     embedded_asset!(app, "shaders/vehicle.wesl");
@@ -1922,7 +1924,7 @@ fn setup(
     // --- soleil : assez bas pour sculpter le relief, ombres en cascade
     commands.spawn((
         DirectionalLight {
-            illuminance: 11_000.0,
+            illuminance: 9_600.0,
             color: Color::srgb(1.0, 0.96, 0.88),
             shadow_maps_enabled: graphics.0.shadows.is_some() && !disabled("ombres"),
             ..default()
@@ -1935,7 +1937,7 @@ fn setup(
     }
     commands.insert_resource(GlobalAmbientLight {
         color: srgb(nature::HORIZON_COLOR),
-        brightness: 380.0,
+        brightness: 950.0,
         affects_lightmapped_meshes: false,
     });
 
