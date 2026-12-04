@@ -6,6 +6,9 @@
 //   d'os (une par image de mouvement), fraction, modèle, teintes.
 // - Masque : R = haut (reteintable), G = cheveux (reteintables),
 //   B = opacité (mèches découpées).
+// - Manteau : coque du haut du corps, coordonnées de texture décalées de
+//   `pedestrians::COAT_UV` ; montrée si l'étiquette porte une couleur de
+//   manteau, réduite à un point sinon.
 //
 // Sert aussi à la passe préalable (profondeur et normales de l'occlusion
 // ambiante) et aux ombres.
@@ -31,6 +34,12 @@ struct PersonParams {
     shade: array<vec4<f32>, 16>,
     tops: array<vec4<f32>, 16>,
     hairs: array<vec4<f32>, 8>,
+    coats: array<vec4<f32>, 8>,
+}
+
+// Coque du manteau ?
+fn is_coat(uv: vec2<f32>) -> bool {
+    return uv.x > 4.0;
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var layers: texture_2d_array<f32>;
@@ -94,6 +103,10 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
         vertex_in.instance_index, world_from_local[3]);
+    // Sans manteau : la coque disparaît (triangles réduits à un point).
+    if (is_coat(vertex.uv) && ((tag >> 26u) & 7u) == 0u) {
+        out.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
     return out;
 }
 
@@ -105,6 +118,9 @@ fn is_hole(mask: vec3<f32>) -> bool {
 
 @if(PREPASS_PIPELINE)
 fn cut_out(in: VertexOutput) {
+    if (is_coat(in.uv)) {
+        return;
+    }
     @if(VERTEX_OUTPUT_INSTANCE_INDEX) {
         let layer = i32((mesh_functions::get_tag(in.instance_index) >> 15u) & 15u);
         if (is_hole(textureSample(masks, masks_sampler, in.uv, layer).rgb)) {
@@ -160,6 +176,16 @@ fn fragment(
     let hair = (tag >> 23u) & 7u;
     let texel = textureSample(layers, layers_sampler, in.uv, layer).rgb;
     let mask = textureSample(masks, masks_sampler, in.uv, layer).rgb;
+    let coat = (tag >> 26u) & 7u;
+    if (is_coat(in.uv)) {
+        // Drap uni ; les plis viennent de l'éclairage.
+        pbr_input.material.base_color = vec4<f32>(to_linear(params.coats[coat].rgb), 1.0);
+        pbr_input.material.perceptual_roughness = 0.8;
+        pbr_input.material.reflectance = vec3<f32>(0.3);
+        var coat_out: FragmentOutput;
+        coat_out.color = main_pass_post_lighting_processing(pbr_input, apply_pbr_lighting(pbr_input));
+        return coat_out;
+    }
     if (is_hole(mask)) {
         discard;
     }

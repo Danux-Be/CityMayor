@@ -215,6 +215,9 @@ struct PersonExtension {
     tops: [Vec4; 16],
     #[uniform(102)]
     hairs: [Vec4; 8],
+    /// Couleurs des manteaux (`pedestrians::COAT_TINTS`).
+    #[uniform(102)]
+    coats: [Vec4; 8],
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
     masks: Handle<Image>,
@@ -1834,6 +1837,7 @@ fn setup(
             shade: pedestrians::SHADES.map(|[top, hair]| Vec4::new(top, hair, 0.0, 0.0)),
             tops: pedestrians::TOP_TINTS.map(|c| Vec3::from(c).extend(0.0)),
             hairs: pedestrians::HAIR_TINTS.map(|c| Vec3::from(c).extend(0.0)),
+            coats: pedestrians::COAT_TINTS.map(|c| Vec3::from(c).extend(0.0)),
             masks: images.add(masks),
             bones: images.add(bone_texture()),
         },
@@ -2292,11 +2296,7 @@ fn season_look(
     mut shown: Local<Option<(crate::season::SeasonLook, AssetId<UrbanMaterial>)>>,
 ) {
     // `CITYMAYOR_SEASON=winter` (ou `autumn`) : aspect forcé (captures).
-    let target = match std::env::var("CITYMAYOR_SEASON").as_deref() {
-        Ok("winter") => crate::season::SeasonLook { snow: [1.0; 2], autumn: 0.0, winter: 1.0 },
-        Ok("autumn") => crate::season::SeasonLook { autumn: 1.0, ..Default::default() },
-        _ => crate::season::SeasonLook::of(&sim.world),
-    };
+    let target = crate::season::SeasonLook::forced().unwrap_or_else(|| crate::season::SeasonLook::of(&sim.world));
     let id = handles.urban.id();
     // Nouvelle partie : pas de transition depuis la précédente.
     let look = match *shown {
@@ -2576,6 +2576,24 @@ impl Tour {
                 .into_iter()
                 .flat_map(|(name, p)| {
                     [(format!("{name}-dessus"), Vec3::from(p), 0.3, 1.25, 38.0), (format!("{name}-biais"), Vec3::from(p), 2.0, 0.45, 32.0)]
+                })
+                .collect();
+            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views };
+        }
+        // Bancs : `CITYMAYOR_BENCHES=n`, les n premiers de près, et rien d'autre.
+        if let Some(count) = std::env::var("CITYMAYOR_BENCHES").ok().and_then(|v| v.parse::<usize>().ok()) {
+            let strips = scene::roads(world);
+            let benches = crate::roads::road_network(world, &strips).benches;
+            let step = (benches.len() / count.max(1)).max(1);
+            let views = benches
+                .iter()
+                .step_by(step)
+                .take(count)
+                .enumerate()
+                .map(|(k, b)| {
+                    // De biais, depuis la chaussée : de profil, sans façade devant.
+                    let side = [b.facing[1] * 0.8 - b.facing[0] * 0.6, -b.facing[0] * 0.8 - b.facing[1] * 0.6];
+                    (format!("banc-{k}"), Vec3::from(b.center) + Vec3::Y * 0.6, side[0].atan2(side[1]), 0.4, 11.0)
                 })
                 .collect();
             return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views };

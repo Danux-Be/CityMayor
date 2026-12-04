@@ -1,8 +1,7 @@
 # Les habitants et leurs déplacements
 
 Étude du 2026-12-02 : comment Cities: Skylines II (CS2) fait vivre ses piétons,
-ce que notre ville permet déjà, et une proposition. Le lot A est en jeu, le
-reste est à faire.
+ce que notre ville permet déjà, et une proposition. Les lots A à E sont en jeu.
 
 ## Ce qu'on sait de CS2
 
@@ -127,7 +126,7 @@ plupart sont aux niveaux 1 et 2.
 | B (fait) | Traversées aux passages, voitures qui cèdent | A |
 | C (fait) | Choix du mode dans la simulation, vue « piétons » | A |
 | D (fait) | Feux piétons | B, lot trafic 3 |
-| E | Arrêts, bancs, loisirs, saisons (manteaux) | A |
+| E (fait) | Arrêts, bancs, loisirs, saisons (manteaux) | A |
 
 ### Lot A, tel que fait
 
@@ -230,6 +229,43 @@ plupart sont aux niveaux 1 et 2.
 - Limites : optiques rondes, sans pictogramme de bonhomme ; pas de bouton
   d'appel ni de phase piétonne dédiée (le vert piéton est le rouge des
   voitures du bras) ; les passages sans feux restent à la courtoisie.
+
+### Lot E, tel que fait
+
+- Bancs : un tous les 64 m de rue, en alternance d'un côté à l'autre, entre
+  deux lampadaires ; au bord de la chaussée, dossier vers elle, face aux
+  façades (`roads::bench`, siège à 43 cm). Ni sur les ponts ni dans les
+  tunnels. 100 bancs dans la ville de démonstration.
+- On s'y assoit (mouvement « assis » des modèles, chargé) en chemin, sur la
+  dernière étape du trajet, de 25 s à 100 s : 60 % des seniors, 25 % des
+  adultes et adolescents, jamais les enfants (leurs pieds ne toucheraient
+  pas le sol) ; ni la nuit ni sous la pluie, quatre fois moins l'hiver. Une
+  place par personne. Au chargement, une partie de la foule est déjà assise.
+- Vitrines : de 9 h à 20 h, 30 % s'arrêtent 4 à 12 s devant le premier
+  commerce de leur chemin, face à la façade. Restent les pauses d'avant
+  (téléphone, attente).
+- Loisirs : de 9 h à 20 h 30, un quart des sorties va au parc ou en revient
+  (une entrée par parc, au milieu de sa façade ; parcs pondérés par leur
+  surface ; 8 % sous la pluie) ; 20 % des adultes et adolescents y vont en
+  courant. La ville de démonstration n'a pas de parc : sans parc, rien ne
+  change.
+- Manteaux : une coque du haut du corps (bassin, dos, bras, haut des
+  cuisses), gonflée de 2,2 cm, tirée de chaque modèle au chargement et
+  marquée par ses coordonnées de texture. Le shader la montre quand
+  l'étiquette porte une couleur (7 teintes), la réduit à un point sinon.
+  L'hiver (`SeasonLook::winter`), 90 % des marcheurs en portent un ; jamais
+  les coureurs. Coût : 8 à 12 % de triangles en plus par modèle (la tête
+  porte la moitié des sommets).
+- Mesure (ville de démonstration, 15 h, 150 s) : 778 piétons, 18 places
+  occupées tour à tour, 14 478 images assises, 2 038 devant une vitrine.
+- Vérification : `CITYMAYOR_BENCHES=n` (avec `CITYMAYOR_TOUR`) photographie
+  n bancs de près ; `CITYMAYOR_SEASON=winter` habille aussi la foule.
+- Limites : on s'assoit et se relève d'un coup (pas de mouvement de
+  transition) ; le manteau s'arrête aux hanches (une veste plutôt qu'un
+  long manteau), sans bonnet ni écharpe ; personne ne marche dans les
+  parcs (on entre, on disparaît) ; pas d'arrêts de bus, faute de bus.
+
+![Lot E : assis sur un banc, manteaux d'hiver](pietons-lot-e.jpg)
 
 ## Sources
 
