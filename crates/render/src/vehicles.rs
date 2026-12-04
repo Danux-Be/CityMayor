@@ -1343,7 +1343,9 @@ impl TrafficView {
                     let (p1, t1) = network.pose(n, start, network.lanes(n)[v.next_lane as usize]);
                     let dist = ((p1[0] - p0[0]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt();
                     let excess = v.d - exit;
-                    if dist < 4.0 && t0[0] * t1[0] + t0[1] * t1[1] > 0.9 {
+                    // Pas à travers un carrefour, même compact : sur un
+                    // raccord, la voiture y compte comme présente.
+                    if dist < 4.0 && t0[0] * t1[0] + t0[1] * t1[1] > 0.9 && network.entry(leg).junction == 0 {
                         // Continuité : on garde sa position latérale.
                         let (c, _) = network.pose(n, start, 0.0);
                         let (q, _) = network.pose(n, start, 1.0);
