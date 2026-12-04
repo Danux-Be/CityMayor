@@ -12,7 +12,10 @@
 //!   dessus ni trop près pour s'arrêter ; une fois engagé, les voitures dont
 //!   la voie croise le chemin s'arrêtent (`vehicles`, par [`CrossingTraffic`]).
 //! - **Marche** ([`CrowdView`]) : chacun tient sa droite, double les plus
-//!   lents s'il y a la place, se serre quand on le croise, s'arrête parfois.
+//!   lents s'il y a la place, se serre quand on le croise. On s'arrête
+//!   parfois : téléphone, vitrine, banc ; on va aussi au parc.
+//! - **Saisons** : l'hiver, la plupart portent un manteau (une coque tirée
+//!   du corps au chargement, montrée par le shader).
 //! - **Pose** : les mouvements des modèles sont échantillonnés en matrices
 //!   d'os ([`People::bones`], une ligne de texture par image) ; l'étiquette
 //!   d'instance dit au shader quelle ligne lire. La phase de marche suit la
@@ -21,9 +24,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use sim_core::{BuildingKind, World};
+use sim_core::{BuildingKind, ServiceGroup, ServiceKind, World};
 
-use crate::roads::{Control, sidewalk_span, walk_center, walk_half_band, Path, Profile, RoadNetworkMesh, WalkEnd, CROSSING_GAP_M, CROSSING_WIDTH_M, CURB_M};
+use crate::roads::{BenchSpot, Control, sidewalk_span, walk_center, walk_half_band, Path, Profile, RoadNetworkMesh, WalkEnd, CROSSING_GAP_M, CROSSING_WIDTH_M, CURB_M};
 use crate::vehicles::activity;
 
 // --------------------------------------------------------------------- modèles
@@ -54,9 +57,11 @@ pub enum Motion {
     Run,
     Idle,
     Phone,
+    Sit,
 }
 
-const MOTIONS: [(Motion, &str); 4] = [(Motion::Walk, "marche"), (Motion::Run, "course"), (Motion::Idle, "attente"), (Motion::Phone, "telephone")];
+const MOTIONS: [(Motion, &str); 5] =
+    [(Motion::Walk, "marche"), (Motion::Run, "course"), (Motion::Idle, "attente"), (Motion::Phone, "telephone"), (Motion::Sit, "assis")];
 
 /// Images d'un mouvement dans la texture d'os : `frames` intervalles à partir
 /// de la ligne `start` (`frames + 1` lignes, la dernière répète la première).
@@ -259,6 +264,10 @@ impl People {
             }
         }
 
+        for lod in &mut lods {
+            add_coat(lod);
+        }
+
         // Parent de chaque nœud, pour remonter jusqu'à la racine.
         let nodes: Vec<gltf::Node> = gltf.nodes().collect();
         let mut parent = vec![None; nodes.len()];
@@ -320,6 +329,63 @@ impl People {
     pub fn rows(&self) -> usize {
         self.bones.len() / BONE_TEXELS
     }
+}
+
+/// Décalage des coordonnées de texture qui marque la coque du manteau.
+pub const COAT_UV: f32 = 8.0;
+/// Os habillés par le manteau : bassin, dos, clavicules, bras, cuisses.
+const COAT_BONES: [usize; 12] = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 15, 19];
+/// Bas du manteau (part de la taille) et épaisseur (m).
+const COAT_HEM: f32 = 0.44;
+const COAT_THICKNESS_M: f32 = 0.022;
+
+/// Couleurs des manteaux ; l'indice 0 veut dire « sans manteau ».
+pub const COAT_TINTS: [[f32; 3]; 8] = [
+    [0.0; 3],
+    [0.10, 0.13, 0.22],
+    [0.06, 0.06, 0.07],
+    [0.22, 0.23, 0.25],
+    [0.55, 0.40, 0.24],
+    [0.36, 0.08, 0.11],
+    [0.25, 0.28, 0.17],
+    [0.62, 0.12, 0.10],
+];
+
+/// Ajoute au maillage une coque gonflée du haut du corps (os de
+/// `COAT_BONES`, au-dessus de l'ourlet), marquée par `COAT_UV` : le shader
+/// la montre l'hiver et l'efface sinon.
+fn add_coat(mesh: &mut PersonMesh) {
+    let tall = mesh.positions.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+    let hem = tall * COAT_HEM;
+    let covered: Vec<bool> = mesh
+        .positions
+        .iter()
+        .zip(&mesh.weights)
+        .map(|(p, w)| {
+            let main = w.iter().max_by(|a, b| a.fract().total_cmp(&b.fract())).map_or(0, |b| *b as usize);
+            p[1] >= hem && COAT_BONES.contains(&main)
+        })
+        .collect();
+    let mut copy: HashMap<u32, u32> = HashMap::new();
+    let mut extra = Vec::new();
+    for t in mesh.indices.chunks_exact(3) {
+        if t.iter().all(|&i| covered[i as usize]) {
+            for &i in t {
+                let next = mesh.positions.len() as u32 + copy.len() as u32;
+                extra.push(*copy.entry(i).or_insert(next));
+            }
+        }
+    }
+    let mut order: Vec<(u32, u32)> = copy.into_iter().collect();
+    order.sort_by_key(|(_, new)| *new);
+    for (old, _) in order {
+        let (p, n, uv, w) = (mesh.positions[old as usize], mesh.normals[old as usize], mesh.uvs[old as usize], mesh.weights[old as usize]);
+        mesh.positions.push([p[0] + n[0] * COAT_THICKNESS_M, p[1] + n[1] * COAT_THICKNESS_M, p[2] + n[2] * COAT_THICKNESS_M]);
+        mesh.normals.push(n);
+        mesh.uvs.push([uv[0] + COAT_UV, uv[1]]);
+        mesh.weights.push(w);
+    }
+    mesh.indices.extend(extra);
 }
 
 /// Modèles embarqués, chargés une fois.
@@ -475,6 +541,19 @@ pub struct WalkNetwork {
     crossings: Vec<Crossing>,
     /// Bouts de passage de chaque promenade : (abscisse, bout = 2 × passage + côté).
     ends_by_walk: Vec<Vec<(f32, usize)>>,
+    benches: Vec<Bench>,
+}
+
+/// Un banc au bord d'une promenade, à deux places.
+#[derive(Clone, Debug)]
+struct Bench {
+    walk: usize,
+    /// Écart du banc à la ligne médiane (hors de la bande marchable).
+    lat: f32,
+    /// Place de chacun (au sol) et son abscisse sur la promenade.
+    seats: [[f32; 3]; 2],
+    seat_s: [f32; 2],
+    facing: [f32; 2],
 }
 
 impl WalkNetwork {
@@ -587,7 +666,34 @@ impl WalkNetwork {
             network.walks.push(Promenade { path, length, closed, arc, bands: points.iter().map(|p| p.1).collect(), outer });
         }
         network.link_crossings(roads);
+        network.link_benches(&roads.benches);
         network
+    }
+
+    /// Bancs dessinés (`roads::bench`) au bord d'une promenade.
+    fn link_benches(&mut self, spots: &[BenchSpot]) {
+        for spot in spots {
+            let c = spot.center;
+            let Some((walk, s, gap)) = self.nearest(c[0], c[2]) else { continue };
+            if gap > 3.0 {
+                continue;
+            }
+            let (q, u) = self.walks[walk].at(s, 0.0);
+            let lat = (c[0] - q[0]) * -u[1] + (c[2] - q[2]) * u[0];
+            let along = [spot.facing[1], -spot.facing[0]];
+            // Assis un peu en avant du milieu du siège.
+            let seat = |a: f32| [c[0] + along[0] * a + spot.facing[0] * 0.05, c[1], c[2] + along[1] * a + spot.facing[1] * 0.05];
+            let seats = [seat(-0.45), seat(0.45)];
+            let promenade = &self.walks[walk];
+            let seat_s = seats.map(|p| promenade.wrap(s + ((p[0] - c[0]) * u[0] + (p[2] - c[2]) * u[1])));
+            self.benches.push(Bench { walk, lat, seats, seat_s, facing: spot.facing });
+        }
+    }
+
+    /// Nombre de bancs reliés aux promenades.
+    #[must_use]
+    pub fn bench_count(&self) -> usize {
+        self.benches.len()
     }
 
     /// Passages dessinés (`roads`, `EndCap::crossing`) dont les deux bouts
@@ -784,6 +890,26 @@ struct Door {
     walk: usize,
     s: f32,
     home: bool,
+    shop: bool,
+}
+
+/// Ce que l'on fait en s'arrêtant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopKind {
+    Idle,
+    Phone,
+    /// Devant une vitrine, face à la façade.
+    Window,
+    /// Assis sur un banc : banc, place.
+    Bench(usize, usize),
+}
+
+/// Arrêt prévu : chemin restant à ce moment, durée.
+#[derive(Clone, Copy, Debug)]
+struct Stop {
+    at: f32,
+    seconds: f32,
+    kind: StopKind,
 }
 
 /// Un piéton.
@@ -804,10 +930,13 @@ pub struct Walker {
     motion: Motion,
     /// Chemin restant.
     left: f32,
-    /// Pause prévue : chemin restant à ce moment, durée, téléphone.
-    pause: Option<(f32, f32, bool)>,
+    /// Arrêt prévu, et celui en cours.
+    stop: Option<Stop>,
+    doing: Option<StopKind>,
     /// Durée d'arrêt restante.
     still: f32,
+    /// Manteau (indice de `COAT_TINTS`, 0 : sans).
+    coat: u32,
     /// Avancement du mouvement courant (0..1).
     phase: f32,
     heading: f32,
@@ -817,6 +946,25 @@ pub struct Walker {
     plan: Vec<Hop>,
     /// Sur un passage (ou au bord, à attendre).
     cross: Option<OnCrossing>,
+}
+
+impl Walker {
+    /// Place de banc retenue ou occupée.
+    fn seat(&self) -> Option<(usize, usize)> {
+        match self.doing.or(self.stop.map(|s| s.kind)) {
+            Some(StopKind::Bench(b, p)) => Some((b, p)),
+            _ => None,
+        }
+    }
+
+    /// Assis, ou en route vers un banc tout proche : le banc.
+    fn near_bench(&self) -> Option<(usize, usize)> {
+        match (self.doing, self.stop) {
+            (Some(StopKind::Bench(b, p)), _) => Some((b, p)),
+            (None, Some(Stop { at, kind: StopKind::Bench(b, p), .. })) if self.left - at < 5.0 => Some((b, p)),
+            _ => None,
+        }
+    }
 }
 
 impl CrossingTraffic {
@@ -905,6 +1053,16 @@ const WALKERS_SHOWN_PERMILLE: f32 = 260.0;
 const STROLLING_PERMILLE: f32 = 20.0;
 /// Trajets à pied (m).
 const TRIP_M: [f32; 2] = [35.0, 600.0];
+/// Part des sorties de jour qui vont au parc ou en reviennent.
+const LEISURE_SHARE: f32 = 0.25;
+
+/// Listes de portes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Places {
+    Homes,
+    Others,
+    Parks,
+}
 
 /// Toute la foule visible.
 #[derive(Clone, Debug)]
@@ -916,11 +1074,16 @@ pub struct CrowdView {
     by_walk: Vec<Vec<usize>>,
     homes: Vec<(u64, usize)>,
     others: Vec<(u64, usize)>,
+    /// Entrées des parcs (loisirs), pondérées par la surface.
+    parks: Vec<(u64, usize)>,
     residents: u32,
+    /// Hiver (0..1, `SeasonLook::winter`) et pluie du moment.
+    winter: f32,
+    raining: bool,
     /// Actifs à pied selon la simulation, et si elle les compte (règles 3).
     on_foot: u64,
     counts_walking: bool,
-    signature: (u32, u32, u32),
+    signature: (u32, u32, u32, usize),
     revision: u32,
     seed: u64,
     credit: f32,
@@ -942,10 +1105,13 @@ impl Default for CrowdView {
             by_walk: Vec::new(),
             homes: Vec::new(),
             others: Vec::new(),
+            parks: Vec::new(),
             residents: 0,
+            winter: 0.0,
+            raining: false,
             on_foot: 0,
             counts_walking: true,
-            signature: (u32::MAX, 0, 0),
+            signature: (u32::MAX, 0, 0, 0),
             revision: 0,
             seed: 0x5EED_F007,
             credit: 0.0,
@@ -987,6 +1153,13 @@ impl CrowdView {
                 return false;
             }
             w.plan.clear();
+            // Les bancs ont changé : on se relève.
+            if w.seat().is_some() {
+                w.stop = None;
+                if w.doing.is_some() {
+                    (w.doing, w.still, w.motion, w.phase) = (None, 0.0, Motion::Walk, 0.0);
+                }
+            }
             let (p, t) = old.walks[w.walk].at(w.s, w.lat);
             let Some((walk, s, gap)) = network.nearest(p[0], p[2]) else { return false };
             if gap > 1.5 {
@@ -1009,7 +1182,7 @@ impl CrowdView {
 
     /// Portes des bâtiments livrés, d'après la ville du moment.
     fn refresh_doors(&mut self, world: &World) {
-        let signature = (world.traffic().generation(), world.buildings().live_count(), self.revision);
+        let signature = (world.traffic().generation(), world.buildings().live_count(), self.revision, world.services().len());
         if signature == self.signature {
             return;
         }
@@ -1017,6 +1190,7 @@ impl CrowdView {
         self.doors.clear();
         self.homes.clear();
         self.others.clear();
+        self.parks.clear();
         self.by_walk = vec![Vec::new(); self.network.walks.len()];
         self.residents = 0;
         self.on_foot = world.traffic().modes().0;
@@ -1032,7 +1206,7 @@ impl CrowdView {
             let (x, z) = (lot.center.x.to_f32() + lot.front.x.to_f32() * reach, lot.center.y.to_f32() + lot.front.y.to_f32() * reach);
             let Some((walk, s, _)) = self.network.nearest(x, z) else { continue };
             let door = self.doors.len();
-            self.doors.push(Door { walk, s, home });
+            self.doors.push(Door { walk, s, home, shop: b.kind == BuildingKind::Shop });
             self.by_walk[walk].push(door);
             if home {
                 homes += u64::from(b.occupants);
@@ -1042,6 +1216,26 @@ impl CrowdView {
                 others += u64::from(b.capacity) * if b.kind == BuildingKind::Shop { 4 } else { 1 };
                 self.others.push((others, door));
             }
+        }
+        // Parcs : une entrée au milieu de la façade sur rue.
+        let mut parks = 0u64;
+        for service in world.services() {
+            if service.kind.group() != ServiceGroup::Parks || service.kind == ServiceKind::ParkMaintenance {
+                continue;
+            }
+            let plot = &service.plot;
+            let reach = plot.half_depth.to_f32();
+            let (x, z) = (plot.center.x.to_f32() + plot.front.x.to_f32() * reach, plot.center.y.to_f32() + plot.front.y.to_f32() * reach);
+            let Some((walk, s, gap)) = self.network.nearest(x, z) else { continue };
+            if gap > 12.0 {
+                continue;
+            }
+            let door = self.doors.len();
+            self.doors.push(Door { walk, s, home: false, shop: false });
+            self.by_walk[walk].push(door);
+            let (w, d) = service.kind.cells();
+            parks += (w * d).max(1) as u64;
+            self.parks.push((parks, door));
         }
     }
 
@@ -1063,7 +1257,9 @@ impl CrowdView {
     /// la circulation) et y écrit les bandes occupées.
     pub fn step(&mut self, world: &World, hour: f32, dt: f32) {
         self.refresh_doors(world);
-        let rain = if world.climate().is_some_and(|c| c.precipitation_mm() > 0) { 0.6 } else { 1.0 };
+        self.raining = world.climate().is_some_and(|c| c.precipitation_mm() > 0);
+        self.winter = crate::season::SeasonLook::forced().unwrap_or_else(|| crate::season::SeasonLook::of(world)).winter;
+        let rain = if self.raining { 0.6 } else { 1.0 };
         let target = self.target(hour, rain);
         if !self.populated && target > 0 {
             self.populated = true;
@@ -1122,10 +1318,18 @@ impl CrowdView {
     fn spawn(&mut self, hour: f32, anywhere: bool) {
         // Matin : on sort surtout de chez soi ; soir : on y rentre.
         let from_home = self.unit() < if hour < 11.0 { 0.85 } else if hour < 15.0 { 0.5 } else { 0.35 };
+        // Loisirs : du parc ou vers le parc, en journée, moins sous la pluie.
+        let leisure = !self.parks.is_empty() && (9.0..20.5).contains(&hour) && self.unit() < if self.raining { 0.08 } else { LEISURE_SHARE };
+        let (origin, target) = match (leisure, from_home) {
+            (true, true) => (Places::Homes, Places::Parks),
+            (true, false) => (Places::Parks, Places::Homes),
+            (false, true) => (Places::Homes, Places::Others),
+            (false, false) => (Places::Others, Places::Homes),
+        };
         let roll = self.random();
-        let (first, second) = if from_home { (&self.homes, &self.others) } else { (&self.others, &self.homes) };
-        let Some(door) = Self::pick(first, roll).or_else(|| Self::pick(second, roll)) else { return };
-        let Door { walk, s: start, home } = self.doors[door];
+        let Some(door) = Self::pick(self.places(origin), roll).or_else(|| Self::pick(self.places(target), roll)) else { return };
+        let Door { walk, s: start, home, .. } = self.doors[door];
+        let target = if home == (origin == Places::Homes) { target } else { origin };
         let promenade = &self.network.walks[walk];
         let (length, closed) = (promenade.length, promenade.closed);
         // Destination : une porte de l'autre sorte, à pied, en traversant au
@@ -1135,8 +1339,7 @@ impl CrowdView {
         let (here, _) = self.network.walks[walk].at(start, 0.0);
         for _ in 0..6 {
             let roll = self.random();
-            let list = if home { &self.others } else { &self.homes };
-            let Some(other) = Self::pick(list, roll) else { break };
+            let Some(other) = Self::pick(self.places(target), roll) else { break };
             let Door { walk: to, s: at, .. } = self.doors[other];
             let (there, _) = self.network.walks[to].at(at, 0.0);
             let crow = ((there[0] - here[0]).powi(2) + (there[2] - here[2]).powi(2)).sqrt();
@@ -1193,7 +1396,8 @@ impl CrowdView {
             }
             roll -= w;
         }
-        let jog = self.unit() < if model == SPORTY { 0.6 } else if matches!(PEOPLE[model].4, Age::Adult | Age::Teen) { 0.02 } else { 0.0 };
+        let fit = matches!(PEOPLE[model].4, Age::Adult | Age::Teen);
+        let jog = self.unit() < if model == SPORTY { 0.6 } else if fit && leisure { 0.2 } else if fit { 0.02 } else { 0.0 };
         let pace = 0.9 + 0.2 * self.unit();
         let cruise = if jog { PEOPLE[model].2 } else { PEOPLE[model].1 } * pace;
         let gone = if anywhere { left * self.unit() * 0.9 } else { 0.0 };
@@ -1213,7 +1417,8 @@ impl CrowdView {
         let (a, b) = (self.random(), self.random());
         // Les cheveux blancs des seniors restent blancs.
         let hair = if PEOPLE[model].4 == Age::Senior { 0 } else { (b % HAIR_TINTS.len() as u64) as u32 };
-        let pause = (last && !jog && left > 30.0 && self.unit() < 0.15).then(|| (left * (0.3 + 0.5 * self.unit()), 6.0 + 14.0 * self.unit(), self.unit() < 0.5));
+        let stop = if last && !jog && left > 30.0 { self.plan_stop(model, walk, s, dir, left, hour) } else { None };
+        let coat = if !jog && self.unit() < self.winter * 0.9 { 1 + (self.random() % (COAT_TINTS.len() as u64 - 1)) as u32 } else { 0 };
         let phase = self.unit();
         self.walkers.push(Walker {
             model,
@@ -1228,8 +1433,10 @@ impl CrowdView {
             speed: if anywhere { cruise } else { 0.0 },
             motion: if jog { Motion::Run } else { Motion::Walk },
             left,
-            pause,
+            stop,
+            doing: None,
             still: 0.0,
+            coat,
             phase,
             heading: (t[0] * dir).atan2(t[1] * dir),
             scale: if anywhere { 1.0 } else { 0.0 },
@@ -1237,6 +1444,77 @@ impl CrowdView {
             plan,
             cross: None,
         });
+        // Déjà là au chargement : certains sont déjà assis.
+        if let Some(Stop { at, seconds, kind: StopKind::Bench(b, p) }) = stop
+            && anywhere
+            && self.unit() < 0.6
+        {
+            let roll = self.unit();
+            let bench = &self.network.benches[b];
+            let (seat_s, bench_lat, facing) = (bench.seat_s[p], bench.lat, bench.facing);
+            let Some(w) = self.walkers.last_mut() else { return };
+            (w.s, w.lat, w.left, w.speed) = (seat_s, bench_lat, at, 0.0);
+            (w.stop, w.doing, w.still, w.motion) = (None, Some(StopKind::Bench(b, p)), seconds * roll.max(0.1), Motion::Sit);
+            w.heading = facing[0].atan2(facing[1]);
+        }
+    }
+
+    fn places(&self, which: Places) -> &[(u64, usize)] {
+        match which {
+            Places::Homes => &self.homes,
+            Places::Others => &self.others,
+            Places::Parks => &self.parks,
+        }
+    }
+
+    /// Arrêt en chemin, sur la dernière étape (`left` mètres depuis `s`) :
+    /// un banc libre, une vitrine, ou une pause sur place.
+    fn plan_stop(&mut self, model: usize, walk: usize, s: f32, dir: f32, left: f32, hour: f32) -> Option<Stop> {
+        let (roll_sit, roll_shop, roll_pause, roll_at, roll_long, roll_phone) = (self.unit(), self.unit(), self.unit(), self.unit(), self.unit(), self.unit());
+        let promenade = &self.network.walks[walk];
+        let ahead = |t: f32| promenade.ahead(s, t, dir);
+        let age = PEOPLE[model].4;
+        // Banc : pas les enfants (leurs pieds ne touchent pas le sol), ni la
+        // nuit, ni sous la pluie ; moins l'hiver.
+        let sit = match age {
+            Age::Child => 0.0,
+            Age::Senior => 0.6,
+            Age::Teen | Age::Adult => 0.25,
+        } * (1.0 - 0.75 * self.winter);
+        if !self.raining && (8.0..21.0).contains(&hour) && roll_sit < sit {
+            let taken: Vec<(usize, usize)> = self.walkers.iter().filter_map(Walker::seat).collect();
+            let free = self
+                .network
+                .benches
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.walk == walk)
+                .flat_map(|(i, b)| (0..2).map(move |p| (i, p, b.seat_s[p])))
+                .filter(|(i, p, _)| !taken.contains(&(*i, *p)))
+                .map(|(i, p, t)| (i, p, ahead(t)))
+                .filter(|(_, _, d)| *d > 6.0 && *d < left - 3.0)
+                .min_by(|a, b| a.2.total_cmp(&b.2));
+            if let Some((bench, place, d)) = free {
+                return Some(Stop { at: left - d, seconds: 25.0 + 75.0 * roll_long, kind: StopKind::Bench(bench, place) });
+            }
+        }
+        // Vitrine : la première devant soi.
+        if (9.0..20.0).contains(&hour) && roll_shop < 0.3 {
+            let shop = self.by_walk[walk]
+                .iter()
+                .filter(|d| self.doors[**d].shop)
+                .map(|d| ahead(self.doors[*d].s))
+                .filter(|d| *d > 5.0 && *d < left - 3.0)
+                .min_by(f32::total_cmp);
+            if let Some(d) = shop {
+                return Some(Stop { at: left - d, seconds: 4.0 + 8.0 * roll_long, kind: StopKind::Window });
+            }
+        }
+        (roll_pause < 0.15).then_some(Stop {
+            at: left * (0.3 + 0.5 * roll_at),
+            seconds: 6.0 + 14.0 * roll_long,
+            kind: if roll_phone < 0.5 { StopKind::Phone } else { StopKind::Idle },
+        })
     }
 
     /// Un pas de marche.
@@ -1266,7 +1544,11 @@ impl CrowdView {
             let arriving = w.plan.is_empty() && w.left < 4.0 && w.motion == Motion::Walk;
             // Bientôt au bord d'un passage : côté chaussée.
             let kerb = !w.plan.is_empty() && w.left < 4.0;
-            let mut side = if w.still > 0.0 || arriving {
+            let bench = w.near_bench().and_then(|(b, _)| self.network.benches.get(b));
+            let mut side = if let Some(b) = bench {
+                b.lat
+            } else if w.still > 0.0 || arriving || w.stop.is_some_and(|s| s.kind == StopKind::Window && w.left - s.at < 4.0) {
+                // À l'arrêt, à l'arrivée ou devant une vitrine : côté façades.
                 walk.outer * band
             } else if kerb {
                 -walk.outer * band * 0.6
@@ -1345,6 +1627,11 @@ impl CrowdView {
                     side = w.lat;
                 }
             }
+            if bench.is_some() && w.still <= 0.0 {
+                // On ralentit pour s'asseoir.
+                speed = speed.min(0.5 + (w.left - w.stop.map_or(0.0, |s| s.at)).max(0.0) * 0.3);
+                push = 0.0;
+            }
             plans.push((speed, side, push));
         }
         let mut crossed = 0;
@@ -1362,7 +1649,10 @@ impl CrowdView {
             let travel = (w.speed * dt).min(w.left.max(0.0));
             w.s = walk.wrap(w.s + w.dir * travel);
             let band = walk.band(w.s);
-            w.lat = w.lat.clamp(-band, band);
+            let bench = w.near_bench().and_then(|(b, p)| self.network.benches.get(b).map(|b| (b, p)));
+            // Relevé d'un banc : on regagne la bande sans saut.
+            let room = bench.map_or(band, |(b, _)| band.max(b.lat.abs())).max(before.abs() - SIDE_SPEED * dt);
+            w.lat = w.lat.clamp(-room, room);
             w.left -= travel;
             // --- arrêts
             if w.still > 0.0 {
@@ -1370,13 +1660,24 @@ impl CrowdView {
                 if w.still <= 0.0 {
                     w.motion = Motion::Walk;
                     w.phase = 0.0;
+                    w.doing = None;
                 }
-            } else if let Some((at, seconds, phone)) = w.pause {
-                if w.left <= at {
-                    w.pause = None;
-                    w.still = seconds;
-                    w.motion = if phone { Motion::Phone } else { Motion::Idle };
-                    w.phase = 0.0;
+            } else if let Some(stop) = w.stop
+                && w.left <= stop.at
+            {
+                w.stop = None;
+                w.doing = Some(stop.kind);
+                w.still = stop.seconds;
+                w.speed = 0.0;
+                w.phase = 0.0;
+                w.motion = match stop.kind {
+                    StopKind::Phone => Motion::Phone,
+                    StopKind::Idle | StopKind::Window => Motion::Idle,
+                    StopKind::Bench(..) => Motion::Sit,
+                };
+                if let Some((b, _)) = bench {
+                    // Assis : face au banc, d'un coup.
+                    w.heading = b.facing[0].atan2(b.facing[1]);
                 }
             }
             // --- mouvement
@@ -1385,13 +1686,18 @@ impl CrowdView {
             let stride = match w.motion {
                 Motion::Walk => Some(person.1 * clip.seconds),
                 Motion::Run => Some(person.2 * clip.seconds),
-                Motion::Idle | Motion::Phone => None,
+                Motion::Idle | Motion::Phone | Motion::Sit => None,
             };
             w.phase = (w.phase + stride.map_or(dt / clip.seconds, |m| travel / m)).fract();
             // --- orientation
             let (_, t) = walk.at(w.s, w.lat);
             let normal = [-t[1], t[0]];
-            let (dx, dz) = if w.still > 0.0 {
+            let (dx, dz) = if let (Some(StopKind::Bench(..)), Some((b, _))) = (w.doing, bench) {
+                (b.facing[0], b.facing[1])
+            } else if w.doing == Some(StopKind::Window) {
+                // Devant une vitrine : face à la façade.
+                (normal[0] * walk.outer, normal[1] * walk.outer)
+            } else if w.still > 0.0 {
                 // À l'arrêt : face à la rue.
                 (-normal[0] * walk.outer, -normal[1] * walk.outer)
             } else {
@@ -1430,9 +1736,14 @@ impl CrowdView {
     /// Pose d'un piéton.
     #[must_use]
     pub fn pose(&self, w: &Walker) -> WalkerPose {
-        let position = match &w.cross {
-            Some(on) => on.at(on.t).0,
-            None => self.network.walks[w.walk].at(w.s, w.lat).0,
+        let seated = match w.doing {
+            Some(StopKind::Bench(b, p)) => self.network.benches.get(b).map(|b| b.seats[p]),
+            _ => None,
+        };
+        let position = match (&w.cross, seated) {
+            (Some(on), _) => on.at(on.t).0,
+            (None, Some(seat)) => seat,
+            (None, None) => self.network.walks[w.walk].at(w.s, w.lat).0,
         };
         let clip = people().models[w.model].clip(w.motion);
         WalkerPose {
@@ -1478,7 +1789,7 @@ fn cross_step(w: &mut Walker, network: &WalkNetwork, states: &[CrossingTraffic],
     w.phase = (w.phase + match w.motion {
         Motion::Walk => travel / (person.1 * clip.seconds),
         Motion::Run => travel / (person.2 * clip.seconds),
-        Motion::Idle | Motion::Phone => dt / clip.seconds,
+        Motion::Idle | Motion::Phone | Motion::Sit => dt / clip.seconds,
     })
     .fract();
     // Face au passage en attendant, dans le sens de la marche ensuite.
@@ -1510,7 +1821,7 @@ fn cross_step(w: &mut Walker, network: &WalkNetwork, states: &[CrossingTraffic],
 #[must_use]
 pub fn instance_tag(walker: &Walker, pose: &WalkerPose) -> u32 {
     let row = (pose.row.max(0.0) * 16.0) as u32 & 0x7FFF;
-    (row >> 4) | (row & 15) << 11 | (walker.model as u32 & 15) << 15 | (walker.top & 15) << 19 | (walker.hair & 7) << 23
+    (row >> 4) | (row & 15) << 11 | (walker.model as u32 & 15) << 15 | (walker.top & 15) << 19 | (walker.hair & 7) << 23 | (walker.coat & 7) << 26
 }
 
 #[cfg(test)]
@@ -1756,8 +2067,13 @@ mod tests {
         assert_eq!(all.models.len(), PERSON_NAMES.len());
         assert!(all.rows() <= 2048, "{} lignes : l'étiquette en code 2048", all.rows());
         for m in &all.models {
-            let tris = m.lods.each_ref().map(|l| l.indices.len() / 3);
+            // Corps, puis coque du manteau.
+            let coat = |l: &PersonMesh| l.indices.chunks_exact(3).filter(|t| l.uvs[t[0] as usize][0] > COAT_UV * 0.5).count();
+            let tris = m.lods.each_ref().map(|l| l.indices.len() / 3 - coat(l));
+            let coats = m.lods.each_ref().map(coat);
             assert!(tris[0] <= 3_300 && tris[1] <= 1_100 && tris[2] <= 350, "{} : {tris:?}", m.name);
+            // La tête porte la moitié des sommets : la coque reste légère.
+            assert!(coats.iter().zip(&tris).all(|(c, t)| *c * 100 >= *t * 6 && *c * 100 <= *t * 40), "{} : manteau {coats:?} pour {tris:?}", m.name);
             for l in &m.lods {
                 assert_eq!(l.positions.len(), l.weights.len());
                 assert!(l.weights.iter().flatten().all(|w| (*w as usize) < BONE_COUNT));
@@ -1776,7 +2092,8 @@ mod tests {
                     let ys: Vec<f32> = (0..mesh.positions.len()).map(|v| skinned(all, mesh, v, (clip.start + row) as usize)[1]).collect();
                     let (low, high) = ys.iter().fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(*y), b.max(*y)));
                     assert!((-0.06..0.16).contains(&low), "{} {label} {row} : pieds à {low}", m.name);
-                    assert!((1.1..2.0).contains(&(high - low)), "{} {label} : taille {}", m.name, high - low);
+                    let tall = if motion == Motion::Sit { 0.75..1.6 } else { 1.1..2.0 };
+                    assert!(tall.contains(&(high - low)), "{} {label} : taille {}", m.name, high - low);
                 }
                 // La boucle se referme.
                 for v in (0..mesh.positions.len()).step_by(37) {
@@ -1824,7 +2141,10 @@ mod tests {
             let mut spots: HashMap<(i32, i32), Vec<[f32; 3]>> = HashMap::new();
             for w in view.walkers() {
                 let walk = &view.network.walks[w.walk];
-                assert!(w.lat.abs() <= walk.band(w.s) + 1e-3 && w.s.is_finite());
+                // Les bancs sont hors de la bande : assis, ou en s'y rendant
+                // ou en s'en relevant.
+                let room = view.network.benches.iter().filter(|b| b.walk == w.walk).map(|b| b.lat.abs()).fold(0.0, f32::max);
+                assert!(w.lat.abs() <= walk.band(w.s).max(room) + 1e-3 && w.s.is_finite());
                 moved += w.speed * dt;
                 let p = view.pose(w).position;
                 spots.entry(((p[0] / 4.0) as i32, (p[2] / 4.0) as i32)).or_default().push(p);
@@ -1873,5 +2193,84 @@ mod tests {
         assert_eq!(tag >> 15 & 15, 13);
         assert_eq!(tag >> 19 & 15, 9);
         assert_eq!(tag >> 23 & 7, 5);
+        w.coat = 6;
+        assert_eq!(instance_tag(w, &pose) >> 26 & 7, 6);
+    }
+
+    #[test]
+    fn benches_stand_at_the_kerb_beside_the_walk() {
+        let (_, walks) = demo();
+        let count = walks.bench_count();
+        eprintln!("{count} bancs pour {:.0} m de promenades", walks.length_m());
+        assert!(count > 60, "{count} bancs");
+        for b in &walks.benches {
+            let walk = &walks.walks[b.walk];
+            let s = b.seat_s[0];
+            let band = walk.band(s);
+            // Côté chaussée, hors de la bande marchable mais tout près.
+            assert!(b.lat * walk.outer < 0.0 && b.lat.abs() > band && b.lat.abs() < band + 1.2, "écart {} pour une bande de {band}", b.lat);
+            let d = ((b.seats[0][0] - b.seats[1][0]).powi(2) + (b.seats[0][2] - b.seats[1][2]).powi(2)).sqrt();
+            assert!((d - 0.9).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn people_sit_on_benches_and_look_at_shop_windows() {
+        let (mut sitting, mut windows, mut seen) = (0usize, 0usize, std::collections::HashSet::new());
+        let view = walk_demo(150.0, 15.0, |view, _| {
+            let mut seats = std::collections::HashSet::new();
+            for w in view.walkers() {
+                if let Some(seat) = w.seat() {
+                    assert!(seats.insert(seat), "deux personnes sur la même place");
+                }
+                match w.doing {
+                    Some(StopKind::Bench(b, p)) if w.still > 0.0 => {
+                        sitting += 1;
+                        seen.insert((b, p));
+                        assert_eq!(w.motion, Motion::Sit);
+                        assert_ne!(PEOPLE[w.model].4, Age::Child);
+                        let at = view.pose(w).position;
+                        let seat = view.network.benches[b].seats[p];
+                        assert!(at.iter().zip(&seat).all(|(a, b)| (a - b).abs() < 1e-4));
+                    }
+                    Some(StopKind::Window) => windows += 1,
+                    _ => {}
+                }
+            }
+        });
+        eprintln!("{} piétons ; {sitting} images assises sur {} places, {windows} devant une vitrine", view.walkers().len(), seen.len());
+        assert!(seen.len() > 10 && sitting > 5_000, "{sitting} images assises, {} places", seen.len());
+        assert!(windows > 1_000, "{windows}");
+    }
+
+    #[test]
+    fn coats_come_out_in_winter() {
+        let mut view = walk_demo(0.1, 15.0, |_, _| {});
+        let count = |view: &CrowdView| view.walkers().iter().filter(|w| w.coat > 0).count();
+        assert_eq!(count(&view), 0, "la démo est en été");
+        view.walkers.clear();
+        view.winter = 1.0;
+        for _ in 0..400 {
+            view.spawn(15.0, true);
+        }
+        let coats = count(&view);
+        let joggers = view.walkers().iter().filter(|w| w.motion == Motion::Run).count();
+        assert!(coats * 10 >= (view.walkers().len() - joggers) * 8, "{coats} manteaux sur {}", view.walkers().len());
+        assert!(view.walkers().iter().all(|w| w.coat == 0 || w.motion != Motion::Run));
+    }
+
+    #[test]
+    fn parks_draw_people_on_their_free_time() {
+        let mut world = crate::scene::service_parade();
+        for _ in 0..crate::session::NEW_GAME_TICKS {
+            world.tick();
+        }
+        let strips = crate::scene::roads(&world);
+        let (_, _, walks) = crate::vehicles::LaneNetwork::with_mesh(&world, &strips);
+        let mut view = CrowdView::default();
+        view.set_network(walks);
+        view.refresh_doors(&world);
+        let parks = world.services().iter().filter(|s| s.kind.group() == ServiceGroup::Parks && s.kind != ServiceKind::ParkMaintenance).count();
+        assert_eq!(view.parks.len(), parks, "une entrée par parc");
     }
 }
