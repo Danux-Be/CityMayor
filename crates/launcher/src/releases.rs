@@ -14,6 +14,34 @@ pub struct Release {
     pub notes: String,
     pub url: String,
     pub prerelease: bool,
+    /// Fichiers joints.
+    pub assets: Vec<Asset>,
+}
+
+/// Un fichier joint à une version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asset {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+}
+
+/// Plateforme de ce lanceur, comme dans le nom des archives publiées.
+#[must_use]
+pub fn platform() -> String {
+    let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    format!("{os}-{}", std::env::consts::ARCH)
+}
+
+impl Release {
+    /// Archive de cette plateforme et son empreinte SHA-256, si publiées.
+    #[must_use]
+    pub fn package(&self, platform: &str) -> Option<(&Asset, &Asset)> {
+        let stem = format!("CityMayor-{}-{platform}.", self.tag);
+        let archive = self.assets.iter().find(|a| a.name.starts_with(&stem) && (a.name.ends_with(".tar.gz") || a.name.ends_with(".zip")))?;
+        let sum = self.assets.iter().find(|a| a.name == format!("{}.sha256", archive.name))?;
+        Some((archive, sum))
+    }
 }
 
 /// Demande la liste en arrière-plan ; `wake` réveille la fenêtre à la réponse.
@@ -27,7 +55,8 @@ pub fn fetch(wake: impl Fn() + Send + 'static) -> Receiver<Result<Vec<Release>, 
 }
 
 fn fetch_now() -> Result<Vec<Release>, String> {
-    let url = format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=20");
+    // `CITYMAYOR_RELEASES_URL` : une autre liste (essais avec un serveur local).
+    let url = std::env::var("CITYMAYOR_RELEASES_URL").unwrap_or_else(|_| format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"));
     let mut response = ureq::get(&url)
         .header("User-Agent", "citymayor-launcher")
         .header("Accept", "application/vnd.github+json")
@@ -54,6 +83,13 @@ pub fn parse(json: &serde_json::Value) -> Vec<Release> {
                 notes: text(r, "body"),
                 url: text(r, "html_url"),
                 prerelease: r.get("prerelease").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                assets: r
+                    .get("assets")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|a| Asset { name: text(a, "name"), url: text(a, "browser_download_url"), size: a.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0) })
+                    .collect(),
                 tag,
             }
         })
@@ -108,5 +144,18 @@ mod tests {
         assert_eq!(newer(&list, "0.1.0").map(|r| r.tag.as_str()), Some("v0.2.0"));
         assert!(newer(&list, "0.2.0").is_none());
         assert_eq!(note_lines(&list[1].notes), vec![(true, "New".to_owned()), (false, "Trams in avenues".to_owned())]);
+    }
+
+    #[test]
+    fn the_package_of_this_platform_needs_its_checksum() {
+        let asset = |name: &str| serde_json::json!({"name": name, "browser_download_url": format!("https://x/{name}"), "size": 10});
+        let json = serde_json::json!([{
+            "tag_name": "v0.0.2", "name": "", "published_at": "", "body": "", "html_url": "", "prerelease": false, "draft": false,
+            "assets": [asset("CityMayor-v0.0.2-linux-x86_64.tar.gz"), asset("CityMayor-v0.0.2-linux-x86_64.tar.gz.sha256"), asset("CityMayor-v0.0.2-windows-x86_64.zip")]
+        }]);
+        let list = parse(&json);
+        let (archive, sum) = list[0].package("linux-x86_64").expect("archive Linux");
+        assert_eq!((archive.size, sum.url.as_str()), (10, "https://x/CityMayor-v0.0.2-linux-x86_64.tar.gz.sha256"));
+        assert!(list[0].package("windows-x86_64").is_none(), "pas d'empreinte : pas d'installation");
     }
 }
