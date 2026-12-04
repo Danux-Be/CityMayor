@@ -2607,7 +2607,7 @@ impl Tour {
                     (format!("banc-{k}"), Vec3::from(b.center) + Vec3::Y * 0.6, side[0].atan2(side[1]), 0.4, 11.0)
                 })
                 .collect();
-            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views };
+            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, times: Vec::new(), views };
         }
         // Territoire : la ville et ses parcelles à vendre, d'en haut.
         if world.territory().is_some() {
