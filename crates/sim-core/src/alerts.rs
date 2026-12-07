@@ -22,11 +22,14 @@ pub enum Problem {
     NoWater,
     PollutedWater,
     NoSewage,
+    /// Déchets qui débordent (pas ramassés depuis
+    /// [`crate::garbage::PILE_DAYS`] jours).
+    Garbage,
     Pollution,
 }
 
 impl Problem {
-    pub const ALL: [Self; 5] = [Self::NoPower, Self::NoWater, Self::PollutedWater, Self::NoSewage, Self::Pollution];
+    pub const ALL: [Self; 6] = [Self::NoPower, Self::NoWater, Self::PollutedWater, Self::NoSewage, Self::Garbage, Self::Pollution];
 
     const fn bit(self) -> u8 {
         1 << self as u8
@@ -39,6 +42,7 @@ impl Problem {
             Self::NoWater => "problem-no-water",
             Self::PollutedWater => "problem-polluted-water",
             Self::NoSewage => "problem-no-sewage",
+            Self::Garbage => "problem-garbage",
             Self::Pollution => "problem-pollution",
         }
     }
@@ -86,6 +90,8 @@ pub enum AlertKind {
     WaterShortage { missing_l: u64 },
     /// Les égouts débordent (litres par jour non traités).
     SewageOverflow { untreated_l: u64 },
+    /// Décharges pleines : elles ne reçoivent plus rien.
+    LandfillFull { count: u32 },
     /// Le budget du mois est en déficit (centimes).
     Deficit { net_cents: i64 },
 }
@@ -109,6 +115,7 @@ impl Alert {
             AlertKind::PowerShortage { .. } => "alert-power-shortage",
             AlertKind::WaterShortage { .. } => "alert-water-shortage",
             AlertKind::SewageOverflow { .. } => "alert-sewage-overflow",
+            AlertKind::LandfillFull { .. } => "alert-landfill-full",
             AlertKind::Deficit { .. } => "alert-deficit",
         }
     }
@@ -147,6 +154,9 @@ impl World {
                 problems.insert(Problem::NoSewage);
             }
         }
+        if self.garbage().is_some_and(|g| g.is_piled(tile.index(), b)) {
+            problems.insert(Problem::Garbage);
+        }
         if b.is_household() && self.exposure_at(tile) >= Fixed::from_permille(HEAVY_EXPOSURE_PERMILLE) {
             problems.insert(Problem::Pollution);
         }
@@ -159,7 +169,8 @@ impl World {
     pub fn service_problems(&self, index: usize) -> Problems {
         let mut problems = Problems::default();
         let Some(service) = self.services().get(index) else { return problems };
-        let needs = service.kind.power_demand_kw() > 0 || (service.kind.group() == ServiceGroup::Water && service.kind.water_needs_power());
+        let kind = service.kind;
+        let needs = kind.power_demand_kw() > 0 || (kind.group() == ServiceGroup::Water && kind.water_needs_power()) || kind.garbage_needs_power();
         if needs && self.power().is_some_and(|p| !p.service_powered(index)) {
             problems.insert(Problem::NoPower);
         }
@@ -214,6 +225,9 @@ impl World {
             if water.untreated_l > 0 {
                 alerts.push(general(AlertKind::SewageOverflow { untreated_l: water.untreated_l }));
             }
+        }
+        if let Some(garbage) = self.garbage().filter(|g| g.full_landfills > 0) {
+            alerts.push(general(AlertKind::LandfillFull { count: garbage.full_landfills }));
         }
         for p in Problem::ALL {
             let (residents, buildings, at) = tally[p as usize];

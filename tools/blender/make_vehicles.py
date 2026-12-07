@@ -49,6 +49,14 @@ SPECS = [
     ("taxi", "taxi", 4.9, False),
     ("fourgon", "postvan", 5.6, (0.0, 0.2, 0.42)),
     ("camion", "towtruck", 7.2, (1.0, 0.62, 0.0)),
+    # Véhicules de service : livrée d'origine.
+    ("ambulance", "ambulance", 6.0, False),
+    ("police", "police_sedan", 4.95, False),
+    ("pompiers", "fire_truck", 9.5, False),
+    ("benne", "garbage_truck", 8.8, False),
+    ("bus_scolaire", "school_bus", 11.0, False),
+    ("bus", "citybus", 12.0, False),
+    ("voirie", "rdservtruck", 7.6, False),
 ]
 # (triangles de la caisse, triangles d'une roue)
 LODS = [(4000, 300), (1700, 80), (620, 24)]
@@ -225,7 +233,7 @@ def split_wheels(bm):
     cores = []
     for lo, hi in boxes:
         d = [hi[i] - lo[i] for i in range(3)]
-        if lo[2] < ground + 0.12 and 0.5 < d[2] < 1.3 and abs(d[1] - d[2]) < 0.1 * d[2] and d[0] < 0.75 * d[2]:
+        if lo[2] < ground + 0.12 and 0.5 < d[2] < 1.3 and abs(d[1] - d[2]) < 0.1 * d[2] and d[0] < 0.85 * d[2]:  # roues jumelées comprises
             cores.append((lo, hi))
     wheel_of = {}
     for isl, (lo, hi) in zip(islands, boxes):
@@ -631,6 +639,9 @@ def export(obj, name, hubs):
             w.data.transform(Matrix.Translation(-hub))
             w.location = hub
             decimate(w, wheel_budget)
+            # Allégées, les roues jumelées passeraient sous le sol.
+            for v in w.data.vertices:
+                v.co.z = max(v.co.z, -hub.z)
             nodes.append(w)
     bpy.ops.object.select_all(action="DESELECT")
     for o in nodes:

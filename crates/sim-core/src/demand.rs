@@ -170,6 +170,7 @@ mod tests {
             undrained_share: Fixed::ZERO,
             polluted_share: Fixed::ZERO,
             pollution_exposure: Fixed::ZERO,
+            garbage_share: Fixed::ZERO,
         }
     }
 

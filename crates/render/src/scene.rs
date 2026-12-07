@@ -49,6 +49,7 @@ pub fn demo_city() -> World {
 pub fn demo_city_with_rules(rules: u32) -> World {
     let powered = rules >= sim_core::POWER_RULES;
     let watered = rules >= sim_core::WATER_RULES;
+    let collected = rules >= sim_core::GARBAGE_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -59,6 +60,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     }
     if watered {
         budget.start_funds_cents += DEMO_WATERWORKS.iter().map(|(kind, _)| kind.cost_cents()).sum::<i64>();
+    }
+    if collected {
+        budget.start_funds_cents += DEMO_LANDFILL.0.cost_cents();
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -115,6 +119,11 @@ pub fn demo_city_with_rules(rules: u32) -> World {
             world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
         }
     }
+    // Déchets : une décharge au bord du même chemin (60 t par jour).
+    if collected {
+        let (kind, [x, y]) = DEMO_LANDFILL;
+        world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
+    }
 
     // --- autoroute au nord, reliée au rond-point. Le dernier tronçon à
     // l'est est laissé au chantier (`demo_road_works`).
@@ -153,6 +162,9 @@ const DEMO_WATERWORKS: [(sim_core::ServiceKind, [f32; 2]); 3] = [
     (sim_core::ServiceKind::GroundwaterPump, [12.0, 120.0]),
     (sim_core::ServiceKind::WastewaterPlant, [6.0, 112.0]),
 ];
+
+/// Décharge de la démo, en tuiles : au bord du chemin de la centrale.
+const DEMO_LANDFILL: (sim_core::ServiceKind, [f32; 2]) = (sim_core::ServiceKind::Landfill, [24.0, 100.0]);
 
 /// Mètres par tuile (démo).
 const TILE_M: f32 = sim_core::TILE_SIZE_M as f32;
@@ -1079,6 +1091,9 @@ mod tests {
             assert!(roads.segments().any(|(_, s)| s.spec == spec), "{spec:?} absent de la démo");
         }
         assert_eq!(roads.roundabouts().len(), 1);
+        // Centrale, eau et décharge posées.
+        assert_eq!(world.services().len(), 1 + DEMO_WATERWORKS.len() + 1);
+        assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.
         let tile = world.config().tile_size_m as f32;
         for (_, node) in roads.nodes() {

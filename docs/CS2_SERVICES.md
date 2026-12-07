@@ -250,10 +250,54 @@ des correctifs ont changé la pollution depuis [7].
 - `CITYMAYOR_PANEL=alerts` (avec `CITYMAYOR_TOUR` : vue « alerte ») et
   `CITYMAYOR_PANEL=service` (fiche de la centrale) pour les captures.
 
-Ensuite viendraient la santé, l'éducation, la police, les pompiers et les
-déchets : services à **capacité** avec leurs véhicules, qui roulent dans le
-trafic du lot 4 des véhicules. Puis la progression (paliers, arbre de
+## Services à capacité (lots 6 à 10)
+
+Les services suivants ont une **capacité** (bennes, lits, voitures, places)
+et des **véhicules** qui roulent dans la circulation visible. Leurs modèles
+viennent du pack « Generic civil service vehicles » de comrade1280 (déjà
+utilisé pour le taxi, le fourgon et la dépanneuse) : ambulance, voiture de
+police, camion de pompiers, benne à ordures, bus scolaire, bus et camion de
+voirie.
+
+| Lot | Contenu | Véhicule |
+|---|---|---|
+| 6 | Déchets : production, collecte par la route, décharge qui se remplit, incinération et recyclage | benne |
+| 7 | Santé : cliniques et hôpitaux à capacité, malades soignés ou non ; décès, cimetière et crématorium | ambulance |
+| 8 | Police : criminalité selon le bonheur et la densité, postes à capacité, patrouilles | voiture de police |
+| 9 | Pompiers : risque d'incendie, départs de feu, intervention selon le temps de route, bâtiments détruits | camion de pompiers |
+| 10 | Éducation : écoles à capacité, niveau d'études, emplois qualifiés | bus scolaire |
+
+Le bus et le camion de voirie serviront aux transports en commun et à
+l'entretien des routes. Puis viendra la progression (paliers, arbre de
 développement), qui débloquera tout cela petit à petit.
+
+### Lot 6 : déchets (fait, règles 8)
+
+- `sim-core/src/garbage.rs` : un habitant produit 1,2 kg par jour, un
+  emploi de commerce 0,6 kg, un emploi industriel 1,5 kg ; tout s'entasse
+  chez le bâtiment.
+- Décharge (6 bennes, 60 t/jour, 6 000 t de contenance), usine
+  d'incinération (14 bennes, 140 t/jour) et centre de recyclage (8 bennes,
+  80 t/jour). Les deux derniers ont besoin de courant. Une benne ramasse
+  10 t par jour.
+- Une tournée toutes les 300 ticks : chaque installation ramasse d'abord
+  les bâtiments les plus proches en temps de route (Dijkstra sur le graphe
+  orienté), jusqu'à 8 min de route, dans la limite de ses bennes. Une
+  décharge pleine ne reçoit plus rien (alerte « Full landfills »).
+- Un bâtiment qui garde plus de 2 jours de déchets déborde : problème
+  « Garbage piling up » (icône de recyclage verte), et ses habitants sont
+  moins heureux (jusqu'à −0,15).
+- Vue « Garbage » (ramassé → déborde), avec le bilan de la ville ; fiches :
+  bennes, collecte du jour, remplissage de la décharge ; déchets en attente
+  sur la fiche d'un bâtiment. Entretien au budget (« Utility upkeep »).
+- Les sept véhicules de service sont exportés (`tools/blender/make_vehicles.py`,
+  roues jumelées reconnues) ; seule la benne roule pour l'instant : de jour,
+  de l'installation vers les bâtiments qu'elle dessert et retour, autant
+  que de bennes occupées. Itinéraire par `traffic::route_between`.
+- La démo a une décharge au bout du chemin de la centrale.
+- Pas encore : l'incinération ne produit pas d'électricité, le recyclage ne
+  produit pas de matières ; on ne vide pas une décharge pleine ; les bennes
+  ne s'arrêtent pas devant chaque bâtiment.
 
 ## Sources
 

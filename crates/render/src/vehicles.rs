@@ -128,10 +128,33 @@ impl VehicleModel {
 }
 
 /// Couches de texture, dans l'ordre des modèles (`fleet`).
-pub const VEHICLE_NAMES: [&str; 13] =
-    ["citadine", "compacte", "berline", "break", "coupe", "monospace", "suv", "tout_terrain", "pickup", "sportive", "taxi", "fourgon", "camion"];
+pub const VEHICLE_NAMES: [&str; 20] = [
+    "citadine",
+    "compacte",
+    "berline",
+    "break",
+    "coupe",
+    "monospace",
+    "suv",
+    "tout_terrain",
+    "pickup",
+    "sportive",
+    "taxi",
+    "fourgon",
+    "camion",
+    "ambulance",
+    "police",
+    "pompiers",
+    "benne",
+    "bus_scolaire",
+    "bus",
+    "voirie",
+];
 const VAN: usize = 11;
 const TRUCK: usize = 12;
+/// Benne à ordures (les véhicules de service suivent `TRUCK` et ne roulent
+/// pas dans la circulation ordinaire).
+pub const GARBAGE_TRUCK: usize = 16;
 
 /// Modèles embarqués, chargés une fois.
 ///
@@ -149,6 +172,7 @@ pub fn fleet() -> &'static [VehicleModel] {
         models!(
             "citadine" => 14, "compacte" => 18, "berline" => 18, "break" => 10, "coupe" => 5, "monospace" => 8,
             "suv" => 12, "tout_terrain" => 3, "pickup" => 5, "sportive" => 1, "taxi" => 4, "fourgon" => 5, "camion" => 2,
+            "ambulance" => 0, "police" => 0, "pompiers" => 0, "benne" => 0, "bus_scolaire" => 0, "bus" => 0, "voirie" => 0,
         )
         .into_iter()
         .map(|(name, bytes, weight): (&'static str, &[u8], u32)| VehicleModel::from_glb(name, bytes, weight).unwrap_or_else(|e| panic!("{name} : {e}")))
@@ -521,6 +545,12 @@ pub struct VehiclePose {
 }
 
 impl Vehicle {
+    /// Milieu de l'essieu avant (m, repère du monde).
+    #[must_use]
+    pub fn front(&self) -> [f32; 3] {
+        self.front
+    }
+
     /// Pose courante.
     #[must_use]
     pub fn pose(&self, network: &LaneNetwork) -> VehiclePose {
@@ -1151,6 +1181,10 @@ pub struct TrafficView {
     cumulative: Vec<u64>,
     shops: Vec<BuildingId>,
     factories: Vec<BuildingId>,
+    /// Tournées des bennes : installation (indice de service), bâtiments
+    /// desservis, bennes en route au plus.
+    garbage_rounds: Vec<(usize, Vec<BuildingId>, usize)>,
+    garbage_key: (usize, u64),
     /// Passages piétons de chaque ruban (abscisses) : on n'y naît ni ne s'y gare.
     zebras: HashMap<u32, Vec<[f32; 2]>>,
     /// Horloge des feux (s de jeu), partagée avec leur dessin.
@@ -1183,6 +1217,8 @@ impl Default for TrafficView {
             cumulative: Vec::new(),
             shops: Vec::new(),
             factories: Vec::new(),
+            garbage_rounds: Vec::new(),
+            garbage_key: (0, 0),
             zebras: HashMap::new(),
             clock: 0.0,
             serials: 0,
@@ -1263,6 +1299,7 @@ impl TrafficView {
 
     /// Trajets et destinations, d'après le dernier balayage de la simulation.
     fn refresh_trips(&mut self, world: &World) {
+        self.refresh_garbage(world);
         let traffic = world.traffic();
         if traffic.generation() == self.generation {
             return;
@@ -1277,6 +1314,50 @@ impl TrafficView {
         let of = |kind| world.buildings().iter().filter(|(_, b)| b.kind == kind && b.complete).map(|(id, _)| id).collect();
         self.shops = of(BuildingKind::Shop);
         self.factories = of(BuildingKind::Factory);
+    }
+
+    /// Tournées des bennes, d'après la dernière collecte.
+    fn refresh_garbage(&mut self, world: &World) {
+        let Some(garbage) = world.garbage() else {
+            self.garbage_rounds.clear();
+            return;
+        };
+        let rates: u64 = (0..world.services().len()).map(|i| garbage.rate_kg_day(i)).sum();
+        let key = (world.services().len(), rates);
+        if key == self.garbage_key {
+            return;
+        }
+        self.garbage_key = key;
+        self.garbage_rounds = (0..world.services().len())
+            .filter(|i| garbage.rate_kg_day(*i) > 0)
+            .map(|i| {
+                let served = garbage.round_of(i).iter().take(400).map(|slot| BuildingId::new(*slot)).collect();
+                // Bennes en route : selon ce qui est ramassé, une au moins.
+                let busy = garbage.rate_kg_day(i).div_ceil(sim_core::garbage::TRUCK_KG_DAY) as usize;
+                (i, served, busy.clamp(1, world.services()[i].kind.garbage_trucks() as usize))
+            })
+            .collect();
+    }
+
+    /// Une tournée de benne au hasard (de jour) : installation, bâtiment, aller ?
+    fn garbage_trip(&mut self, hour: f32) -> Option<(usize, BuildingId, bool)> {
+        if !(6.0..19.0).contains(&hour) || self.garbage_rounds.is_empty() {
+            return None;
+        }
+        let wanted: usize = self.garbage_rounds.iter().map(|r| r.2).sum();
+        let rolling = self.vehicles.iter().filter(|v| v.model == GARBAGE_TRUCK).count();
+        if rolling >= wanted || self.unit() > 0.2 {
+            return None;
+        }
+        let k = (self.random() % self.garbage_rounds.len() as u64) as usize;
+        let (service, served, _) = &self.garbage_rounds[k];
+        let (service, count) = (*service, served.len() as u64);
+        if count == 0 {
+            return None;
+        }
+        let pick = (self.random() % count) as usize;
+        let building = self.garbage_rounds[k].1[pick];
+        Some((service, building, self.unit() < 0.5))
     }
 
     /// Véhicules visés à cette heure.
@@ -1387,8 +1468,20 @@ impl TrafficView {
     /// Met un véhicule en circulation sur un trajet tiré au sort.
     fn spawn(&mut self, world: &World, hour: f32, anywhere: bool) {
         let Some(total) = self.cumulative.last().copied().filter(|t| *t > 0) else { return };
-        let freight = !self.shops.is_empty() && !self.factories.is_empty() && self.unit() < 0.06;
-        let (from, to, route) = if freight {
+        let lot = |id: BuildingId| world.buildings().get(id).and_then(|b| world.lots().at(b.tile)).map(|l| (l.segment, l.center));
+        let flat = |p: sim_core::Point| [p.x.to_f32(), p.y.to_f32()];
+        // Benne : de l'installation à un bâtiment qu'elle dessert, ou retour.
+        let garbage = self.garbage_trip(hour).and_then(|(service, building, outbound)| {
+            let (seg, face) = world.service_road(service)?;
+            let (lot_seg, lot_point) = lot(building)?;
+            let (from, to, a, b) = if outbound { (seg, (lot_seg, lot_point), face, lot_point) } else { (lot_seg, (seg, face), lot_point, face) };
+            let (a, b) = (flat(a), flat(b));
+            sim_core::traffic::route_between(world.roads(), from, to, world.current_tick()).map(|route| (a, b, route))
+        });
+        let freight = garbage.is_none() && !self.shops.is_empty() && !self.factories.is_empty() && self.unit() < 0.06;
+        let (from, to, route) = if garbage.is_some() {
+            (BuildingId::new(0), BuildingId::new(0), garbage.as_ref().map(|g| g.2.clone()))
+        } else if freight {
             // Livraison : d'une usine à un commerce, ou retour.
             let (i, j) = (self.random(), self.random());
             let f = self.factories[(i % self.factories.len() as u64) as usize];
@@ -1411,8 +1504,8 @@ impl TrafficView {
         };
         let route = route.or_else(|| sim_core::traffic::route(world.roads(), world.lots(), world.buildings(), from, to, world.current_tick()));
         let Some(mut route) = route else { return };
-        let lot = |id: BuildingId| world.buildings().get(id).and_then(|b| world.lots().at(b.tile)).map(|l| [l.center.x.to_f32(), l.center.y.to_f32()]);
-        let (Some(a), Some(b)) = (lot(from), lot(to)) else { return };
+        let ends = garbage.as_ref().map(|g| (g.0, g.1)).or_else(|| Some((flat(lot(from)?.1), flat(lot(to)?.1))));
+        let Some((a, b)) = ends else { return };
         if let [(segment, along)] = route.as_mut_slice() {
             // Même rue : le sens dépend des positions.
             let Some(&(strip, same, _, _)) = self.network.pieces.get(&segment.raw()) else { return };
@@ -1427,7 +1520,7 @@ impl TrafficView {
         let end = self.network.project(route[route.len() - 1].0, last, b);
         let (r0, r1) = self.network.range(first);
         let (e0, e1) = self.network.range(last);
-        let length = fleet().iter().map(VehicleModel::length).fold(4.5, f32::max);
+        let length = if garbage.is_some() { fleet()[GARBAGE_TRUCK].length() } else { fleet()[..=TRUCK].iter().map(VehicleModel::length).fold(4.5, f32::max) };
         // On se gare avant le bout de la rue : l'avant ne déborde jamais
         // dans le carrefour (ni sur la rue d'après).
         let (e0, e1) = (e0.min(e1), (e1.max(e0) - PARK_MARGIN_M).max(e0.min(e1)));
@@ -1451,7 +1544,9 @@ impl TrafficView {
             let Some(at) = self.off_zebra(legs[leg], at, length, lo, hi) else { return };
             d = at;
         }
-        let model = if freight {
+        let model = if garbage.is_some() {
+            GARBAGE_TRUCK
+        } else if freight {
             if self.unit() < 0.6 { TRUCK } else { VAN }
         } else {
             let weights: Vec<u32> = fleet().iter().enumerate().map(|(i, m)| if i == TRUCK { 0 } else { m.weight }).collect();
@@ -2222,13 +2317,13 @@ impl TrafficView {
 }
 
 /// Étiquette d'instance (`MeshTag`) lue par `shaders/vehicle.wesl` : teinte
-/// RVB 5 bits, modèle 4 bits, roues 7 bits, braquage 5 bits, freinage 1 bit.
+/// RVB 5 bits, modèle 5 bits, roues 6 bits, braquage 5 bits, freinage 1 bit.
 #[must_use]
 pub fn instance_tag(model: usize, paint: [f32; 3], pose: &VehiclePose) -> u32 {
     let five = |c: f32| (c.clamp(0.0, 1.0) * 31.0).round() as u32;
-    let roll = ((pose.roll / std::f32::consts::TAU).rem_euclid(1.0) * 128.0) as u32 & 127;
+    let roll = ((pose.roll / std::f32::consts::TAU).rem_euclid(1.0) * 64.0) as u32 & 63;
     let steer = ((pose.steer / 0.6 * 15.0).round() as i32 + 16).clamp(0, 31) as u32;
-    five(paint[0]) | five(paint[1]) << 5 | five(paint[2]) << 10 | (model as u32 & 15) << 15 | roll << 19 | steer << 26 | u32::from(pose.braking) << 31
+    five(paint[0]) | five(paint[1]) << 5 | five(paint[2]) << 10 | (model as u32 & 31) << 15 | roll << 20 | steer << 26 | u32::from(pose.braking) << 31
 }
 
 #[cfg(test)]
@@ -2243,8 +2338,12 @@ mod tests {
             let tris: Vec<usize> = m.lods.iter().map(|l| l.indices.len() / 3).collect();
             assert!(tris[0] <= 6_000 && tris[1] <= 2_600 && tris[2] <= 900, "{name} : {tris:?}");
             assert!(tris[0] > tris[1] && tris[1] > tris[2]);
-            assert!((2.0..4.5).contains(&m.wheelbase) && (0.25..0.5).contains(&m.wheel_radius), "{name} : {} {}", m.wheelbase, m.wheel_radius);
-            assert!((3.5..7.6).contains(&m.length()) && (0.8..1.3).contains(&m.half_width), "{name} : {} {}", m.length(), m.half_width);
+            // Véhicules de service (après le camion) : bus et poids lourds.
+            let heavy = VEHICLE_NAMES.iter().position(|n| *n == name).is_some_and(|i| i > TRUCK);
+            let (wheelbase, radius, length, half) = if heavy { (2.5..8.0, 0.3..0.7, 4.5..12.5, 0.9..1.8) } else { (2.0..4.5, 0.25..0.5, 3.5..7.6, 0.8..1.3) };
+            assert!(wheelbase.contains(&m.wheelbase) && radius.contains(&m.wheel_radius), "{name} : {} {}", m.wheelbase, m.wheel_radius);
+            assert!(length.contains(&m.length()) && half.contains(&m.half_width), "{name} : {} {}", m.length(), m.half_width);
+            assert_eq!(m.weight == 0, heavy, "{name} : seuls les véhicules de service restent hors de la circulation");
             for (level, lod) in m.lods.iter().enumerate() {
                 assert_eq!(lod.positions.len(), lod.uvs.len());
                 assert!(lod.hubs.iter().any(|h| h[3] == 2.0) && lod.hubs.iter().any(|h| h[3] == 1.0));
@@ -2388,6 +2487,18 @@ mod tests {
             check(&view, dt);
         }
         view
+    }
+
+    #[test]
+    fn garbage_trucks_drive_out_of_the_landfill() {
+        let mut most = 0;
+        let view = drive_demo(60.0, |view, _| {
+            most = most.max(view.vehicles().iter().filter(|v| v.model == GARBAGE_TRUCK).count());
+        });
+        let rounds: usize = view.garbage_rounds.iter().map(|r| r.2).sum();
+        eprintln!("{most} bennes au plus ; {} tournées, {rounds} bennes en route visées", view.garbage_rounds.len());
+        assert!(!view.garbage_rounds.is_empty(), "aucune tournée");
+        assert!(most > 0 && most <= rounds, "{most} bennes pour {rounds}");
     }
 
     #[test]

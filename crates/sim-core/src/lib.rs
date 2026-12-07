@@ -53,6 +53,7 @@ pub mod dam;
 pub mod demand;
 pub mod economy;
 pub mod fixed;
+pub mod garbage;
 pub mod grid;
 pub mod history;
 pub mod ids;
@@ -114,7 +115,7 @@ pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use traffic::{Traffic, Trip};
 pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
-pub use world::{POLLUTION_RULES, POWER_RULES, RULES, SimConfig, SimEvent, TRANSMISSION_RULES, TickReport, WATER_RULES, World};
+pub use world::{GARBAGE_RULES, POLLUTION_RULES, POWER_RULES, RULES, SimConfig, SimEvent, TRANSMISSION_RULES, TickReport, WATER_RULES, World};
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};
 
