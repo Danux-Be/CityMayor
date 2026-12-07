@@ -22,10 +22,16 @@ pub const SAVE_EXTENSION: &str = "cmsave";
 /// Scénarios de départ connus.
 #[must_use]
 pub fn scenario(name: &str) -> Option<World> {
+    scenario_with_rules(name, sim_core::RULES)
+}
+
+/// Scénario tel qu'il était sous les règles `rules` (rejeu d'une sauvegarde).
+#[must_use]
+pub fn scenario_with_rules(name: &str, rules: u32) -> Option<World> {
     match name {
+        "demo" => Some(scene::demo_city_with_rules(rules)),
         "blank" => Some(scene::blank_map()),
         "valley" => Some(scene::valley_map()),
-        "demo" => Some(scene::demo_city()),
         "block" => Some(scene::small_block()),
         "services" => Some(scene::service_parade()),
         "corners" => Some(scene::corner_district()),
@@ -114,7 +120,7 @@ pub fn new_game(scenario_name: &str, name: &str, ticks: u64, progress: &mut dyn 
 /// # Errors
 /// Scénario inconnu, journal incohérent avec le scénario.
 pub fn load(save: &SaveGame, progress: &mut dyn FnMut(f32)) -> Result<Session, String> {
-    let mut world = scenario(&save.scenario).ok_or_else(|| format!("scénario inconnu : {}", save.scenario))?;
+    let mut world = scenario_with_rules(&save.scenario, save.rules).ok_or_else(|| format!("scénario inconnu : {}", save.scenario))?;
     if world.journal().len() != save.skip {
         return Err("la sauvegarde ne correspond pas à ce scénario".into());
     }
@@ -531,6 +537,22 @@ mod tests {
         // Réenregistrée, elle garde ses règles.
         assert_eq!(loaded.to_save().rules, 1);
         assert_eq!(load(&loaded.to_save(), &mut |_| {}).unwrap().world.rules(), 1);
+    }
+
+    #[test]
+    fn demo_saves_from_before_electricity_still_load() {
+        for rules in [sim_core::POWER_RULES - 1, sim_core::RULES] {
+            let mut world = scenario_with_rules("demo", rules).unwrap();
+            world.set_rules(rules);
+            let skip = world.journal().len();
+            for _ in 0..200 {
+                world.tick();
+            }
+            let loaded = load(&make_save(&world, "demo", skip, "Old demo"), &mut |_| {}).unwrap();
+            assert_eq!(loaded.world.rules(), rules);
+            assert_eq!(loaded.world.snapshot(), world.snapshot(), "règles {rules}");
+            assert_eq!(loaded.world.services().len(), usize::from(rules >= sim_core::POWER_RULES));
+        }
     }
 
     #[test]

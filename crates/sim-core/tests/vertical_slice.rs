@@ -33,7 +33,8 @@ fn run(world: &mut World, ticks: u32) {
 /// livrés d'emblée. Les chantiers ont leurs propres tests (`road_works_*`,
 /// `building_works_*`).
 fn instant_roads() -> SimConfig {
-    SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() }
+    // Électricité : tests dédiés (`power_*`) ; ici, la croissance seule.
+    SimConfig { road_construction: false, building_construction: false, power_required: false, ..SimConfig::default() }
 }
 
 #[test]
@@ -443,7 +444,7 @@ fn generated_world_grows_on_dry_land_only() {
 
 #[test]
 fn road_works_delay_access_until_the_road_opens() {
-    let config = SimConfig { building_construction: false, ..SimConfig::default() };
+    let config = SimConfig { building_construction: false, power_required: false, ..SimConfig::default() };
     let mut world = World::new(config, 21, Terrain::flat(32, 32));
     world.queue(Command::BuildRoad {
         from: Point::new(tile_center_m(2), tile_center_m(10)),
@@ -607,7 +608,7 @@ fn roundabouts_are_closed_one_way_rings_that_streets_can_join() {
 #[test]
 fn building_works_go_through_every_stage_before_housing_anyone() {
     use sim_core::SimEvent;
-    let config = SimConfig { road_construction: false, ..SimConfig::default() };
+    let config = SimConfig { road_construction: false, power_required: false, ..SimConfig::default() };
     let mut world = World::new(config, 31, Terrain::flat(32, 32));
     world.queue(Command::BuildRoad {
         from: Point::new(tile_center_m(2), tile_center_m(10)),
@@ -647,7 +648,7 @@ fn building_works_go_through_every_stage_before_housing_anyone() {
 
 #[test]
 fn demolishing_a_building_site_cancels_its_delivery() {
-    let config = SimConfig { road_construction: false, ..SimConfig::default() };
+    let config = SimConfig { road_construction: false, power_required: false, ..SimConfig::default() };
     let mut world = World::new(config, 32, Terrain::flat(32, 32));
     world.queue(Command::BuildRoad {
         from: Point::new(tile_center_m(2), tile_center_m(10)),
@@ -773,4 +774,101 @@ fn routes_are_connected_and_never_go_against_one_way() {
         checked += 1;
     }
     assert!(checked > 0);
+}
+
+// ------------------------------------------------------------ électricité
+
+/// Rue habitée de 48 tuiles ; `plant` posé au bout, du côté des maisons mais
+/// au-delà des zones.
+/// `island` : une seconde rue, sans lien avec la première.
+fn street_with_power(plant: Option<sim_core::ServiceKind>, island: bool) -> World {
+    let config = SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() };
+    let mut world = World::new(config, 0x0E1E_C771, Terrain::flat(48, 40));
+    world.queue(Command::BuildRoad { from: p(2, 8), to: p(44, 8), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::ZoneRect { rect: Rect::new(4, 9, 26, 11), zone: ZoneType::Residential });
+    world.queue(Command::ZoneRect { rect: Rect::new(4, 5, 16, 7), zone: ZoneType::Commercial });
+    world.queue(Command::ZoneRect { rect: Rect::new(17, 5, 30, 7), zone: ZoneType::Industrial });
+    if island {
+        world.queue(Command::BuildRoad { from: p(2, 30), to: p(30, 30), spec: RoadSpec::TWO_WAY });
+        world.queue(Command::ZoneRect { rect: Rect::new(4, 31, 26, 33), zone: ZoneType::Residential });
+    }
+    if let Some(kind) = plant {
+        world.queue(Command::BuildService { kind, at: Point::new(tile_center_m(37), tile_center_m(8) + Fixed::from_int(40)) });
+    }
+    let report = world.tick();
+    assert_eq!(report.events.iter().filter(|e| matches!(e, SimEvent::ServiceBuilt { .. })).count(), usize::from(plant.is_some()), "{:?}", report.events);
+    world
+}
+
+/// Habitants des logements de la rangée `rows` (tuiles).
+fn residents_in_rows(world: &World, rows: std::ops::RangeInclusive<u32>) -> u32 {
+    let width = world.zoning().width();
+    world.buildings().iter().filter(|(_, b)| rows.contains(&(b.tile.raw() / width))).map(|(_, b)| b.occupants).sum()
+}
+
+#[test]
+fn power_nobody_moves_into_a_city_without_power() {
+    let mut world = street_with_power(None, false);
+    run(&mut world, 1_500);
+    // Les premières maisons se construisent, mais restent vides (et la
+    // demande ne réclame plus d'autres logements).
+    assert!(world.buildings().live_count() > 0);
+    assert_eq!(world.snapshot().population, 0);
+    let power = world.power().expect("l'électricité compte");
+    assert_eq!(power.supply_kw, 0);
+    assert_eq!(power.unpowered_buildings, world.buildings().live_count());
+    // La vue montre chaque maison coupée.
+    let tile = world.buildings().iter().next().unwrap().1.tile;
+    assert_eq!(world.overlay_cell(sim_core::Overlay::Electricity, tile), Some(Fixed::ZERO));
+    assert!(!world.has_power(tile));
+}
+
+#[test]
+fn power_a_plant_lights_its_own_network_only() {
+    let mut world = street_with_power(Some(sim_core::ServiceKind::SmallCoalPlant), true);
+    run(&mut world, 1_500);
+    assert!(residents_in_rows(&world, 9..=11) > 0, "la rue raccordée se peuple");
+    assert_eq!(residents_in_rows(&world, 31..=33), 0, "la rue isolée reste dans le noir");
+    let power = world.power().unwrap();
+    assert_eq!(power.supply_kw, 25_000);
+    assert!(power.served_kw > 0 && power.served_kw <= power.supply_kw);
+    let width = world.zoning().width();
+    for (_, b) in world.buildings().iter() {
+        assert_eq!(world.has_power(b.tile), b.tile.raw() / width < 20, "tuile {:?}", b.tile);
+    }
+}
+
+#[test]
+fn power_a_shortage_cuts_the_same_buildings_every_time() {
+    // Une éolienne (4 MW au mieux, selon le vent) pour une rue qui grandit :
+    // tôt ou tard, une heure sans assez de vent.
+    let run_city = || {
+        let mut world = street_with_power(Some(sim_core::ServiceKind::WindTurbine), false);
+        for _ in 0..30_000 {
+            world.tick();
+            let power = world.power().unwrap().clone();
+            if power.supply_kw > 0 && power.demand_kw > power.supply_kw {
+                let lit: Vec<bool> = world.buildings().iter().map(|(_, b)| world.has_power(b.tile)).collect();
+                return (world.current_tick(), power, lit);
+            }
+        }
+        panic!("jamais de manque : {:?}", world.power());
+    };
+    let (tick, power, lit) = run_city();
+    assert!(power.served_kw <= power.supply_kw, "jamais plus que la production");
+    assert!(power.unpowered_buildings > 0 && lit.contains(&true), "coupure partielle : {} / {} kW", power.served_kw, power.supply_kw);
+    assert_eq!(run_city(), (tick, power, lit), "mêmes coupures à chaque partie");
+}
+
+#[test]
+fn power_plants_cost_upkeep_and_old_saves_ignore_power() {
+    let world = street_with_power(Some(sim_core::ServiceKind::SmallCoalPlant), false);
+    assert_eq!(world.budget_estimate().service_upkeep_cents, sim_core::ServiceKind::SmallCoalPlant.upkeep_cents());
+
+    let mut old = street_with_power(None, false);
+    old.set_rules(sim_core::POWER_RULES - 1);
+    run(&mut old, 1_500);
+    assert!(old.snapshot().population > 0, "avant l'électricité, on emménage sans centrale");
+    assert!(old.power().is_none());
+    assert!(!old.has_overlay(sim_core::Overlay::Electricity));
 }

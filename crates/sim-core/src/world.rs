@@ -71,6 +71,10 @@ pub struct SimConfig {
     /// Les bâtiments passent par un chantier (stades, `ConstructionStage`)
     /// avant d'accueillir habitants et emplois. `false` : livraison immédiate.
     pub building_construction: bool,
+    /// Les bâtiments ont besoin d'électricité (règles [`POWER_RULES`] et
+    /// plus). `false` : tout est alimenté (scénarios de test qui ne portent
+    /// pas sur l'électricité).
+    pub power_required: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -132,6 +136,7 @@ impl Default for SimConfig {
             road_snap_radius_m: Fixed::from_int(1),
             road_construction: true,
             building_construction: true,
+            power_required: true,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -351,6 +356,8 @@ pub struct World {
     growth_cursor: [usize; 3],
     population_cursor: usize,
     events: Vec<SimEvent>,
+    /// Bilan électrique (règles [`POWER_RULES`] et plus).
+    power: crate::power::PowerGrid,
 }
 
 /// Version des règles de la simulation. À augmenter quand une commande
@@ -362,7 +369,13 @@ pub struct World {
 ///    routes et ronds-points ne mordent plus que de 25 cm (et non 1 m) sur
 ///    une parcelle de service.
 /// 3. Trafic : une part des actifs va travailler à pied (choix du mode).
-pub const RULES: u32 = 3;
+/// 4. Électricité : les centrales alimentent les bâtiments par les routes ;
+///    sans courant, un logement n'accueille plus personne et le bonheur
+///    baisse ; les centrales ont un entretien mensuel.
+pub const RULES: u32 = 4;
+
+/// Première version des règles où l'électricité compte.
+pub const POWER_RULES: u32 = 4;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -440,6 +453,7 @@ impl World {
             growth_cursor: [0; 3],
             population_cursor: 0,
             events: Vec::new(),
+            power: crate::power::PowerGrid::default(),
         }
     }
 
@@ -619,7 +633,8 @@ impl World {
     fn nature_budget(&self) -> NatureBudget {
         let snow_clearing_cents = self.climate.map_or(0, |c| c.plow_cents(self.roads.live_segments(), self.config.days_per_month));
         let resource_income_cents = self.resources.as_ref().map_or(0, |_| self.buildings.iter().map(|(_, b)| self.royalty_cents(b)).sum());
-        NatureBudget { resource_income_cents, snow_clearing_cents }
+        let service_upkeep_cents = if self.rules >= POWER_RULES { self.services.iter().map(|s| s.kind.upkeep_cents()).sum() } else { 0 };
+        NatureBudget { resource_income_cents, snow_clearing_cents, service_upkeep_cents }
     }
 
     /// Redevance mensuelle d'un bâtiment : une usine livrée, sur un gisement.
@@ -655,6 +670,7 @@ impl World {
     pub fn has_overlay(&self, overlay: Overlay) -> bool {
         match overlay {
             Overlay::FloodRisk => self.has_rivers(),
+            Overlay::Electricity => self.power_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
         }
@@ -711,11 +727,16 @@ impl World {
         self.events.clear();
 
         self.step_climate();
+        if !self.commands.is_empty() {
+            // Routes, services ou démolitions : le réseau électrique a pu changer.
+            self.power.mark_dirty();
+        }
         self.apply_commands();
         self.open_finished_roads();
         for id in self.buildings.complete_due(self.tick) {
             if let Some(building) = self.buildings.get(id) {
                 self.events.push(SimEvent::BuildingCompleted { id, kind: building.kind });
+                self.power.mark_dirty();
             }
         }
         self.refresh_road_access();
@@ -733,7 +754,9 @@ impl World {
             self.walk_tiles = self.traffic.tile_walking(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
         }
 
-        self.census = Census::recompute(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing);
+        let unpowered = self.step_power();
+        self.census =
+            Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, unpowered);
         self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
 
         self.tick = executed.next();
@@ -918,6 +941,47 @@ impl World {
     }
 
     /// Temps du jour, et changement de saison.
+    /// L'électricité compte-t-elle ?
+    fn power_on(&self) -> bool {
+        self.rules >= POWER_RULES && self.config.power_required
+    }
+
+    /// Bilan électrique, quand il est dû. Renvoie la part des habitants sans
+    /// courant (nulle avant les règles [`POWER_RULES`]).
+    fn step_power(&mut self) -> Fixed {
+        if !self.power_on() {
+            return Fixed::ZERO;
+        }
+        if self.power.due(self.tick) {
+            let ticks_per_hour = (self.config.ticks_per_day / 24).max(1);
+            let input = crate::power::PowerInputs {
+                roads: &self.roads,
+                lots: &self.lots,
+                buildings: &self.buildings,
+                services: &self.services,
+                now: self.tick,
+                hour: self.calendar.hour_of_day(self.tick),
+                hour_index: self.tick.raw() / ticks_per_hour,
+            };
+            self.power.update(&input);
+        }
+        self.power.unpowered_share(self.buildings.totals().population)
+    }
+
+    /// Électricité de la ville (règles [`POWER_RULES`] et plus, si elle est
+    /// exigée).
+    #[must_use]
+    pub fn power(&self) -> Option<&crate::power::PowerGrid> {
+        self.power_on().then_some(&self.power)
+    }
+
+    /// Le bâtiment de cette tuile a-t-il du courant ? Toujours vrai quand
+    /// l'électricité ne compte pas.
+    #[must_use]
+    pub fn has_power(&self, tile: TileId) -> bool {
+        !self.power_on() || self.power.is_powered(tile.index())
+    }
+
     fn step_climate(&mut self) {
         let Some(climate) = &mut self.climate else { return };
         climate.step(&self.calendar, self.tick);
@@ -1429,6 +1493,10 @@ impl World {
                 if occupied >= capacity || (self.flood_rise_cm > 0 && self.is_flooded(building.tile)) {
                     continue;
                 }
+                // Personne n'emménage dans un logement sans courant.
+                if self.power_on() && !self.power.is_powered(id.index()) {
+                    continue;
+                }
                 (occupied + 1).min(capacity)
             };
 
@@ -1586,6 +1654,12 @@ impl World {
             Overlay::Traffic => self.traffic_tiles.get(tile).copied(),
             Overlay::Pedestrians => self.walk_tiles.get(tile).copied(),
             Overlay::RoadAccess => Some(if self.road_access.get(tile.index()).copied().unwrap_or(false) { Fixed::ONE } else { Fixed::ZERO }),
+            // Bâtiments livrés : alimentés (1) ou coupés (0) ; rien ailleurs.
+            Overlay::Electricity => {
+                let id = self.buildings.at(tile)?;
+                self.buildings.get(id).filter(|b| b.complete && self.power_on())?;
+                Some(if self.power.is_powered(id.index()) { Fixed::ONE } else { Fixed::ZERO })
+            }
             // Profondeur à la pire crue : pleine échelle à 1,5 m.
             Overlay::FloodRisk => {
                 let ground = *self.water_ground.get(tile.index())?;
@@ -1831,17 +1905,18 @@ mod tests {
 
     /// Petite ville mixte, desservie, peuplée.
     fn populated_world() -> World {
-        let mut world = World::new(config(), 1, Terrain::flat(24, 24));
+        let mut world = World::new(config(), 1, Terrain::flat(40, 24));
         let m = |t: i32| Fixed::from_int(t * crate::TILE_SIZE_M + crate::TILE_SIZE_M / 2);
-        world.queue(Command::BuildRoad { from: Point::new(m(1), m(10)), to: Point::new(m(22), m(10)), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::BuildRoad { from: Point::new(m(1), m(10)), to: Point::new(m(38), m(10)), spec: crate::road::RoadSpec::TWO_WAY });
+        // Une petite centrale au bout de la rue, hors des zones.
+        world.queue(Command::BuildService { kind: ServiceKind::SmallCoalPlant, at: Point::new(m(30), m(10) - Fixed::from_int(30)) });
         // Un seul rang de parcelles de chaque côté : logements au nord,
         // commerces et industrie côte à côte au sud.
         for (x0, x1, rows, zone) in [(2, 21, (11, 12), ZoneType::Residential), (2, 11, (9, 9), ZoneType::Commercial), (12, 21, (9, 9), ZoneType::Industrial)] {
             world.queue(Command::ZoneRect { rect: Rect::new(x0, rows.0, x1, rows.1), zone });
         }
-        for _ in 0..1_500 {
-            world.tick();
-        }
+        let built = (0..1_500).flat_map(|_| world.tick().events).filter(|e| matches!(e, SimEvent::ServiceBuilt { .. })).count();
+        assert_eq!(built, 1, "centrale non posée");
         assert!(world.census().population > 0);
         world
     }

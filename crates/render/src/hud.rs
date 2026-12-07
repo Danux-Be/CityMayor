@@ -63,6 +63,7 @@ impl Plugin for HudPlugin {
             "ore" => Some(Overlay::Ore),
             "oil" => Some(Overlay::Oil),
             "groundwater" => Some(Overlay::Groundwater),
+            "electricity" => Some(Overlay::Electricity),
             _ => None,
         });
         let mut tools = Tools { overlay, ..Tools::default() };
@@ -1226,6 +1227,7 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     (texts.text("budget-road-upkeep"), signed(-estimate.road_upkeep_cents)),
                     (texts.text("budget-building-upkeep"), signed(-estimate.building_upkeep_cents)),
                     (texts.text("budget-snow"), signed(-estimate.snow_clearing_cents)),
+                    (texts.text("budget-services"), signed(-estimate.service_upkeep_cents)),
                     (texts.text("budget-works"), signed(-estimate.works_cents)),
                     (texts.text("budget-net"), signed(estimate.net_cents())),
                     (texts.text("budget-last-month"), signed(last.net_cents())),
@@ -1419,10 +1421,19 @@ fn update_panels(
         Overlay::Traffic => ("legend-traffic-free", "legend-traffic-jammed"),
         Overlay::Pedestrians => ("legend-walk-few", "legend-walk-many"),
         Overlay::FloodRisk => ("legend-flood-none", "legend-flood-deep"),
+        Overlay::Electricity => ("legend-power-off", "legend-power-on"),
         _ => ("legend-low", "legend-high"),
     };
     for (lt, mut text) in &mut legend_texts {
         let value = match lt.0 {
+            // Électricité : le bilan de la ville dans le titre.
+            0 if overlay == Overlay::Electricity => sim.world.power().map_or_else(
+                || texts.text(overlay.message_key()),
+                |p| {
+                    let mw = |kw: u32| Arg::from((f64::from(kw) / 100.0).round() / 10.0);
+                    texts.format("legend-power-balance", &[("demand", mw(p.demand_kw)), ("supply", mw(p.supply_kw))])
+                },
+            ),
             0 => texts.text(overlay.message_key()),
             1 => texts.text(low),
             _ => texts.text(high),

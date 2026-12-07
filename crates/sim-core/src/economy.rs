@@ -54,15 +54,19 @@ pub struct BudgetBreakdown {
     /// Redevances des usines posées sur un gisement.
     pub resource_income_cents: i64,
     pub snow_clearing_cents: i64,
+    /// Entretien des services (centrales).
+    pub service_upkeep_cents: i64,
     /// Travaux déjà payés dans le mois (terrassement), remboursements déduits.
     pub works_cents: i64,
 }
 
-/// Ce que les ressources et le climat ajoutent au budget du mois.
+/// Ce que les ressources, le climat et les services ajoutent au budget du
+/// mois.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NatureBudget {
     pub resource_income_cents: i64,
     pub snow_clearing_cents: i64,
+    pub service_upkeep_cents: i64,
 }
 
 impl BudgetBreakdown {
@@ -73,7 +77,11 @@ impl BudgetBreakdown {
 
     #[must_use]
     pub const fn expenses_cents(&self) -> i64 {
-        self.road_upkeep_cents.saturating_add(self.building_upkeep_cents).saturating_add(self.snow_clearing_cents).saturating_add(self.works_cents)
+        self.road_upkeep_cents
+            .saturating_add(self.building_upkeep_cents)
+            .saturating_add(self.snow_clearing_cents)
+            .saturating_add(self.service_upkeep_cents)
+            .saturating_add(self.works_cents)
     }
 
     #[must_use]
@@ -142,6 +150,7 @@ impl Treasury {
             building_upkeep_cents: i64::from(buildings).saturating_mul(params.upkeep_per_building_cents),
             resource_income_cents: nature.resource_income_cents,
             snow_clearing_cents: nature.snow_clearing_cents,
+            service_upkeep_cents: nature.service_upkeep_cents,
             works_cents: self.works_cents,
         }
     }
@@ -223,8 +232,8 @@ mod tests {
     #[test]
     fn nature_adds_to_both_sides_of_the_budget() {
         let params = BudgetParams::default();
-        let nature = NatureBudget { resource_income_cents: 900, snow_clearing_cents: 200 };
+        let nature = NatureBudget { resource_income_cents: 900, snow_clearing_cents: 200, service_upkeep_cents: 300 };
         let b = Treasury::new(&params).estimate(&Census::default(), 0, 0, nature, &params);
-        assert_eq!((b.income_cents(), b.expenses_cents(), b.net_cents()), (900, 200, 700));
+        assert_eq!((b.income_cents(), b.expenses_cents(), b.net_cents()), (900, 500, 400));
     }
 }
