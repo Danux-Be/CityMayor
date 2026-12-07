@@ -23,6 +23,8 @@ use crate::lots::LotLayer;
 use crate::road::{Point, RoadNetwork};
 use crate::service::{Service, ServiceGroup, ServiceKind};
 use crate::time::Tick;
+use crate::transmission::{BATTERY_KW, BATTERY_KWH, HvNetwork, OUTSIDE_KW, TRANSFORMER_KW};
+use std::collections::BTreeMap;
 
 /// Intervalle normal entre deux bilans (ticks : un tiers d'heure de jeu).
 pub const UPDATE_TICKS: u64 = 100;
@@ -69,6 +71,7 @@ impl ServiceKind {
             Self::SolarStation => 150_000,
             Self::WindTurbine => 20_000,
             Self::TransformerStation => 10_000,
+            Self::BatteryStorage => 100_000,
             _ => 0,
         }
     }
@@ -155,6 +158,18 @@ pub struct PowerGrid {
     pub unpowered_buildings: u32,
     /// Habitants sans courant.
     pub unpowered_residents: u32,
+    /// Puissance achetée à l'extérieur au dernier bilan (kW).
+    pub import_kw: u32,
+    /// Puissance vendue à l'extérieur au dernier bilan (kW).
+    pub export_kw: u32,
+    /// Puissance passée par les lignes haute tension d'un quartier à un
+    /// autre au dernier bilan (kW).
+    pub transfer_kw: u32,
+    /// Batteries : identifiant du service, énergie stockée (kWh), puissance
+    /// en cours (kW, positive en charge).
+    batteries: BTreeMap<u32, (u64, i64)>,
+    /// Échanges du mois : kW × ticks achetés, vendus, et ticks comptés.
+    ledger: [u64; 3],
     last_update: Option<Tick>,
     dirty: bool,
 }
@@ -223,6 +238,11 @@ pub struct PowerInputs<'a> {
     pub hour: u8,
     /// Heures écoulées depuis le début de la partie (vent).
     pub hour_index: u64,
+    /// Haute tension, batteries et échanges (règles
+    /// [`crate::TRANSMISSION_RULES`]) : réseaux haute tension posés.
+    pub transmission: Option<&'a [HvNetwork]>,
+    /// Ticks par heure de jeu (énergie des batteries).
+    pub ticks_per_hour: u64,
 }
 
 impl PowerGrid {
@@ -264,25 +284,103 @@ impl PowerGrid {
         Fixed::from_ratio(self.unpowered_residents.min(population) as i32, population as i32).clamp01()
     }
 
+    /// Énergie stockée dans les batteries (kWh) et capacité totale.
+    #[must_use]
+    pub fn stored_kwh(&self) -> (u64, u64) {
+        (self.batteries.values().map(|b| b.0).sum(), self.batteries.len() as u64 * BATTERY_KWH)
+    }
+
+    /// Énergie stockée dans la batterie d'identifiant `id` (kWh).
+    #[must_use]
+    pub fn battery_kwh(&self, id: u32) -> u64 {
+        self.batteries.get(&id).map_or(0, |b| b.0)
+    }
+
+    /// Puissances moyennes achetée et vendue depuis le début du mois (kW).
+    #[must_use]
+    pub fn month_trade_kw(&self) -> (u64, u64) {
+        let [bought, sold, ticks] = self.ledger;
+        match (bought.checked_div(ticks), sold.checked_div(ticks)) {
+            (Some(b), Some(s)) => (b, s),
+            _ => (u64::from(self.import_kw), u64::from(self.export_kw)),
+        }
+    }
+
+    /// Nouveau mois : les échanges repartent de zéro.
+    pub fn reset_ledger(&mut self) {
+        self.ledger = [0; 3];
+    }
+
     /// Refait le bilan.
     pub fn update(&mut self, input: &PowerInputs<'_>) {
         let roads = input.roads;
         let mut parts = Components::of_open_roads(roads, input.now);
 
+        // Ce qui s'est passé depuis le bilan précédent : énergie des
+        // batteries, échanges du mois.
+        let elapsed = self.last_update.map_or(0, |last| input.now.raw().saturating_sub(last.raw()));
+        let tph = input.ticks_per_hour.max(1);
+        for (stored, rate) in self.batteries.values_mut() {
+            let moved = rate.unsigned_abs() * elapsed / tph;
+            *stored = if *rate >= 0 { (*stored + moved).min(BATTERY_KWH) } else { stored.saturating_sub(moved) };
+        }
+        self.ledger[0] += u64::from(self.import_kw) * elapsed;
+        self.ledger[1] += u64::from(self.export_kw) * elapsed;
+        self.ledger[2] += elapsed;
+
         // Production et consommation des services, par partie.
-        let mut supply: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
+        let mut supply: BTreeMap<u32, u64> = BTreeMap::new();
         let mut service_parts: Vec<Option<u32>> = Vec::with_capacity(input.services.len());
+        let mut outputs: Vec<u64> = Vec::with_capacity(input.services.len());
         let wind = wind_permille(input.hour_index);
         for service in input.services {
             let part = parts.part_of_service(roads, service, input.now);
+            let output = u64::from(output_kw(service.kind, input.hour, wind));
             if let Some(part) = part {
-                *supply.entry(part).or_default() += u64::from(output_kw(service.kind, input.hour, wind));
+                *supply.entry(part).or_default() += output;
             }
             service_parts.push(part);
+            outputs.push(output);
+        }
+        let building_parts: Vec<Option<u32>> = input
+            .buildings
+            .iter()
+            .map(|(_, b)| if b.complete { input.lots.at(b.tile).and_then(|lot| parts.part_of_segment(roads, lot.segment, input.now)) } else { None })
+            .collect();
+
+        // Haute tension : ce que chaque partie reçoit (+) ou cède (−).
+        let mut flow: BTreeMap<u32, i64> = BTreeMap::new();
+        let mut injected = 0u64;
+        if let Some(networks) = input.transmission {
+            let mut need: BTreeMap<u32, u64> = BTreeMap::new();
+            for (service, part) in input.services.iter().zip(&service_parts) {
+                if let Some(p) = part {
+                    *need.entry(*p).or_default() += u64::from(service.kind.power_demand_kw());
+                }
+            }
+            for ((_, b), part) in input.buildings.iter().zip(&building_parts) {
+                if let Some(p) = part {
+                    *need.entry(*p).or_default() += u64::from(building_demand_kw(b));
+                }
+            }
+            let mut net: BTreeMap<u32, i64> = BTreeMap::new();
+            for p in supply.keys().chain(need.keys()) {
+                let v = supply.get(p).copied().unwrap_or(0) as i64 - need.get(p).copied().unwrap_or(0) as i64;
+                net.insert(*p, v);
+            }
+            injected = self.balance(input, networks, &service_parts, &outputs, &mut net, &mut flow);
+        } else {
+            self.batteries.clear();
+            (self.import_kw, self.export_kw, self.transfer_kw) = (0, 0, 0);
+        }
+
+        let mut left = supply.clone();
+        for (p, f) in &flow {
+            let room = left.entry(*p).or_default();
+            *room = room.saturating_add_signed(*f);
         }
 
         // Consommateurs dans l'ordre : services, puis bâtiments par tuile.
-        let mut left = supply.clone();
         let mut served = 0u64;
         let mut demand = 0u64;
         self.services_powered.clear();
@@ -300,18 +398,17 @@ impl PowerGrid {
             if ok {
                 served += need;
             }
-            self.services_powered.push(ok || (need == 0 && part.is_some_and(|p| supply.contains_key(&p))));
+            self.services_powered.push(ok || (need == 0 && part.is_some_and(|p| left.contains_key(&p))));
         }
         self.powered.clear();
         self.powered.resize(input.buildings.slot_len(), false);
         let (mut unpowered_buildings, mut unpowered_residents) = (0u32, 0u32);
-        for (id, b) in input.buildings.iter() {
+        for ((id, b), part) in input.buildings.iter().zip(&building_parts) {
             if !b.complete {
                 continue;
             }
             let need = u64::from(building_demand_kw(b));
             demand += need;
-            let part = input.lots.at(b.tile).and_then(|lot| parts.part_of_segment(roads, lot.segment, input.now));
             let ok = part.and_then(|p| left.get_mut(&p)).is_some_and(|room| {
                 if *room >= need {
                     *room -= need;
@@ -331,13 +428,154 @@ impl PowerGrid {
             }
         }
         let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
-        self.supply_kw = clamp(supply.values().sum());
+        self.supply_kw = clamp(supply.values().sum::<u64>() + injected);
         self.demand_kw = clamp(demand);
         self.served_kw = clamp(served);
         self.unpowered_buildings = unpowered_buildings;
         self.unpowered_residents = unpowered_residents;
         self.last_update = Some(input.now);
         self.dirty = false;
+    }
+
+    /// Batteries, haute tension et échanges. `net` : surplus (+) ou manque
+    /// (−) de chaque partie, mis à jour ; `flow` : ce que chaque partie reçoit
+    /// ou cède. Renvoie la production des centrales sans route, injectée
+    /// directement dans les lignes.
+    pub(crate) fn balance(
+        &mut self,
+        input: &PowerInputs<'_>,
+        networks: &[HvNetwork],
+        service_parts: &[Option<u32>],
+        outputs: &[u64],
+        net: &mut BTreeMap<u32, i64>,
+        flow: &mut BTreeMap<u32, i64>,
+    ) -> u64 {
+        let tph = input.ticks_per_hour.max(1);
+        let move_to = |flow: &mut BTreeMap<u32, i64>, net: &mut BTreeMap<u32, i64>, p: u32, kw: i64| {
+            *flow.entry(p).or_default() += kw;
+            *net.entry(p).or_default() += kw;
+        };
+        // Batteries présentes (les démolies s'oublient), puissance remise à
+        // zéro avant décision.
+        let mut batteries: BTreeMap<u32, (u64, i64)> = BTreeMap::new();
+        for s in input.services.iter().filter(|s| s.kind.is_battery()) {
+            batteries.insert(s.id, (self.batteries.get(&s.id).map_or(0, |b| b.0), 0));
+        }
+        self.batteries = batteries;
+        let battery_parts: Vec<(u32, u32)> =
+            input.services.iter().zip(service_parts).filter(|(s, _)| s.kind.is_battery()).filter_map(|(s, p)| p.map(|p| (s.id, p))).collect();
+
+        // 1. Les batteries comblent le manque de leur quartier.
+        for (id, p) in &battery_parts {
+            let short = -net.get(p).copied().unwrap_or(0);
+            let Some(battery) = self.batteries.get_mut(id) else { continue };
+            let can = (battery.0 * tph / crate::power::UPDATE_TICKS).min(u64::from(BATTERY_KW)) as i64;
+            let kw = short.min(can);
+            if kw > 0 {
+                battery.1 = -kw;
+                move_to(flow, net, *p, kw);
+            }
+        }
+
+        // 2. Réseaux haute tension : les quartiers en surplus aident ceux qui
+        // manquent, puis l'extérieur.
+        let (mut import, mut transfer, mut injected) = (0u64, 0u64, 0u64);
+        let mut ports_of: Vec<BTreeMap<u32, u64>> = Vec::with_capacity(networks.len());
+        let mut spare_of: Vec<u64> = Vec::with_capacity(networks.len());
+        for network in networks {
+            // Ce qu'un quartier peut recevoir (transformateurs) et céder
+            // (transformateurs et centrales accrochées).
+            let (mut ports_in, mut ports): (BTreeMap<u32, u64>, BTreeMap<u32, u64>) = (BTreeMap::new(), BTreeMap::new());
+            let mut spare = 0u64;
+            for &i in &network.services {
+                let Some(service) = input.services.get(i) else { continue };
+                let output = outputs.get(i).copied().unwrap_or(0);
+                match service_parts.get(i).copied().flatten() {
+                    Some(p) if service.kind == ServiceKind::TransformerStation => {
+                        *ports_in.entry(p).or_default() += u64::from(TRANSFORMER_KW);
+                        *ports.entry(p).or_default() += u64::from(TRANSFORMER_KW);
+                    }
+                    // Une centrale accrochée pousse sa production dans la ligne.
+                    Some(p) => *ports.entry(p).or_default() += output,
+                    None => spare += output,
+                }
+            }
+            injected += spare;
+            let mut outside = u64::from(network.outside) * u64::from(OUTSIDE_KW);
+            let keys: Vec<u32> = ports.keys().copied().collect();
+            for (&p, &port_in) in &ports_in {
+                let short = -net.get(&p).copied().unwrap_or(0);
+                if short <= 0 {
+                    continue;
+                }
+                let want = (short as u64).min(port_in);
+                let mut got = want.min(spare);
+                spare -= got;
+                // Puis les quartiers en surplus du même réseau.
+                for &q in &keys {
+                    if got >= want {
+                        break;
+                    }
+                    if q == p {
+                        continue;
+                    }
+                    let offer = (net.get(&q).copied().unwrap_or(0).max(0) as u64).min(ports[&q]);
+                    let take = offer.min(want - got);
+                    if take > 0 {
+                        move_to(flow, net, q, -(take as i64));
+                        *ports.entry(q).or_default() -= take;
+                        transfer += take;
+                        got += take;
+                    }
+                }
+                let bought = (want - got).min(outside);
+                outside -= bought;
+                import += bought;
+                got += bought;
+                // Le transformateur sert dans les deux sens : moins de place
+                // pour céder ensuite.
+                let port = ports.entry(p).or_default();
+                *port = port.saturating_sub(got);
+                move_to(flow, net, p, got as i64);
+            }
+            ports_of.push(ports);
+            spare_of.push(spare);
+        }
+
+        // 3. Le surplus restant charge les batteries de son quartier.
+        for (id, p) in &battery_parts {
+            let extra = net.get(p).copied().unwrap_or(0);
+            let Some(battery) = self.batteries.get_mut(id) else { continue };
+            let room = ((BATTERY_KWH - battery.0) * tph / crate::power::UPDATE_TICKS).min(u64::from(BATTERY_KW)) as i64;
+            let kw = extra.min(room);
+            if kw > 0 && battery.1 == 0 {
+                battery.1 = kw;
+                move_to(flow, net, *p, -kw);
+            }
+        }
+
+        // 4. Ce qui reste encore se vend, si le réseau sort de la carte.
+        let mut export = 0u64;
+        for ((network, ports), spare) in networks.iter().zip(&ports_of).zip(spare_of) {
+            let mut room = u64::from(network.outside) * u64::from(OUTSIDE_KW);
+            if room == 0 {
+                continue;
+            }
+            let sold = spare.min(room);
+            room -= sold;
+            export += sold;
+            for (&p, port) in ports {
+                let offer = (net.get(&p).copied().unwrap_or(0).max(0) as u64).min(*port).min(room);
+                if offer > 0 {
+                    move_to(flow, net, p, -(offer as i64));
+                    room -= offer;
+                    export += offer;
+                }
+            }
+        }
+        let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
+        (self.import_kw, self.export_kw, self.transfer_kw) = (clamp(import), clamp(export), clamp(transfer));
+        injected
     }
 }
 

@@ -25,6 +25,7 @@ error-service-under-road = A service building is in the way of the road.
 error-terrain-no-effect = Nothing to change here.
 error-terrain-locked = Locked: building, its street, or map edge.
 error-insufficient-funds = Not enough money.
+error-line-length = A power line must be 16 m to 2 km long.
 error-nothing-to-undo = Nothing to undo.
 error-undo-blocked = Can't undo: something has been built there since.
 error-command-rejected = Action refused: { $reason }

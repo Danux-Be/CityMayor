@@ -586,10 +586,17 @@ mod tests {
         session.world.queue(Command::BuildDam { from, to });
         session.world.tick();
         assert_eq!(session.world.dams().len(), 1);
+        // Et une ligne haute tension qui sort de la carte.
+        let from = sim_core::Point::new(sim_core::Fixed::from_int(10), sim_core::Fixed::from_int(300));
+        let to = sim_core::Point::new(sim_core::Fixed::from_int(200), sim_core::Fixed::from_int(320));
+        session.world.queue(Command::BuildPowerLine { from, to });
+        session.world.tick();
+        assert_eq!(session.world.power_lines().len(), 1);
         let loaded = load(&session.to_save(), &mut |_| {}).unwrap();
         assert!(loaded.world.territory().unwrap().owns(4, row));
         assert_eq!(loaded.world.territory(), session.world.territory());
         assert_eq!(loaded.world.dams(), session.world.dams());
+        assert_eq!(loaded.world.power_lines(), session.world.power_lines());
         assert_eq!(loaded.world.terrain(), session.world.terrain());
         assert_eq!(loaded.world.snapshot(), session.world.snapshot());
     }

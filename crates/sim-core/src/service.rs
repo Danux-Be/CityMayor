@@ -100,6 +100,7 @@ services! {
     SolarStation, "solar_station", "service-solar-station", Electricity, 8, 8, 3_000_000;
     WindTurbine, "wind_turbine", "service-wind-turbine", Electricity, 2, 2, 800_000;
     TransformerStation, "transformer_station", "service-transformer-station", Electricity, 4, 3, 600_000;
+    BatteryStorage, "battery_storage", "service-battery-storage", Electricity, 4, 3, 1_500_000;
     WaterTower, "water_tower", "service-water-tower", Water, 2, 2, 500_000;
     GroundwaterPump, "groundwater_pump", "service-groundwater-pump", Water, 3, 3, 500_000;
     WaterPumpingStation, "water_pumping_station", "service-water-pumping-station", Water, 4, 3, 800_000;

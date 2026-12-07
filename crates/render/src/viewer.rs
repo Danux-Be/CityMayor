@@ -333,7 +333,7 @@ pub fn run() {
                 season_look,
                 adapt_fog,
                 refresh_city,
-                (trial_dam, trial_paint, stream_rivers).chain(),
+                (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines).chain(),
                 animate_traffic,
                 signal_clock,
                 animate_crowd,
@@ -841,6 +841,29 @@ fn trial_dam(mut sim: ResMut<Sim>, mut done: Local<bool>) {
     }
 }
 
+/// `CITYMAYOR_LINES` : une ligne haute tension de la première centrale vers
+/// le bord ouest de la carte, en deux portées (captures).
+fn trial_lines(mut sim: ResMut<Sim>, mut done: Local<bool>) {
+    if *done || std::env::var_os("CITYMAYOR_LINES").is_none() {
+        return;
+    }
+    *done = true;
+    if let Some((a, b, c)) = trial_line_route(&sim.world) {
+        sim.world.queue(sim_core::Command::BuildPowerLine { from: a, to: b });
+        sim.world.queue(sim_core::Command::BuildPowerLine { from: b, to: c });
+    }
+}
+
+/// Tracé de l'essai : centrale, pylône d'angle, bord ouest.
+fn trial_line_route(world: &World) -> Option<(sim_core::Point, sim_core::Point, sim_core::Point)> {
+    let plant = world.services().iter().find(|s| s.kind.power_peak_kw() > 0)?;
+    let a = plant.plot.center;
+    let m = sim_core::Fixed::from_int;
+    let b = sim_core::Point::new(a.x - m(60), a.y + m(90));
+    let c = sim_core::Point::new(sim_core::Fixed::ZERO, b.y + m(40));
+    Some((a, b, c))
+}
+
 /// `CITYMAYOR_PAINT` : peint une tache de chaque revêtement au départ (captures).
 fn trial_paint(mut sim: ResMut<Sim>, mut done: Local<bool>) {
     if *done || std::env::var_os("CITYMAYOR_PAINT").is_none() {
@@ -853,6 +876,32 @@ fn trial_paint(mut sim: ResMut<Sim>, mut done: Local<bool>) {
         let points = vec![city_ui::tools::point(at), city_ui::tools::point([at[0] + 12.0, at[1] + 8.0])];
         sim.world.queue(sim_core::Command::Paint { stroke: sim_core::PaintStroke { surface: Some(surface), radius_m: 16, points } });
     }
+}
+
+/// Lignes affichées : identifiants, révision du relief, entités.
+type ShownLines = (Vec<u32>, u32, Vec<(Entity, Handle<Mesh>)>);
+
+/// Lignes haute tension : un maillage par ligne, refait quand les lignes ou
+/// le relief changent.
+fn refresh_power_lines(sim: Res<Sim>, handles: Res<Handles>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut shown: Local<ShownLines>) {
+    let world = &sim.world;
+    let ids: Vec<u32> = world.power_lines().iter().map(|l| l.id).collect();
+    if ids == shown.0 && world.terrain_revision() == shown.1 {
+        return;
+    }
+    for (entity, handle) in shown.2.drain(..) {
+        commands.entity(entity).despawn();
+        meshes.remove(&handle);
+    }
+    let p = |q: sim_core::Point| [q.x.to_f32(), q.y.to_f32()];
+    for line in world.power_lines() {
+        let data = urban::power_line_model(world, p(line.from), p(line.to), 0.0, false);
+        let handle = meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD));
+        let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default())).id();
+        shown.2.push((entity, handle));
+    }
+    shown.0 = ids;
+    shown.1 = world.terrain_revision();
 }
 
 fn stream_rivers(sim: Res<Sim>, rivers: Option<ResMut<Rivers>>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
@@ -2110,6 +2159,8 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
                     | E::FloodDamage { .. }
                     | E::DamBuilt { .. }
                     | E::DamRemoved
+                    | E::PowerLineBuilt { .. }
+                    | E::PowerLineRemoved
                     | E::ServiceBuilt { .. }
                     | E::ServiceRemoved { .. }
                     | E::Undone { .. }
@@ -2670,6 +2721,14 @@ impl Tour {
             let start = Vec3::from(scene::start_focus(world));
             views.push(("territoire".to_owned(), start, 0.8, 0.75, 2_600.0));
             views.push(("depart".to_owned(), start, 0.8, 0.62, 420.0));
+        }
+        if std::env::var_os("CITYMAYOR_LINES").is_some() {
+            if let Some((a, b, _)) = trial_line_route(world) {
+                let (x, z) = (b.x.to_f32(), b.y.to_f32());
+                let at = Vec3::new(x, nature::ground_altitude_m(world, x, z) + 12.0, z);
+                views.push(("ligne-haute-tension".to_owned(), at, 2.4, 0.3, 140.0));
+                views.push(("ligne-de-loin".to_owned(), Vec3::new((a.x.to_f32() + x) * 0.5, at.y, (a.y.to_f32() + z) * 0.5), 0.9, 0.5, 330.0));
+            }
         }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {

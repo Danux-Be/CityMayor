@@ -20,8 +20,8 @@
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Dam, DamError, Fixed, LandError, PaintChange, PaintStroke, Point, Rect, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal,
-    Surface, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
+    BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, PaintChange, PaintStroke, Point, PowerLine, Rect, RoadSpec, SegmentId, ServiceKind,
+    ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
 };
 
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
@@ -63,6 +63,8 @@ pub enum Tool {
     Dam,
     /// Service, au bord d'une route (un clic).
     Service(ServiceKind),
+    /// Ligne haute tension, de pylône en pylône (un clic par pylône).
+    PowerLine,
 }
 
 impl Tool {
@@ -89,6 +91,13 @@ impl Tool {
             Tool::Land => "tool-hint-land",
             Tool::Paint { .. } => "tool-hint-paint",
             Tool::Service(_) => "tool-hint-service",
+            Tool::PowerLine => {
+                if step == 0 {
+                    "tool-hint-line-start"
+                } else {
+                    "tool-hint-line-end"
+                }
+            }
             Tool::Dam => {
                 if step == 0 {
                     "tool-hint-dam-start"
@@ -181,6 +190,16 @@ pub enum Ghost {
     },
     /// Barrage visé par la démolition.
     DamTarget {
+        id: u32,
+    },
+    /// Ligne haute tension tracée, et ce qu'elle donnerait.
+    PowerLine {
+        from: [f32; 2],
+        to: [f32; 2],
+        plan: Result<PowerLine, LineError>,
+    },
+    /// Ligne haute tension visée par la démolition.
+    LineTarget {
         id: u32,
     },
 }
@@ -285,6 +304,14 @@ impl ToolController {
                 Ghost::Parcel { column, row, price: world.check_parcel(column, row) }
             }
             Tool::Service(kind) => Ghost::Service { kind, plan: world.plan_service(kind, point(cursor)).map(Box::new) },
+            Tool::PowerLine => match self.points.as_slice() {
+                [from] => {
+                    let plan = world.plan_power_line(point(*from), point(cursor));
+                    let (from, to) = plan.as_ref().map_or((*from, cursor), |l| (pair(l.from), pair(l.to)));
+                    Ghost::PowerLine { from, to, plan }
+                }
+                _ => Ghost::None,
+            },
             Tool::Dam => match self.points.as_slice() {
                 [from] => Ghost::Dam { from: *from, to: cursor, plan: world.plan_dam(point(*from), point(cursor)).map(Box::new) },
                 _ => Ghost::None,
@@ -332,7 +359,10 @@ impl ToolController {
                     (Some(segment), ..) => Ghost::RoadTarget { segment },
                     (None, Some(id), _) => Ghost::DamTarget { id },
                     (None, None, Some(service)) => Ghost::ServiceTarget { id: service.id },
-                    (None, None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                    (None, None, None) => match line_under(world, cursor) {
+                        Some(id) => Ghost::LineTarget { id },
+                        None => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                    },
                 },
             },
         }
@@ -416,6 +446,15 @@ impl ToolController {
                     commands.push(Command::BuildService { kind, at: point(cursor) });
                 }
             }
+            Tool::PowerLine => match ghost {
+                // La ligne continue depuis le dernier pylône.
+                Ghost::PowerLine { from, to, plan: Ok(_) } => {
+                    commands.push(Command::BuildPowerLine { from: point(from), to: point(to) });
+                    self.points = vec![to];
+                }
+                Ghost::PowerLine { .. } => {}
+                _ => self.points = vec![cursor],
+            },
             Tool::Dam => match ghost {
                 Ghost::Dam { from, to, plan: Ok(_) } => {
                     commands.push(Command::BuildDam { from: point(from), to: point(to) });
@@ -475,6 +514,7 @@ impl ToolController {
             }
             Tool::Bulldoze => match ghost {
                 Ghost::DamTarget { id } => commands.push(Command::RemoveDam { id }),
+                Ghost::LineTarget { id } => commands.push(Command::RemovePowerLine { id }),
                 Ghost::ServiceTarget { id } => commands.push(Command::RemoveService { id }),
                 Ghost::RoadTarget { segment } => commands.push(Command::BulldozeRoad { segment }),
                 Ghost::Area { rect, .. } => commands.push(Command::BulldozeRect { rect }),
@@ -588,6 +628,26 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
 }
 
 /// Barrage sous le curseur.
+/// Ligne haute tension sous le curseur (à moins de 6 m de son axe).
+fn line_under(world: &World, p: [f32; 2]) -> Option<u32> {
+    world
+        .power_lines()
+        .iter()
+        .map(|l| {
+            let (a, b) = (pair(l.from), pair(l.to));
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz).max(1e-3)).clamp(0.0, 1.0);
+            (dist(p, [a[0] + dx * t, a[1] + dz * t]), l.id)
+        })
+        .filter(|(d, _)| *d <= 6.0)
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, id)| id)
+}
+
+fn pair(p: sim_core::Point) -> [f32; 2] {
+    [p.x.to_f32(), p.y.to_f32()]
+}
+
 fn dam_under(world: &World, p: [f32; 2]) -> Option<u32> {
     let size = world.config().tile_size_m as f32;
     let tile = world.zoning().grid().tile_at((p[0].max(0.0) / size) as u32, (p[1].max(0.0) / size) as u32)?;
@@ -660,6 +720,29 @@ mod tests {
         assert_eq!(t.step(), 1);
         assert!(t.cancel());
         assert_eq!(t.step(), 0);
+    }
+
+    #[test]
+    fn power_line_tool_chains_pylons_and_the_bulldozer_takes_them_down() {
+        let mut w = world();
+        let mut t = ToolController::default();
+        t.set_tool(Tool::PowerLine);
+        assert!(t.release(&w, Some([100.0, 100.0])).is_empty());
+        assert!(matches!(t.ghost(&w, Some([102.0, 100.0])), Ghost::PowerLine { plan: Err(LineError::Length), .. }));
+        let first = t.release(&w, Some([200.0, 100.0]));
+        assert!(matches!(first.as_slice(), [Command::BuildPowerLine { .. }]), "{first:?}");
+        // Le tracé repart du dernier pylône.
+        let Ghost::PowerLine { from, plan: Ok(_), .. } = t.ghost(&w, Some([200.0, 180.0])) else { panic!("pas de suite") };
+        assert_eq!(from, [200.0, 100.0]);
+        for c in first {
+            w.queue(c);
+        }
+        w.tick();
+        assert_eq!(w.power_lines().len(), 1);
+        t.set_tool(Tool::Bulldoze);
+        assert_eq!(t.ghost(&w, Some([150.0, 103.0])), Ghost::LineTarget { id: 0 });
+        t.press(Some([150.0, 103.0]));
+        assert_eq!(t.release(&w, Some([150.0, 103.0])), vec![Command::RemovePowerLine { id: 0 }]);
     }
 
     #[test]

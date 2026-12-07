@@ -1908,6 +1908,77 @@ fn push_service(world: &World, mesh: &mut UrbanMesh, service: &sim_core::Service
     crate::catalog::push_service(mesh, &lot, design, service_floor(world, &lot));
 }
 
+/// Points d'accroche des câbles sur un pylône (m) : le long de la ligne,
+/// hauteur, de côté.
+const CABLE_HOLDS: [[f32; 2]; 4] = [[16.0, -6.2], [16.0, 6.2], [22.0, -4.7], [22.0, 4.7]];
+
+/// Pylônes et câbles d'une ligne haute tension, de `from` à `to` (m, plan de
+/// la carte), soulevés de `lift`.
+#[must_use]
+pub fn power_line_model(world: &World, from: [f32; 2], to: [f32; 2], lift: f32, far: bool) -> UrbanMesh {
+    let mut mesh = UrbanMesh::default();
+    let (dx, dz) = (to[0] - from[0], to[1] - from[1]);
+    let len = dx.hypot(dz);
+    if len < 1.0 {
+        return mesh;
+    }
+    let along = [dx / len, dz / len];
+    let side = [-along[1], along[0]];
+    let spacing = sim_core::transmission::PYLON_SPACING_M as f32;
+    let n = (len / spacing).ceil().max(1.0) as usize;
+    let (near, distant) = crate::catalog::pylon();
+    let part = if far { distant } else { near };
+    let pylons: Vec<[f32; 3]> = (0..=n)
+        .map(|k| {
+            let t = k as f32 / n as f32;
+            let (x, z) = (from[0] + dx * t, from[1] + dz * t);
+            [x, ground_altitude_m(world, x, z).max(world_water_floor(world, x, z)) + lift, z]
+        })
+        .collect();
+    for p in &pylons {
+        crate::catalog::push_upright(&mut mesh, part, [p[0], p[2]], p[1], along);
+    }
+    // Câbles : chaînette approchée par une parabole, en rubans croisés.
+    const STEPS: usize = 10;
+    const HALF_W: f32 = 0.07;
+    for pair in pylons.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let span = ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+        let sag = span * 0.035;
+        for [h, s] in CABLE_HOLDS {
+            let at = |t: f32| {
+                let y = a[1] + (b[1] - a[1]) * t + h - 4.0 * sag * t * (1.0 - t);
+                [a[0] + (b[0] - a[0]) * t + side[0] * s, y, a[2] + (b[2] - a[2]) * t + side[1] * s]
+            };
+            for k in 0..STEPS {
+                let (p, q) = (at(k as f32 / STEPS as f32), at((k + 1) as f32 / STEPS as f32));
+                let up = [0.0, HALF_W, 0.0];
+                let flat = [side[0] * HALF_W, 0.0, side[1] * HALF_W];
+                for (off, facing) in [(up, [side[0], 0.0, side[1]]), (flat, [0.0, 1.0, 0.0])] {
+                    let quad = [sub(p, off), sub(q, off), add(q, off), add(p, off)];
+                    let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+                    mesh.polygon(&quad, &uvs, Layer::Marking, [0.16, 0.16, 0.17], facing);
+                    let back = [quad[3], quad[2], quad[1], quad[0]];
+                    mesh.polygon(&back, &uvs, Layer::Marking, [0.16, 0.16, 0.17], scale(facing, -1.0));
+                }
+            }
+        }
+    }
+    mesh
+}
+
+/// Surface de l'eau sous un point (un pylône dans une rivière reste au
+/// niveau de l'eau, pied mouillé).
+fn world_water_floor(world: &World, x: f32, z: f32) -> f32 {
+    let size = world.config().tile_size_m as f32;
+    let (tx, tz) = ((x / size).floor().max(0.0) as u32, (z / size).floor().max(0.0) as u32);
+    let w = world.terrain().width();
+    if tx >= w || tz >= world.terrain().height() {
+        return f32::MIN;
+    }
+    world.terrain().water_level_cm(sim_core::TileId::new(tz * w + tx)).map_or(f32::MIN, |cm| cm as f32 / 100.0 - 2.0)
+}
+
 /// Tuile qui dessine un service : celle de son centre.
 fn service_home(world: &World, service: &sim_core::Service) -> (u32, u32) {
     let size = world.config().tile_size_m;

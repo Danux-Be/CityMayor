@@ -188,6 +188,8 @@ pub fn encode(command: &Command) -> String {
         // Le genre est un nom : la liste peut changer d'ordre sans casser les parties.
         Command::BuildService { kind, at } => join(&format!("service-{}", kind.slug()), &point_fields(*at)),
         Command::RemoveService { id } => join("remove-service", &[i64::from(*id)]),
+        Command::BuildPowerLine { from, to } => join("power-line", &[&point_fields(*from)[..], &point_fields(*to)[..]].concat()),
+        Command::RemovePowerLine { id } => join("remove-power-line", &[i64::from(*id)]),
         Command::Undo => "undo".to_owned(),
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
     }
@@ -278,6 +280,14 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(1)?;
             Command::RemoveService { id: u32_of(f[0])? }
         }
+        "power-line" => {
+            need(4)?;
+            Command::BuildPowerLine { from: point(&f[0..2]), to: point(&f[2..4]) }
+        }
+        "remove-power-line" => {
+            need(1)?;
+            Command::RemovePowerLine { id: u32_of(f[0])? }
+        }
         service if service.starts_with("service-") => {
             need(2)?;
             let slug = &service["service-".len()..];
@@ -319,6 +329,8 @@ mod tests {
             Command::RemoveDam { id: 2 },
             Command::BuildService { kind: ServiceKind::FireStation, at: p(5, -6) },
             Command::RemoveService { id: 3 },
+            Command::BuildPowerLine { from: p(7, 8), to: p(-9, 10) },
+            Command::RemovePowerLine { id: 4 },
             Command::Undo,
         ]
     }

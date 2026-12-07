@@ -20,6 +20,7 @@ use crate::road::{Point, RoadError, RoadSpec};
 use crate::service::{ServiceError, ServiceKind};
 use crate::terraform::{TerraformError, TerrainStroke};
 use crate::territory::LandError;
+use crate::transmission::LineError;
 use crate::zoning::ZoneType;
 
 /// Rectangle inclusif de tuiles, normalisé à la construction.
@@ -105,6 +106,10 @@ pub enum Command {
     BuildService { kind: ServiceKind, at: Point },
     /// Démolit un service.
     RemoveService { id: u32 },
+    /// Ligne haute tension droite entre deux pylônes.
+    BuildPowerLine { from: Point, to: Point },
+    /// Démolit une ligne haute tension.
+    RemovePowerLine { id: u32 },
     /// Annule le dernier geste annulable (voir [`crate::history`]).
     Undo,
     /// Active ou coupe les chantiers routiers pour les routes tracées
@@ -128,6 +133,8 @@ pub enum CommandError {
     Dam(DamError),
     /// Service refusé, ou route refusée parce qu'elle en couvrirait un.
     Service(ServiceError),
+    /// Ligne haute tension refusée.
+    PowerLine(LineError),
 }
 
 impl CommandError {
@@ -143,6 +150,7 @@ impl CommandError {
             CommandError::Land(inner) => inner.message_key(),
             CommandError::Dam(inner) => inner.message_key(),
             CommandError::Service(inner) => inner.message_key(),
+            CommandError::PowerLine(inner) => inner.message_key(),
         }
     }
 }
@@ -156,6 +164,7 @@ impl core::fmt::Display for CommandError {
             CommandError::Land(inner) => write!(f, "achat refusé : {inner:?}"),
             CommandError::Dam(inner) => write!(f, "barrage refusé : {inner:?}"),
             CommandError::Service(inner) => write!(f, "service refusé : {inner:?}"),
+            CommandError::PowerLine(inner) => write!(f, "ligne refusée : {inner}"),
             CommandError::Terraform(inner) => write!(f, "terrassement refusé : {inner:?}"),
         }
     }

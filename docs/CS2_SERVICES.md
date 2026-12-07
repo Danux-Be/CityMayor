@@ -179,6 +179,44 @@ des correctifs ont changé la pollution depuis [7].
 - Batteries.
 - Vente du surplus et achat du manque par une ligne qui sort de la carte.
 
+#### Ce qui a été fait (règles 7)
+- `sim-core/src/transmission.rs` : outil « Power line », un clic par
+  pylône (la ligne repart du dernier) ; portées de 16 m à 2 km, pylône tous
+  les 60 m au plus ; 4 $ le mètre, 0,08 $ par mètre et par mois. Une
+  extrémité à moins de 12 m d'une autre s'y soude ; à moins de 32 m du bord,
+  elle est ramenée sur le bord (raccordement extérieur). Démolition au
+  bulldozer (sur l'axe de la ligne, après routes, barrages et services).
+- Une extrémité s'accroche à une installation électrique (centrale, poste
+  de transformation, batterie) si elle tombe sur son emprise ou à moins de
+  12 m. Les lignes reliées (bout à bout, ou par la même installation) font
+  un réseau haute tension.
+- Bilan, à chaque passe électrique : les quartiers (parties connexes des
+  routes) font leur compte comme au lot 1 ; puis
+  1. une batterie (nouveau service, 4 × 3 cases, 15 000 $, 1 000 $ par
+     mois ; 40 MWh, 10 MW) comble le manque de son quartier ;
+  2. sur chaque réseau haute tension, un quartier qui manque reçoit, par
+     ses postes de transformation (60 MW chacun : la capacité des câbles
+     sous les routes), d'abord la production des centrales accrochées sans
+     route, puis le surplus des autres quartiers (qui cèdent par leurs
+     transformateurs, ou par leurs centrales accrochées), puis l'extérieur
+     (100 MW par ligne qui sort de la carte) ;
+  3. le surplus restant charge les batteries de son quartier ;
+  4. ce qui reste encore se vend à l'extérieur.
+- Budget : « Electricity sold » (50 $ par MW tenu un mois) et « Electricity
+  bought » (150 $ par MW et par mois, le double d'une centrale au gaz), sur
+  la puissance moyenne du mois ; l'entretien des lignes s'ajoute à celui des
+  services.
+- Rendu : pylône en treillis (Blender, `make_services.py`, avec la
+  batterie), câbles en chaînette. `CITYMAYOR_LINES=1` (avec
+  `CITYMAYOR_TOUR`) tire une ligne de la centrale de la démo vers le bord
+  ouest et la photographie.
+- Pas encore fait : les lignes ne gênent ni les constructions ni les arbres
+  (aucune emprise au sol) ; pas de lignes souterraines ni de câbles moyenne
+  tension posés à la main ; la fiche d'une ligne ou d'une batterie (charge,
+  flux) viendra avec le lot 5.
+- Les anciennes sauvegardes (règles 1 à 6) ignorent les lignes et les
+  batteries.
+
 ### Lot 5 : fiches et alertes
 - Fiche de chaque service, comme à 53 min dans la vidéo : entretien,
   production, consommation, pollution émise.

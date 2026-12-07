@@ -240,6 +240,7 @@ enum Category {
     Terrain,
     Land,
     Dam,
+    PowerLine,
     Services,
     Paint,
     InfoViews,
@@ -252,6 +253,7 @@ impl Category {
             Self::Bulldoze => Some(Tool::Bulldoze),
             Self::Land => Some(Tool::Land),
             Self::Dam => Some(Tool::Dam),
+            Self::PowerLine => Some(Tool::PowerLine),
             _ => None,
         }
     }
@@ -596,6 +598,7 @@ fn setup_hud(
                     (Category::Paint, "tool-paint"),
                     (Category::Land, "tool-land"),
                     (Category::Dam, "tool-dam"),
+                    (Category::PowerLine, "tool-power-line"),
                     (Category::InfoViews, "tool-info-views"),
                 ] {
                     spawn_button(bar, &hud_font, t(key), Action::Category(category), 118.0);
@@ -907,6 +910,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 Category::Bulldoze => Tool::Bulldoze,
                 Category::Land => Tool::Land,
                 Category::Dam => Tool::Dam,
+                Category::PowerLine => Tool::PowerLine,
                 // Le bâtiment se choisit dans le sous-menu.
                 Category::Services => Tool::Select,
                 Category::Paint => paint_tool(tools),
@@ -1233,6 +1237,8 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     (texts.text("budget-building-upkeep"), signed(-estimate.building_upkeep_cents)),
                     (texts.text("budget-snow"), signed(-estimate.snow_clearing_cents)),
                     (texts.text("budget-services"), signed(-estimate.service_upkeep_cents)),
+                    (texts.text("budget-power-sales"), signed(estimate.power_sales_cents)),
+                    (texts.text("budget-power-purchases"), signed(-estimate.power_purchases_cents)),
                     (texts.text("budget-works"), signed(-estimate.works_cents)),
                     (texts.text("budget-net"), signed(estimate.net_cents())),
                     (texts.text("budget-last-month"), signed(last.net_cents())),
@@ -1967,6 +1973,18 @@ fn update_ghost(
                 world.services().iter().find(|s| s.id == *id).map_or_else(urban::UrbanMesh::default, |s| urban::service_model(world, s.kind, &s.plot, 0.15));
             (data, materials.bulldoze.clone())
         }
+        Some(Ghost::PowerLine { from, to, plan }) => {
+            (urban::power_line_model(world, *from, *to, 0.1, false), if plan.is_ok() { materials.valid.clone() } else { materials.invalid.clone() })
+        }
+        Some(Ghost::LineTarget { id }) => {
+            let p = |q: sim_core::Point| [q.x.to_f32(), q.y.to_f32()];
+            let data = world
+                .power_lines()
+                .iter()
+                .find(|l| l.id == *id)
+                .map_or_else(urban::UrbanMesh::default, |l| urban::power_line_model(world, p(l.from), p(l.to), 0.15, false));
+            (data, materials.bulldoze.clone())
+        }
         Some(Ghost::DamTarget { id }) => {
             let mut data = urban::UrbanMesh::default();
             if let Some(dam) = world.dams().iter().find(|d| d.id == *id) {
@@ -2119,6 +2137,29 @@ fn update_tooltip(
                 Err((error, _)) => (format!("{details}\n{}", texts.text(error.message_key())), true),
             }
         }
+        Some(Ghost::PowerLine { plan, .. }) => match plan {
+            Ok(line) => {
+                use sim_core::transmission::LineEnd;
+                let world = &sim.world;
+                let end = |p: sim_core::Point| match world.line_end(p) {
+                    LineEnd::Service(i) => world.services().get(i).map_or_else(String::new, |s| texts.text(s.kind.message_key())),
+                    LineEnd::Outside => texts.text("line-end-outside"),
+                    LineEnd::Free if world.power_lines().iter().any(|l| l.from == p || l.to == p) => texts.text("line-end-line"),
+                    LineEnd::Free => texts.text("line-end-free"),
+                };
+                let details = texts.format(
+                    "line-details",
+                    &[
+                        ("length", Arg::from(line.length_m())),
+                        ("cost", Arg::from(text::money(&texts, line.cost_cents))),
+                        ("from", Arg::from(end(line.from))),
+                        ("to", Arg::from(end(line.to))),
+                    ],
+                );
+                (details, false)
+            }
+            Err(error) => (texts.text(error.message_key()), true),
+        },
         Some(Ghost::Dam { plan, .. }) => match plan {
             Ok(dam) => {
                 let tile = sim.world.config().tile_size_m as f32;

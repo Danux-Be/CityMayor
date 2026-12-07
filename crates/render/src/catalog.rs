@@ -195,6 +195,44 @@ impl ServiceDesign {
     }
 }
 
+/// Pylône haute tension (`tools/blender/make_services.py`), près et loin :
+/// centré sur l'origine, la ligne selon X, les bras selon Z.
+///
+/// # Panics
+/// Si le `.glb` embarqué n'a pas le pylône (erreur de build).
+#[must_use]
+pub fn pylon() -> &'static (Part, Part) {
+    static PYLON: OnceLock<(Part, Part)> = OnceLock::new();
+    PYLON.get_or_init(|| {
+        let gltf = gltf::Gltf::from_slice(include_bytes!("../assets/buildings/services.glb")).unwrap_or_else(|e| panic!("services : {e}"));
+        let blob = gltf.blob.as_deref();
+        let find = |name: &str| {
+            let mesh = gltf.meshes().find(|m| m.name() == Some(name)).unwrap_or_else(|| panic!("{name} absent"));
+            read_part(&mesh, blob).unwrap_or_else(|e| panic!("{name} : {e}"))
+        };
+        (find("pylon.high_voltage"), find("pylon.high_voltage.loin"))
+    })
+}
+
+/// Pose une pièce debout en `at` (m, plan de la carte ; `floor` : altitude),
+/// son axe X selon `along` (unitaire).
+pub fn push_upright(mesh: &mut UrbanMesh, part: &Part, at: [f32; 2], floor: f32, along: [f32; 2]) {
+    let base = mesh.positions.len() as u32;
+    let side = [-along[1], along[0]];
+    let turn = |x: f32, z: f32| [along[0] * x + side[0] * z, along[1] * x + side[1] * z];
+    for p in &part.positions {
+        let q = turn(p[0], p[2]);
+        mesh.positions.push([at[0] + q[0], floor + p[1], at[1] + q[1]]);
+    }
+    for n in &part.normals {
+        let q = turn(n[0], n[2]);
+        mesh.normals.push([q[0], n[1], q[1]]);
+    }
+    mesh.uvs.extend_from_slice(&part.uvs);
+    mesh.colors.extend_from_slice(&part.colors);
+    mesh.indices.extend(part.indices.iter().map(|i| i + base));
+}
+
 /// Emplacements d'arbres : le coin de chaque petit triangle.
 fn tree_marks(mesh: &gltf::Mesh<'_>, blob: Option<&[u8]>) -> Option<Vec<[f32; 2]>> {
     let primitive = mesh.primitives().next()?;

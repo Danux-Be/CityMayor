@@ -959,6 +959,45 @@ def transformer_station():
     m.wire([(0, -1), (-x + 0.6, -1)], 2.2)
 
 
+def battery_storage():
+    m, x, y = service("battery_storage", 4, 3, "g")
+    # Deux rangées de conteneurs de batteries, onduleurs, poste et clôture.
+    for row, cy in enumerate((-8.5, -16.5)):
+        for k in range(4):
+            cx = -x + 4.5 + 6.6 * k
+            b = (cx - 2.9, cx + 2.9, cy - 1.3, cy + 1.3)
+            m.box(b, -0.6, 2.9, SANDWICH, (0.93, 0.94, 0.95), TIN, (0.85, 0.86, 0.88))
+            m.box((cx - 2.2, cx + 2.2, cy - 1.36, cy - 1.3), 0.6, 2.2, PAINT, (0.3, 0.33, 0.36), far=False)
+            for v in range(3):
+                m.box((cx - 1.8 + 1.4 * v, cx - 0.8 + 1.4 * v, cy - 0.6, cy + 0.6), 2.9, 3.3, PAINT, DARK, far=False, bottom=True)
+            if row == 0:
+                m.box((cx - 0.6, cx + 0.6, cy + 1.6, cy + 2.6), -0.6, 1.6, PAINT, (0.2, 0.42, 0.3), far=False)
+    m.transformer(x - 5, -20.5, 1.0)
+    b = (x - 8, x - 2, -4.5, -1.8)
+    m.box(b, -1, 3.0, CONCRETE, (0.88, 0.87, 0.85), FLAT)
+    m.door(x - 4.5, -1.8, 0, (0.6, 0.65, 0.7))
+    m.badge(x - 6.6, -1.7, 1.6, 0.9, BOLT)
+    m.wire([(-x + 0.6, -1), (-x + 0.6, y + 0.8), (x - 0.6, y + 0.8), (x - 0.6, -1), (x - 8.5, -1)], 2.2)
+    m.wire([(-x + 4, -1), (-x + 0.6, -1)], 2.2)
+    m.path(-x + 4, x - 8.5, -4.5, 0, GRAVEL)
+
+
+def power_pylon():
+    """Pylône haute tension en treillis, centré sur l'origine, ligne selon X
+    (lu à part par le jeu : pas un service)."""
+    m = Service("pylon.high_voltage")
+    cat.MODELS.append(m)
+    m.lattice(0, 0, 4.6, 1.3, -0.8, 24, 9, STEEL, 0.13)
+    m.lattice(0, 0, 1.3, 0.5, 24, 31, 3, STEEL, 0.1)
+    for z, half in ((18.0, 6.5), (24.0, 5.0)):
+        for s in (-1, 1):
+            m.pipe((0, -0.6, z), (0, s * half, z), 0.1, tint=STEEL, n=4, far=True)
+            m.pipe((0, 0.6, z), (0, s * half, z), 0.1, tint=STEEL, n=4, far=True)
+            m.pipe((0, s * 0.8, z - 2.2), (0, s * half, z), 0.06, tint=STEEL, n=3)
+            m.cyl(0, s * (half - 0.3), 0.18, z - 2.0, z, PAINT, (0.35, 0.5, 0.42), 6, far=False)
+    m.pipe((0, -2.5, 31), (0, 2.5, 31), 0.07, tint=STEEL, n=3, far=True)
+
+
 # --------------------------------------------------------------- eau
 
 def water_tower():
@@ -1801,7 +1840,7 @@ BUILDERS = [
     city_hall, welfare_office, central_bank,
     post_office, post_sorting, telecom_tower, radio_mast,
     lambda: coal_plant("small_coal_plant", 7, 8, 1, 0), lambda: coal_plant("coal_plant", 12, 9, 2, 1),
-    gas_plant, nuclear_plant, geothermal_plant, solar_station, wind_turbine, transformer_station,
+    gas_plant, nuclear_plant, geothermal_plant, solar_station, wind_turbine, transformer_station, battery_storage, power_pylon,
     water_tower, groundwater_pump, water_pumping_station, wastewater_plant, sewage_outlet,
     landfill, incineration_plant, recycling_center,
     bus_depot, bus_station, taxi_depot, tram_depot, subway_station, train_station, parking_hall, automated_parking,
