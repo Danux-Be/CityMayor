@@ -38,9 +38,24 @@ pub const DEMO_MAP_TILES: u32 = 256;
 /// chantier. Vit ici (sans Bevy) pour être testé.
 #[must_use]
 pub fn demo_city() -> World {
+    demo_city_with_rules(sim_core::RULES)
+}
+
+/// Ville de démo telle qu'elle était sous les règles `rules` : avant
+/// l'électricité (`POWER_RULES`), sans centrale (les anciennes sauvegardes se
+/// rejouent sur le scénario d'alors).
+#[must_use]
+pub fn demo_city_with_rules(rules: u32) -> World {
+    let powered = rules >= sim_core::POWER_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
-    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
+    // La centrale de la démo est offerte : le joueur garde son capital de
+    // départ.
+    let mut budget = sim_core::BudgetParams::default();
+    if powered {
+        budget.start_funds_cents += DEMO_PLANT.cost_cents();
+    }
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
     let mut plan = DemoPlan::default();
     let r_tiles = DEMO_ROUNDABOUT_RADIUS_M as f32 / TILE_M;
@@ -82,8 +97,12 @@ pub fn demo_city() -> World {
         plan.road(&mut world, &[a, [128.0, 90.0], b], RoadSpec::TWO_WAY);
     }
 
-    // --- chemin vers la campagne, au sud-est.
+    // --- chemin vers la campagne, au sud-est, et la centrale au gaz qui
+    // alimente la ville (≈ 43 MW une fois pleine).
     plan.road(&mut world, &[[19.0, 96.0], [11.0, 106.0], [14.0, 118.0]], RoadSpec::GRAVEL);
+    if powered {
+        world.queue(Command::BuildService { kind: DEMO_PLANT, at: Point::new(m_of(16.0), m_of(114.0)) });
+    }
 
     // --- autoroute au nord, reliée au rond-point. Le dernier tronçon à
     // l'est est laissé au chantier (`demo_road_works`).
@@ -111,6 +130,9 @@ pub fn demo_city() -> World {
     plan.zone(&mut world);
     world
 }
+
+/// Centrale de la démo (60 MW).
+const DEMO_PLANT: sim_core::ServiceKind = sim_core::ServiceKind::GasPlant;
 
 /// Mètres par tuile (démo).
 const TILE_M: f32 = sim_core::TILE_SIZE_M as f32;
@@ -431,7 +453,8 @@ pub fn start_focus(world: &World) -> [f32; 3] {
 /// (512 m), deux rues, un îlot zoné, et de la place libre au sud.
 #[must_use]
 pub fn small_block() -> World {
-    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
+    // Vérification des outils : l'électricité n'y compte pas (pas de centrale).
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, power_required: false, ..SimConfig::default() };
     // Sans fleuve : le pâté et la place libre autour restent au sec.
     let params = WorldGenParams { river: None, ..WorldGenParams::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, params, 64, 64);
@@ -478,7 +501,8 @@ pub fn service_parade() -> World {
 /// Quartier en damier, logements et commerces : des coins de rue à vérifier.
 #[must_use]
 pub fn corner_district() -> World {
-    let config = SimConfig { road_construction: false, road_access_radius_tiles: 3, ..SimConfig::default() };
+    // Vérification visuelle : l'électricité n'y compte pas (pas de centrale).
+    let config = SimConfig { road_construction: false, road_access_radius_tiles: 3, power_required: false, ..SimConfig::default() };
     let mut world = World::new(config, 11, Terrain::at_altitude(80, 80, 500));
     let at = |x: i32, y: i32| Point::new(Fixed::from_int(x), Fixed::from_int(y));
     for k in 0..5 {

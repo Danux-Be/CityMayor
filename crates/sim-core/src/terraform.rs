@@ -592,7 +592,8 @@ mod tests {
     fn town() -> World {
         let config = SimConfig { road_construction: false, building_construction: false, road_access_radius_tiles: 3, ..SimConfig::default() };
         let mut w = World::new(config, 7, Terrain::flat(64, 64));
-        w.queue(Command::BuildRoad { from: at(100, 256), to: at(400, 256), spec: RoadSpec::TWO_WAY });
+        w.queue(Command::BuildRoad { from: at(100, 256), to: at(480, 256), spec: RoadSpec::TWO_WAY });
+        w.queue(Command::BuildService { kind: crate::ServiceKind::SmallCoalPlant, at: at(445, 226) });
         w.queue(Command::ZoneRect { rect: Rect::new(12, 28, 50, 31), zone: crate::zoning::ZoneType::Residential });
         w.queue(Command::ZoneRect { rect: Rect::new(12, 32, 50, 36), zone: crate::zoning::ZoneType::Industrial });
         for _ in 0..3_000 {

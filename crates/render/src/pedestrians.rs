@@ -1887,7 +1887,7 @@ mod tests {
     #[test]
     fn the_compact_demo_city_walks_more_than_it_drives() {
         let run = |rules| {
-            let mut world = crate::scene::demo_city();
+            let mut world = crate::scene::demo_city_with_rules(rules);
             world.set_rules(rules);
             for _ in 0..crate::session::NEW_GAME_TICKS {
                 world.tick();
@@ -1899,7 +1899,8 @@ mod tests {
             let busy = saturations.iter().filter(|s| **s >= 0.75).count();
             (walkers, vehicles, jammed, busy, saturations.len())
         };
-        let (walkers, vehicles, jammed, busy, roads) = run(sim_core::RULES);
+        // Règles 3 (marche) contre 2, sur la même ville (avant l'électricité).
+        let (walkers, vehicles, jammed, busy, roads) = run(3);
         let (old_walkers, old_vehicles, old_jammed, old_busy, _) = run(2);
         eprintln!(
             "règles 3 : {walkers} à pied, {vehicles} en voiture, {jammed} routes saturées, {busy} chargées à 75 % ; règles 2 : {old_vehicles} en voiture, {old_jammed} saturées, {old_busy} chargées ; {roads} routes"

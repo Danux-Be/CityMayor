@@ -104,7 +104,8 @@ impl Overlay {
     /// Overlays dont la donnée existe réellement dans cette itération.
     #[must_use]
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic | Self::Pedestrians | Self::FloodRisk) || self.resource().is_some()
+        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic | Self::Pedestrians | Self::FloodRisk | Self::Electricity)
+            || self.resource().is_some()
     }
 
     /// Ressource naturelle que montre la vue.
@@ -158,6 +159,7 @@ mod tests {
                 Overlay::RoadAccess,
                 Overlay::Traffic,
                 Overlay::Pedestrians,
+                Overlay::Electricity,
                 Overlay::FloodRisk,
                 Overlay::FertileLand,
                 Overlay::Ore,

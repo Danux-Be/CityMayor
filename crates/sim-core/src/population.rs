@@ -43,6 +43,8 @@ pub struct Census {
     pub unemployed: u32,
     /// Bonheur lissé, dans `[0, 1]`.
     pub happiness: Fixed,
+    /// Part des habitants sans électricité, `[0, 1]` (règles 4 et plus).
+    pub unpowered_share: Fixed,
 }
 
 impl Default for Census {
@@ -58,6 +60,7 @@ impl Default for Census {
             employed: 0,
             unemployed: 0,
             happiness: Fixed::HALF,
+            unpowered_share: Fixed::ZERO,
         }
     }
 }
@@ -67,6 +70,18 @@ impl Census {
     /// incrémentalement (le coût du tick ne dépend plus du nombre de bâtiments).
     #[must_use]
     pub fn recompute(buildings: &Buildings, labor_participation: Fixed, previous_happiness: Fixed, happiness_smoothing: Fixed) -> Self {
+        Self::recompute_with(buildings, labor_participation, previous_happiness, happiness_smoothing, Fixed::ZERO)
+    }
+
+    /// [`Self::recompute`], avec la part des habitants privés de courant.
+    #[must_use]
+    pub fn recompute_with(
+        buildings: &Buildings,
+        labor_participation: Fixed,
+        previous_happiness: Fixed,
+        happiness_smoothing: Fixed,
+        unpowered_share: Fixed,
+    ) -> Self {
         let BuildingTotals { housing_capacity, population, occupied_households: households, commercial_jobs, industrial_jobs } = buildings.totals();
 
         let jobs = commercial_jobs.saturating_add(industrial_jobs);
@@ -85,6 +100,7 @@ impl Census {
             employed,
             unemployed: labor_force - employed,
             happiness: previous_happiness,
+            unpowered_share: unpowered_share.clamp01(),
         };
 
         let target = census.happiness_target();
@@ -108,7 +124,11 @@ impl Census {
     pub fn happiness_target(&self) -> Fixed {
         let employment_term = Fixed::ONE - self.unemployment_ratio();
         let housing_term = (self.vacancy_ratio().mul(Fixed::from_int(2))).clamp01();
-        (Fixed::from_permille(300) + employment_term.mul(Fixed::from_permille(400)) + housing_term.mul(Fixed::from_permille(300))).clamp01()
+        let base = (Fixed::from_permille(300) + employment_term.mul(Fixed::from_permille(400)) + housing_term.mul(Fixed::from_permille(300))).clamp01();
+        // Électricité : jusqu'à −0,35 quand personne n'a de courant, sans
+        // descendre sous le plancher.
+        let floor = Fixed::from_permille(300);
+        if self.unpowered_share > Fixed::ZERO && base > floor { (base - self.unpowered_share.mul(Fixed::from_permille(350))).max(floor) } else { base }
     }
 
     /// Part des actifs sans emploi, `[0, 1]`.
@@ -156,6 +176,18 @@ mod tests {
         b.spawn(TileId::new(2), BuildingKind::Shop, 4).unwrap();
         b.spawn(TileId::new(3), BuildingKind::Factory, 6).unwrap();
         b
+    }
+
+    #[test]
+    fn a_city_without_power_is_unhappier_but_not_below_the_floor() {
+        let mut b = Buildings::new(4);
+        let id = b.spawn(TileId::new(0), BuildingKind::Household, 100).unwrap();
+        b.set_occupants(id, 50);
+        let lit = Census::recompute_with(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE, Fixed::ZERO);
+        let dark = Census::recompute_with(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE, Fixed::ONE);
+        assert!(dark.happiness_target() < lit.happiness_target());
+        assert!(dark.happiness_target() >= Fixed::from_permille(300));
+        assert_eq!(Census::recompute(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE).happiness_target(), lit.happiness_target());
     }
 
     #[test]

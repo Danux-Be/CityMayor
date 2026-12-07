@@ -45,7 +45,8 @@ des correctifs ont changé la pollution depuis [7].
 
 - **55 bâtiments de services** posables (`sim-core/src/service.rs`), dont
   7 centrales, un poste de transformation, château d'eau, pompes (surface et
-  nappe), station d'épuration et sortie d'égout ; aucun n'a d'effet.
+  nappe), station d'épuration et sortie d'égout ; avant le lot 1, aucun
+  n'avait d'effet.
 - **Nappes** (`Resource::Groundwater`) qui attendent le réseau d'eau.
 - **Eau** par tuile (`water.rs`), saisons, température, pluie et neige
   (`climate.rs`).
@@ -71,6 +72,29 @@ des correctifs ont changé la pollution depuis [7].
   et finit abandonné après un délai.
 - Entretien des centrales au budget.
 - Vue « Électricité » : production, consommation, bâtiments coupés.
+
+#### Ce qui a été fait (règles 4)
+- `sim-core/src/power.rs` : un bilan par composante connexe des routes
+  ouvertes, recalculé toutes les 100 ticks (20 après une commande ou un
+  bâtiment terminé).
+- Production maximale : petite centrale à charbon 25 MW, charbon 80 MW, gaz
+  60 MW, nucléaire 400 MW, géothermie 40 MW, solaire 20 MW (de 20 % à 6 h à
+  100 % de 9 h à 16 h, rien la nuit), éolienne 4 MW (vent de 20 à 120 %,
+  tiré de l'heure par un hachage, sans toucher au hasard du monde).
+- Consommation : 1 kW par habitant, 1 kW par emploi de commerce, 2 kW par
+  emploi d'industrie, 2 kW par tuile de service.
+- Manque : les services d'abord, puis les bâtiments dans l'ordre des tuiles ;
+  les mêmes sont coupés à chaque partie.
+- Effets : un logement sans courant ne reçoit plus d'habitants ; le bonheur
+  perd jusqu'à 0,35 × la part d'habitants sans courant (sans passer sous
+  0,30) ; l'entretien des centrales s'ajoute au budget (ligne « Power plant
+  upkeep »).
+- Vue « Électricité » : vert alimenté, rouge coupé ; la légende donne les MW
+  demandés et produits.
+- Pas encore fait : l'abandon après une longue coupure (avec les niveaux de
+  bâtiments), et la ligne de courant sur la fiche d'un bâtiment (lot 5).
+- Les anciennes sauvegardes (règles 1 à 3) se rejouent sans électricité ; la
+  ville de démo d'alors, sans centrale.
 
 ### Lot 2 : eau et égouts
 - Pompes : en surface sur une tuile d'eau, ou sur une nappe. Le château d'eau

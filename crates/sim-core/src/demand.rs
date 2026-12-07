@@ -165,6 +165,7 @@ mod tests {
             employed: (population / 2).min(jobs),
             unemployed: (population / 2).saturating_sub(jobs),
             happiness,
+            unpowered_share: Fixed::ZERO,
         }
     }
 
