@@ -3,6 +3,6 @@
 The vehicle models are derived from two packs by **comrade1280**, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
 
 - [Generic passenger car pack](https://sketchfab.com/3d-models/20f9af9b8a404d5cb022ac6fe87f21f5): citadine, compacte, berline, break, coupe, monospace, suv, tout_terrain, pickup, sportive
-- [Generic civil service vehicles pack](https://sketchfab.com/3d-models/8ff2a13f30914932a70c7950cfa58465): taxi, fourgon, and the cab and chassis of camion
+- [Generic civil service vehicles pack](https://sketchfab.com/3d-models/8ff2a13f30914932a70c7950cfa58465): taxi, fourgon, ambulance, police, pompiers (fire truck), benne (garbage truck), bus_scolaire, bus, voirie (road service truck), and the cab and chassis of camion
 
-Changes made by `tools/blender/make_vehicles.py`: real-world scale, hidden faces, decals and dark headlight covers removed, wheels split out, three levels of detail, one baked texture per vehicle with repaintable bodywork. The box body of camion is new and uses [box_profile_metal_sheet](https://polyhaven.com/a/box_profile_metal_sheet) from Poly Haven (CC0).
+Changes made by `tools/blender/make_vehicles.py`: real-world scale, hidden faces, decals and dark headlight covers removed, wheels split out (dual rear wheels included), three levels of detail, one baked texture per vehicle with repaintable bodywork. The box body of camion is new and uses [box_profile_metal_sheet](https://polyhaven.com/a/box_profile_metal_sheet) from Poly Haven (CC0).

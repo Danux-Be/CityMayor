@@ -55,7 +55,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let tag = mesh_functions::get_tag(vertex_in.instance_index);
     let hub = vertex.color;
     if (hub.w > 0.5) {
-        let roll = f32((tag >> 19u) & 127u) / 128.0 * 6.2831853;
+        let roll = f32((tag >> 20u) & 63u) / 64.0 * 6.2831853;
         var steer = 0.0;
         if (hub.w > 1.5) {
             steer = (f32((tag >> 26u) & 31u) - 16.0) / 15.0 * 0.6;
@@ -102,7 +102,7 @@ fn fragment(
     @else
     let tag = 0u;
 
-    let layer = i32((tag >> 15u) & 15u);
+    let layer = i32((tag >> 15u) & 31u);
     let texel = textureSample(layers, layers_sampler, in.uv, layer).rgb;
     let mask = textureSample(masks, masks_sampler, in.uv, layer).rgb;
     let paint = to_linear(vec3<f32>(f32(tag & 31u), f32((tag >> 5u) & 31u), f32((tag >> 10u) & 31u)) / 31.0);

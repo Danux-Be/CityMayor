@@ -82,6 +82,9 @@ pub struct SimConfig {
     /// Pollution de l'air, du sol et bruit (règles [`POLLUTION_RULES`] et
     /// plus). `false` : air pur, sol sain, silence.
     pub pollution: bool,
+    /// Les déchets s'entassent s'ils ne sont pas ramassés (règles
+    /// [`GARBAGE_RULES`] et plus). `false` : rien ne s'entasse.
+    pub garbage_required: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -146,6 +149,7 @@ impl Default for SimConfig {
             power_required: true,
             water_required: true,
             pollution: true,
+            garbage_required: true,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -375,6 +379,7 @@ pub struct World {
     power: crate::power::PowerGrid,
     /// Bilan de l'eau et des égouts (règles [`WATER_RULES`] et plus).
     water: crate::waterworks::WaterGrid,
+    garbage: crate::garbage::Garbage,
     /// Pollution (règles [`POLLUTION_RULES`] et plus).
     pollution: crate::pollution::Pollution,
 }
@@ -401,7 +406,10 @@ pub struct World {
 /// 7. Haute tension : lignes posées à la main entre quartiers, centrales et
 ///    bord de la carte ; postes de transformation bornés ; batteries ; achat
 ///    et vente d'électricité à l'extérieur.
-pub const RULES: u32 = 7;
+/// 8. Déchets : chaque bâtiment en produit ; décharges, incinération et
+///    recyclage les ramassent par la route dans la limite de leurs bennes ;
+///    un logement qui déborde rend ses habitants moins heureux.
+pub const RULES: u32 = 8;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -415,6 +423,9 @@ pub const POLLUTION_RULES: u32 = 6;
 /// Première version des règles où la haute tension, les batteries et les
 /// échanges avec l'extérieur comptent.
 pub const TRANSMISSION_RULES: u32 = 7;
+
+/// Première version des règles où les déchets comptent.
+pub const GARBAGE_RULES: u32 = 8;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -496,6 +507,7 @@ impl World {
             events: Vec::new(),
             power: crate::power::PowerGrid::default(),
             water: crate::waterworks::WaterGrid::default(),
+            garbage: crate::garbage::Garbage::default(),
             pollution: crate::pollution::Pollution::default(),
         }
     }
@@ -679,7 +691,8 @@ impl World {
         let power_upkeep: i64 = if self.rules >= POWER_RULES { self.services.iter().map(|s| s.kind.upkeep_cents()).sum() } else { 0 };
         let water_upkeep: i64 = if self.rules >= WATER_RULES { self.services.iter().map(|s| s.kind.water_upkeep_cents()).sum() } else { 0 };
         let line_upkeep: i64 = if self.rules >= TRANSMISSION_RULES { self.power_lines.iter().map(PowerLine::upkeep_cents).sum() } else { 0 };
-        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep;
+        let garbage_upkeep: i64 = if self.rules >= GARBAGE_RULES { self.services.iter().map(|s| s.kind.garbage_upkeep_cents()).sum() } else { 0 };
+        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep;
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -737,6 +750,7 @@ impl World {
             Overlay::FloodRisk => self.has_rivers(),
             Overlay::Electricity => self.power_on(),
             Overlay::Water | Overlay::Sewage => self.water_on(),
+            Overlay::Garbage => self.garbage_on(),
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => self.pollution_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
@@ -799,6 +813,7 @@ impl World {
             self.power.mark_dirty();
             self.water.mark_dirty();
             self.pollution.mark_dirty();
+            self.garbage.mark_dirty();
         }
         self.apply_commands();
         self.open_finished_roads();
@@ -839,7 +854,8 @@ impl World {
         let unpowered = self.step_power();
         let (dry, undrained, polluted) = self.step_water();
         let exposure = self.step_pollution();
-        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure };
+        let garbage = self.step_garbage();
+        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage };
         self.census =
             Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, shortfalls);
         self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
@@ -1183,6 +1199,43 @@ impl World {
     /// Bilan de l'eau, quand il est dû. Renvoie les parts des habitants sans
     /// eau, sans égouts, et servis en eau polluée (nulles avant les règles
     /// [`WATER_RULES`]).
+    fn garbage_on(&self) -> bool {
+        self.rules >= GARBAGE_RULES && self.config.garbage_required
+    }
+
+    /// Tournée des bennes ; part des habitants dont le logement déborde.
+    fn step_garbage(&mut self) -> Fixed {
+        if !self.garbage_on() {
+            return Fixed::ZERO;
+        }
+        if self.garbage.due(self.tick) {
+            let powered: Vec<bool> = (0..self.services.len()).map(|i| !self.power_on() || self.power.service_powered(i)).collect();
+            let input = crate::garbage::GarbageInputs {
+                roads: &self.roads,
+                lots: &self.lots,
+                buildings: &self.buildings,
+                services: &self.services,
+                powered: &powered,
+                ticks_per_day: self.config.ticks_per_day,
+                now: self.tick,
+            };
+            self.garbage.update(&input);
+        }
+        self.garbage.piled_share(self.buildings.totals().population)
+    }
+
+    /// Collecte des déchets (règles [`GARBAGE_RULES`] et plus).
+    #[must_use]
+    pub fn garbage(&self) -> Option<&crate::garbage::Garbage> {
+        self.garbage_on().then_some(&self.garbage)
+    }
+
+    /// Route devant la façade du service d'indice `index` : segment et point.
+    #[must_use]
+    pub fn service_road(&self, index: usize) -> Option<(crate::ids::SegmentId, crate::road::Point)> {
+        crate::garbage::service_road(&self.roads, self.services.get(index)?)
+    }
+
     fn step_water(&mut self) -> (Fixed, Fixed, Fixed) {
         if !self.water_on() {
             return (Fixed::ZERO, Fixed::ZERO, Fixed::ZERO);
@@ -1960,6 +2013,12 @@ impl World {
                     }
                 })
             }
+            // Déchets : part du seuil de débordement (1 : déborde).
+            Overlay::Garbage => {
+                let id = self.buildings.at(tile)?;
+                let b = self.buildings.get(id).filter(|b| b.complete && self.garbage_on())?;
+                Some(self.garbage.fill(id.index(), b))
+            }
             // Pollution : air, sol, bruit (règles de la pollution).
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => {
                 if !self.pollution_on() {
@@ -2610,6 +2669,71 @@ mod tests {
         }
         assert!(flagged, "personne d'enfumé");
         assert!(world.alerts().iter().all(|a| a.at.is_none() || a.buildings > 0));
+    }
+
+    #[test]
+    fn garbage_piles_up_without_trucks_and_a_landfill_clears_it() {
+        use crate::alerts::{AlertKind, Problem};
+        let mut dirty = smog_town(RULES, &[]);
+        let mut served = smog_town(RULES, &[(ServiceKind::Landfill, 45)]);
+        let three_days = 3 * dirty.config().ticks_per_day as u32;
+        live(&mut dirty, three_days);
+        live(&mut served, three_days);
+        assert!(dirty.census().population > 0 && served.census().population > 0);
+
+        // Sans benne : tout déborde, alerte et bonheur en baisse.
+        let g = dirty.garbage().unwrap();
+        assert!(g.produced_kg_day > 0 && g.capacity_kg_day == 0);
+        assert!(g.piled_residents > 0 && dirty.census().garbage_share > Fixed::ZERO);
+        let piled = dirty.troubled_buildings().into_iter().filter(|(_, p)| p.contains(Problem::Garbage)).count();
+        assert!(piled > 0);
+        assert!(dirty.alerts().iter().any(|a| a.kind == AlertKind::Problem(Problem::Garbage) && a.residents > 0 && a.at.is_some()));
+        let clean = Census { garbage_share: Fixed::ZERO, ..*dirty.census() };
+        assert!(dirty.census().happiness_target() < clean.happiness_target());
+        let (tile, _) = dirty.troubled_buildings()[0];
+        assert_eq!(dirty.overlay_cell(Overlay::Garbage, tile), Some(Fixed::ONE));
+
+        // Une décharge au bout de la rue : tout est ramassé.
+        let g = served.garbage().unwrap();
+        assert_eq!(g.piled_residents, 0);
+        assert!(g.capacity_kg_day >= g.produced_kg_day);
+        assert!(g.rate_kg_day(0) > 0 && g.stored_kg(served.services()[0].id) > 0);
+        let home = served.buildings().iter().find(|(_, b)| b.is_household() && b.complete).map(|(id, _)| id.index()).unwrap();
+        assert_eq!(g.served_by(home), Some(0));
+        assert!(served.alerts().iter().all(|a| a.kind != AlertKind::Problem(Problem::Garbage)));
+        assert!(served.nature_budget().service_upkeep_cents >= ServiceKind::Landfill.garbage_upkeep_cents());
+
+        // Pleine, la décharge ne reçoit plus rien.
+        let id = served.services()[0].id;
+        served.garbage.fill_landfill(id, ServiceKind::Landfill.landfill_capacity_kg());
+        live(&mut served, three_days);
+        let g = served.garbage().unwrap();
+        assert_eq!((g.full_landfills, g.rate_kg_day(0)), (1, 0));
+        assert!(g.piled_residents > 0);
+        assert!(served.alerts().iter().any(|a| a.kind == AlertKind::LandfillFull { count: 1 }));
+    }
+
+    #[test]
+    fn an_incinerator_without_power_collects_nothing() {
+        let mut config = SimConfig { road_construction: false, building_construction: false, water_required: false, ..SimConfig::default() };
+        config.budget.start_funds_cents = 100_000_000;
+        let mut world = World::new(config, 9, Terrain::flat(64, 48));
+        world.queue(Command::BuildRoad { from: tile_point(1, 20), to: tile_point(62, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::BuildService { kind: ServiceKind::IncinerationPlant, at: tile_point(45, 16) });
+        live(&mut world, 2 * crate::garbage::ROUND_TICKS as u32);
+        assert_eq!(world.services().len(), 1);
+        assert!(world.service_problems(0).contains(crate::alerts::Problem::NoPower));
+        assert_eq!(world.garbage().unwrap().capacity_kg_day, 0);
+    }
+
+    #[test]
+    fn old_saves_ignore_garbage() {
+        let mut world = smog_town(GARBAGE_RULES - 1, &[]);
+        let three_days = 3 * world.config().ticks_per_day as u32;
+        live(&mut world, three_days);
+        assert!(world.garbage().is_none() && !world.has_overlay(Overlay::Garbage));
+        assert_eq!(world.census().garbage_share, Fixed::ZERO);
+        assert!(world.troubled_buildings().iter().all(|(_, p)| !p.contains(crate::alerts::Problem::Garbage)));
     }
 
     #[test]

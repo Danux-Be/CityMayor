@@ -66,6 +66,7 @@ impl Plugin for HudPlugin {
             "electricity" => Some(Overlay::Electricity),
             "water" => Some(Overlay::Water),
             "sewage" => Some(Overlay::Sewage),
+            "garbage" => Some(Overlay::Garbage),
             "noise" => Some(Overlay::Noise),
             "pollution" | "air" => Some(Overlay::Pollution),
             "ground" => Some(Overlay::GroundPollution),
@@ -1396,6 +1397,17 @@ fn utility_rows(world: &World, tile: TileId, texts: &Texts) -> Vec<(String, Stri
         rows.push((texts.text("info-water"), texts.text(tap)));
         rows.push((texts.text("info-sewage"), state(Problem::NoSewage)));
     }
+    if let Some(garbage) = world.garbage() {
+        let key = if problems.contains(Problem::Garbage) {
+            "info-garbage-piled"
+        } else if world.buildings().at(tile).and_then(|id| garbage.served_by(id.index())).is_some() {
+            "info-garbage-collected"
+        } else {
+            "info-garbage-waiting"
+        };
+        let kg = garbage.waiting_at_kg(tile.index());
+        rows.push((texts.text("info-garbage"), texts.format(key, &[("kg", Arg::from(text::number(texts, kg as i64)))])));
+    }
     if world.pollution().is_some() {
         let exposure = world.exposure_at(tile).to_f32();
         rows.push((texts.text("info-pollution"), texts.format("info-percent", &[("percent", Arg::from((exposure * 100.0).round()))])));
@@ -1411,12 +1423,12 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
     let per_month = |cents: i64| texts.format("info-per-month", &[("value", Arg::from(text::money(texts, cents)))]);
     let mw = |kw: u64| (kw as f64 / 100.0).round() / 10.0;
     let mut rows = vec![(texts.text("info-type"), texts.text(kind.group().message_key()))];
-    let consumes = kind.power_demand_kw() > 0 || (kind.group() == ServiceGroup::Water && kind.water_needs_power());
+    let consumes = kind.power_demand_kw() > 0 || (kind.group() == ServiceGroup::Water && kind.water_needs_power()) || kind.garbage_needs_power();
     if consumes && world.power().is_some() {
         let key = if world.service_problems(index).contains(sim_core::Problem::NoPower) { "info-unpowered" } else { "info-powered" };
         rows.push((texts.text("info-status"), texts.text(key)));
     }
-    let upkeep = kind.upkeep_cents() + kind.water_upkeep_cents();
+    let upkeep = kind.upkeep_cents() + kind.water_upkeep_cents() + kind.garbage_upkeep_cents();
     if upkeep > 0 {
         rows.push((texts.text("info-upkeep"), per_month(upkeep)));
     }
@@ -1462,6 +1474,17 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
             texts.text("info-air-emission"),
             texts.format("info-air-value", &[("percent", Arg::from(f64::from(air) / 10.0)), ("meters", Arg::from(meters))]),
         ));
+    }
+    if kind.garbage_trucks() > 0 {
+        let t = |kg: u64| Arg::from((kg as f64 / 100.0).round() / 10.0);
+        let rate = world.garbage().map_or(0, |g| g.rate_kg_day(index));
+        rows.push((texts.text("info-trucks"), kind.garbage_trucks().to_string()));
+        rows.push((texts.text("info-garbage-collection"), texts.format("info-tonnes-day-value", &[("now", t(rate)), ("peak", t(kind.collect_kg_day()))])));
+        let room = kind.landfill_capacity_kg();
+        if room > 0 {
+            let stored = world.garbage().map_or(0, |g| g.stored_kg(id));
+            rows.push((texts.text("info-landfill"), texts.format("info-tonnes-value", &[("now", t(stored)), ("peak", t(room))])));
+        }
     }
     let ground = kind.ground_emission();
     if ground > 0 {
@@ -1509,6 +1532,7 @@ fn alerts_content(tools: &Tools, board: &AlertBoard, world: &World, texts: &Text
                 AlertKind::PowerShortage { missing_kw } => texts.format("info-mw", &[("value", Arg::from((f64::from(missing_kw) / 100.0).round() / 10.0))]),
                 AlertKind::WaterShortage { missing_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(missing_l)))]),
                 AlertKind::SewageOverflow { untreated_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(untreated_l)))]),
+                AlertKind::LandfillFull { count } => count.to_string(),
                 AlertKind::Deficit { net_cents } => text::money(texts, net_cents),
             };
             (texts.text(a.message_key()), value)
@@ -1572,6 +1596,7 @@ const fn problem_look(problem: sim_core::Problem) -> (usize, usize) {
         Problem::NoWater => (6, 0),
         Problem::PollutedWater => (6, 1),
         Problem::NoSewage => (7, 0),
+        Problem::Garbage => (7, 2),
         Problem::Pollution => (14, 0),
     }
 }
@@ -1602,7 +1627,8 @@ fn problem_icons(
         )
         .expect("pictogrammes illisibles");
         let atlas = images.add(atlas);
-        for tint in [Color::WHITE, Color::srgb(0.72, 0.55, 0.32)] {
+        // Blanc, brun (eau polluée), vert (déchets).
+        for tint in [Color::WHITE, Color::srgb(0.72, 0.55, 0.32), Color::srgb(0.45, 0.9, 0.4)] {
             state.materials.push(materials.add(StandardMaterial {
                 base_color: tint,
                 base_color_texture: Some(atlas.clone()),
@@ -1687,10 +1713,19 @@ fn problem_icons(
 /// Relève les alertes de temps en temps (le parcours des bâtiments coûte).
 fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMut<Tools>, mut inspected: Local<bool>) {
     let world = &sim.world;
-    // `CITYMAYOR_PANEL=service` : fiche de la première centrale (captures).
-    if !*inspected && std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "service") {
+    // `CITYMAYOR_PANEL=service` : fiche de la première centrale (captures) ;
+    // `CITYMAYOR_PANEL=landfill` : fiche de la première décharge.
+    if !*inspected && world.current_tick().raw() > 0 {
+        let panel = std::env::var("CITYMAYOR_PANEL").unwrap_or_default();
+        let wanted = |s: &&sim_core::Service| match panel.as_str() {
+            "service" => s.kind.power_peak_kw() > 0,
+            "landfill" => s.kind.garbage_trucks() > 0,
+            _ => false,
+        };
         *inspected = true;
-        tools.selected = world.services().iter().find(|s| s.kind.power_peak_kw() > 0).map(|s| Selected::Service(s.id));
+        if let Some(s) = world.services().iter().find(wanted) {
+            tools.selected = Some(Selected::Service(s.id));
+        }
     }
     let now = world.current_tick().raw();
     if board.at_tick.is_some_and(|t| now.saturating_sub(t) < ALERT_REFRESH_TICKS && now >= t) {
@@ -1735,6 +1770,8 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
         }
         // Bruit : calme (transparent) → rose vif.
         Overlay::Noise => [[0.9, 0.4, 0.8, 0.0], [0.95, 0.55, 0.85, 0.35], [0.95, 0.4, 0.75, 0.5], [0.9, 0.25, 0.6, 0.62], [0.8, 0.1, 0.45, 0.75]],
+        // Déchets : ramassés (vert) → débordent (rouge).
+        Overlay::Garbage => [[0.3, 0.85, 0.4, 0.45], [0.65, 0.85, 0.3, 0.5], [0.98, 0.8, 0.2, 0.55], [0.98, 0.5, 0.15, 0.6], [0.85, 0.15, 0.12, 0.65]],
         // Crue : sec (transparent) → profond.
         Overlay::FloodRisk => [[0.35, 0.75, 1.0, 0.0], [0.35, 0.75, 1.0, 0.45], [0.25, 0.55, 1.0, 0.55], [0.25, 0.35, 0.95, 0.62], [0.35, 0.15, 0.8, 0.7]],
         // Ressources : rien (transparent) → riche.
@@ -1860,6 +1897,7 @@ fn update_panels(
         Overlay::Electricity => ("legend-power-off", "legend-power-on"),
         Overlay::Water => ("legend-water-dry", "legend-water-clean"),
         Overlay::Sewage => ("legend-sewage-off", "legend-sewage-on"),
+        Overlay::Garbage => ("legend-garbage-collected", "legend-garbage-piled"),
         Overlay::Pollution | Overlay::GroundPollution => ("legend-pollution-clean", "legend-pollution-heavy"),
         Overlay::Noise => ("legend-noise-quiet", "legend-noise-loud"),
         _ => ("legend-low", "legend-high"),
@@ -1884,6 +1922,17 @@ fn update_panels(
                     } else {
                         texts.format("legend-sewage-balance", &[("capacity", m3(w.sewage_capacity_l)), ("untreated", m3(w.untreated_l))])
                     }
+                },
+            ),
+            // Déchets : production, collecte possible, en attente (t).
+            0 if overlay == Overlay::Garbage => sim.world.garbage().map_or_else(
+                || texts.text(overlay.message_key()),
+                |g| {
+                    let t = |kg: u64| Arg::from((kg as f64 / 100.0).round() / 10.0);
+                    texts.format(
+                        "legend-garbage-balance",
+                        &[("produced", t(g.produced_kg_day)), ("capacity", t(g.capacity_kg_day)), ("waiting", t(g.waiting_kg))],
+                    )
                 },
             ),
             0 => texts.text(overlay.message_key()),

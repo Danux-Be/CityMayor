@@ -1627,6 +1627,13 @@ fn vehicle_layers() -> (Image, Image) {
         "taxi",
         "fourgon",
         "camion",
+        "ambulance",
+        "police",
+        "pompiers",
+        "benne",
+        "bus_scolaire",
+        "bus",
+        "voirie",
     );
     const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
         "_masque.jpg",
@@ -1643,6 +1650,13 @@ fn vehicle_layers() -> (Image, Image) {
         "taxi",
         "fourgon",
         "camion",
+        "ambulance",
+        "police",
+        "pompiers",
+        "benne",
+        "bus_scolaire",
+        "bus",
+        "voirie",
     );
     (
         texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
@@ -2746,6 +2760,17 @@ impl Tour {
                 views.push(("ligne-de-loin".to_owned(), Vec3::new((a.x.to_f32() + x) * 0.5, at.y, (a.y.to_f32() + z) * 0.5), 0.9, 0.5, 330.0));
             }
         }
+        // `CITYMAYOR_GARBAGE` : l'entrée de la première décharge, où passent
+        // les bennes.
+        if std::env::var_os("CITYMAYOR_GARBAGE").is_some() {
+            if let Some((_, face)) = (0..world.services().len()).find(|i| world.services()[*i].kind.garbage_trucks() > 0).and_then(|i| world.service_road(i)) {
+                let (x, z) = (face.x.to_f32(), face.y.to_f32());
+                let at = Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+                views.push(("decharge".to_owned(), at, 0.8, 0.45, 90.0));
+                views.push(("decharge-de-loin".to_owned(), at, 2.2, 0.75, 320.0));
+                views.push(("benne".to_owned(), at, 0.6, 0.35, 22.0));
+            }
+        }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
                 let (x, z) = ((a.x.to_f32() + b.x.to_f32()) * 0.5, (a.y.to_f32() + b.y.to_f32()) * 0.5);
@@ -2839,7 +2864,14 @@ const TOUR_VIEWS: [(&str, f32, f32, f32, f32, f32); 10] = [
     ("aplomb", 0.0, 0.0, 0.0, 1.45, 3_200.0),
 ];
 
-fn tour_step(mut commands: Commands, time: Res<Time>, mut tour: ResMut<Tour>, mut cameras: Query<&mut OrbitCamera>, mut exit: MessageWriter<AppExit>) {
+fn tour_step(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut tour: ResMut<Tour>,
+    mut cameras: Query<&mut OrbitCamera>,
+    mut exit: MessageWriter<AppExit>,
+    cars: Option<Res<Cars>>,
+) {
     if !tour.active {
         return;
     }
@@ -2869,6 +2901,15 @@ fn tour_step(mut commands: Commands, time: Res<Time>, mut tour: ResMut<Tour>, mu
         for mut camera in &mut cameras {
             // Saut direct : pas d'interpolation entre deux vues du tour.
             camera.look_at(focus, yaw, pitch, distance);
+        }
+    }
+    // Vue « benne » : la caméra suit la première benne à ordures.
+    if name == "benne" {
+        let truck = cars.as_ref().and_then(|c| c.view.vehicles().iter().find(|v| v.model == vehicles::GARBAGE_TRUCK).map(vehicles::Vehicle::front));
+        if let Some([x, y, z]) = truck {
+            for mut camera in &mut cameras {
+                camera.look_at(Vec3::new(x, y, z), yaw, pitch, distance);
+            }
         }
     }
     if tour.elapsed > 2.5 && !tour.shot_taken && !bench_mode() {

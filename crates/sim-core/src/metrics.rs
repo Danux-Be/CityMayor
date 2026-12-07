@@ -78,6 +78,8 @@ pub enum Overlay {
     Water,
     /// Évacuation des eaux usées.
     Sewage,
+    /// Déchets en attente de ramassage.
+    Garbage,
     /// Profondeur à la pire crue possible.
     FloodRisk,
     FertileLand,
@@ -87,7 +89,7 @@ pub enum Overlay {
 }
 
 impl Overlay {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Zone,
         Self::LandValue,
         Self::RoadAccess,
@@ -101,6 +103,7 @@ impl Overlay {
         Self::Electricity,
         Self::Water,
         Self::Sewage,
+        Self::Garbage,
         Self::FloodRisk,
         Self::FertileLand,
         Self::Ore,
@@ -122,6 +125,7 @@ impl Overlay {
                 | Self::Electricity
                 | Self::Water
                 | Self::Sewage
+                | Self::Garbage
                 | Self::Noise
                 | Self::Pollution
                 | Self::GroundPollution
@@ -157,6 +161,7 @@ impl Overlay {
             Self::Electricity => "overlay-electricity",
             Self::Water => "overlay-water",
             Self::Sewage => "overlay-sewage",
+            Self::Garbage => "overlay-garbage",
             Self::FloodRisk => "overlay-flood-risk",
             Self::FertileLand => Resource::Fertile.message_key(),
             Self::Ore => Resource::Ore.message_key(),
@@ -187,6 +192,7 @@ mod tests {
                 Overlay::Electricity,
                 Overlay::Water,
                 Overlay::Sewage,
+                Overlay::Garbage,
                 Overlay::FloodRisk,
                 Overlay::FertileLand,
                 Overlay::Ore,

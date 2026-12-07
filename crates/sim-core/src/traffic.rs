@@ -345,7 +345,7 @@ fn walk_share_permille(lead_s: i64) -> u64 {
 }
 
 /// Temps de parcours d'un segment (ms).
-fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
+pub(crate) fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
     let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
     // t (ms) = 3,6 × longueur (mm) / vitesse (km/h).
     let millimeters = (seg.length_m.raw().max(0) as u64 * 1000) >> crate::fixed::FRAC_BITS;
@@ -358,15 +358,22 @@ fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
 pub fn route(network: &RoadNetwork, lots: &LotLayer, buildings: &Buildings, home: BuildingId, work: BuildingId, now: Tick) -> Option<Vec<(SegmentId, bool)>> {
     let from_lot = lots.at(buildings.get(home)?.tile)?;
     let to_lot = lots.at(buildings.get(work)?.tile)?;
-    let (from_seg, to_seg) = (network.segment(from_lot.segment)?, network.segment(to_lot.segment)?);
+    route_between(network, from_lot.segment, (to_lot.segment, to_lot.center), now)
+}
+
+/// Itinéraire d'une route à une autre (`to` : segment d'arrivée et point
+/// visé, pour l'heuristique) : un service et un bâtiment, par exemple.
+pub fn route_between(network: &RoadNetwork, from: SegmentId, to: (SegmentId, Point), now: Tick) -> Option<Vec<(SegmentId, bool)>> {
+    let (to, target) = to;
+    let (from_seg, to_seg) = (network.segment(from)?, network.segment(to)?);
     if !from_seg.is_open(now) || !to_seg.is_open(now) {
         return None;
     }
-    if from_lot.segment == to_lot.segment {
-        return Some(vec![(from_lot.segment, from_seg.spec.forward_lanes > 0)]);
+    if from == to {
+        return Some(vec![(from, from_seg.spec.forward_lanes > 0)]);
     }
     // Départs : les bouts du segment de départ atteignables depuis la parcelle.
-    let half = travel_ms(network, from_lot.segment) / 2;
+    let half = travel_ms(network, from) / 2;
     let mut starts: Vec<(NodeId, bool)> = Vec::new();
     if from_seg.spec.forward_lanes > 0 {
         starts.push((from_seg.b, true));
@@ -382,7 +389,6 @@ pub fn route(network: &RoadNetwork, lots: &LotLayer, buildings: &Buildings, home
     if to_seg.spec.backward_lanes > 0 {
         goals.insert(to_seg.b.raw(), false);
     }
-    let target = to_lot.center;
     // Borne inférieure admissible : la distance à vol d'oiseau à 120 km/h
     // (30 ms par mètre).
     let heuristic = |n: NodeId| -> u64 {
@@ -416,7 +422,7 @@ pub fn route(network: &RoadNetwork, lots: &LotLayer, buildings: &Buildings, home
         }
         for edge in network.neighbors(node) {
             let Some(seg) = network.segment(edge.segment) else { continue };
-            if !seg.is_open(now) || edge.segment == to_lot.segment {
+            if !seg.is_open(now) || edge.segment == to {
                 continue;
             }
             let cost = g + travel_ms(network, edge.segment);
@@ -429,13 +435,13 @@ pub fn route(network: &RoadNetwork, lots: &LotLayer, buildings: &Buildings, home
         }
     }
     let end = reached?;
-    let mut path = vec![(to_lot.segment, goals[&end.raw()])];
+    let mut path = vec![(to, goals[&end.raw()])];
     let mut cur = end;
     while let Some(&(prev, seg, forward)) = came.get(&cur.raw()) {
         path.push((seg, forward));
         cur = prev;
     }
-    path.push((from_lot.segment, starts.iter().find(|(n, _)| *n == cur).is_none_or(|(_, f)| *f)));
+    path.push((from, starts.iter().find(|(n, _)| *n == cur).is_none_or(|(_, f)| *f)));
     path.reverse();
     Some(path)
 }
