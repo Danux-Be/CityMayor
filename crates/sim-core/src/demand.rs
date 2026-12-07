@@ -166,6 +166,9 @@ mod tests {
             unemployed: (population / 2).saturating_sub(jobs),
             happiness,
             unpowered_share: Fixed::ZERO,
+            dry_share: Fixed::ZERO,
+            undrained_share: Fixed::ZERO,
+            polluted_share: Fixed::ZERO,
         }
     }
 

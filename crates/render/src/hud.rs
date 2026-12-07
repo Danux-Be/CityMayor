@@ -64,6 +64,8 @@ impl Plugin for HudPlugin {
             "oil" => Some(Overlay::Oil),
             "groundwater" => Some(Overlay::Groundwater),
             "electricity" => Some(Overlay::Electricity),
+            "water" => Some(Overlay::Water),
+            "sewage" => Some(Overlay::Sewage),
             _ => None,
         });
         let mut tools = Tools { overlay, ..Tools::default() };
@@ -1422,6 +1424,8 @@ fn update_panels(
         Overlay::Pedestrians => ("legend-walk-few", "legend-walk-many"),
         Overlay::FloodRisk => ("legend-flood-none", "legend-flood-deep"),
         Overlay::Electricity => ("legend-power-off", "legend-power-on"),
+        Overlay::Water => ("legend-water-dry", "legend-water-clean"),
+        Overlay::Sewage => ("legend-sewage-off", "legend-sewage-on"),
         _ => ("legend-low", "legend-high"),
     };
     for (lt, mut text) in &mut legend_texts {
@@ -1432,6 +1436,18 @@ fn update_panels(
                 |p| {
                     let mw = |kw: u32| Arg::from((f64::from(kw) / 100.0).round() / 10.0);
                     texts.format("legend-power-balance", &[("demand", mw(p.demand_kw)), ("supply", mw(p.supply_kw))])
+                },
+            ),
+            // Eau et égouts : les volumes de la ville (m³ par jour).
+            0 if matches!(overlay, Overlay::Water | Overlay::Sewage) => sim.world.water().map_or_else(
+                || texts.text(overlay.message_key()),
+                |w| {
+                    let m3 = |l: u64| Arg::from((l as f64 / 1_000.0).round());
+                    if overlay == Overlay::Water {
+                        texts.format("legend-water-balance", &[("demand", m3(w.demand_l)), ("supply", m3(w.supply_l)), ("polluted", m3(w.polluted_supply_l))])
+                    } else {
+                        texts.format("legend-sewage-balance", &[("capacity", m3(w.sewage_capacity_l)), ("untreated", m3(w.untreated_l))])
+                    }
                 },
             ),
             0 => texts.text(overlay.message_key()),

@@ -45,6 +45,21 @@ pub struct Census {
     pub happiness: Fixed,
     /// Part des habitants sans électricité, `[0, 1]` (règles 4 et plus).
     pub unpowered_share: Fixed,
+    /// Part des habitants sans eau, `[0, 1]` (règles 5 et plus).
+    pub dry_share: Fixed,
+    /// Part des habitants sans égouts, `[0, 1]` (règles 5 et plus).
+    pub undrained_share: Fixed,
+    /// Part des habitants servis en eau polluée, `[0, 1]` (règles 5 et plus).
+    pub polluted_share: Fixed,
+}
+
+/// Parts des habitants privés d'un service de réseau, `[0, 1]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shortfalls {
+    pub unpowered: Fixed,
+    pub dry: Fixed,
+    pub undrained: Fixed,
+    pub polluted: Fixed,
 }
 
 impl Default for Census {
@@ -61,6 +76,9 @@ impl Default for Census {
             unemployed: 0,
             happiness: Fixed::HALF,
             unpowered_share: Fixed::ZERO,
+            dry_share: Fixed::ZERO,
+            undrained_share: Fixed::ZERO,
+            polluted_share: Fixed::ZERO,
         }
     }
 }
@@ -70,17 +88,18 @@ impl Census {
     /// incrémentalement (le coût du tick ne dépend plus du nombre de bâtiments).
     #[must_use]
     pub fn recompute(buildings: &Buildings, labor_participation: Fixed, previous_happiness: Fixed, happiness_smoothing: Fixed) -> Self {
-        Self::recompute_with(buildings, labor_participation, previous_happiness, happiness_smoothing, Fixed::ZERO)
+        Self::recompute_with(buildings, labor_participation, previous_happiness, happiness_smoothing, Shortfalls::default())
     }
 
-    /// [`Self::recompute`], avec la part des habitants privés de courant.
+    /// [`Self::recompute`], avec les parts des habitants privés de courant,
+    /// d'eau ou d'égouts.
     #[must_use]
     pub fn recompute_with(
         buildings: &Buildings,
         labor_participation: Fixed,
         previous_happiness: Fixed,
         happiness_smoothing: Fixed,
-        unpowered_share: Fixed,
+        shortfalls: Shortfalls,
     ) -> Self {
         let BuildingTotals { housing_capacity, population, occupied_households: households, commercial_jobs, industrial_jobs } = buildings.totals();
 
@@ -100,7 +119,10 @@ impl Census {
             employed,
             unemployed: labor_force - employed,
             happiness: previous_happiness,
-            unpowered_share: unpowered_share.clamp01(),
+            unpowered_share: shortfalls.unpowered.clamp01(),
+            dry_share: shortfalls.dry.clamp01(),
+            undrained_share: shortfalls.undrained.clamp01(),
+            polluted_share: shortfalls.polluted.clamp01(),
         };
 
         let target = census.happiness_target();
@@ -125,10 +147,14 @@ impl Census {
         let employment_term = Fixed::ONE - self.unemployment_ratio();
         let housing_term = (self.vacancy_ratio().mul(Fixed::from_int(2))).clamp01();
         let base = (Fixed::from_permille(300) + employment_term.mul(Fixed::from_permille(400)) + housing_term.mul(Fixed::from_permille(300))).clamp01();
-        // Électricité : jusqu'à −0,35 quand personne n'a de courant, sans
-        // descendre sous le plancher.
+        // Réseaux, sans descendre sous le plancher : électricité jusqu'à
+        // −0,35, eau −0,30, égouts −0,15, eau polluée −0,20.
         let floor = Fixed::from_permille(300);
-        if self.unpowered_share > Fixed::ZERO && base > floor { (base - self.unpowered_share.mul(Fixed::from_permille(350))).max(floor) } else { base }
+        let penalty = self.unpowered_share.mul(Fixed::from_permille(350))
+            + self.dry_share.mul(Fixed::from_permille(300))
+            + self.undrained_share.mul(Fixed::from_permille(150))
+            + self.polluted_share.mul(Fixed::from_permille(200));
+        if penalty > Fixed::ZERO && base > floor { (base - penalty).max(floor) } else { base }
     }
 
     /// Part des actifs sans emploi, `[0, 1]`.
@@ -183,11 +209,28 @@ mod tests {
         let mut b = Buildings::new(4);
         let id = b.spawn(TileId::new(0), BuildingKind::Household, 100).unwrap();
         b.set_occupants(id, 50);
-        let lit = Census::recompute_with(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE, Fixed::ZERO);
-        let dark = Census::recompute_with(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE, Fixed::ONE);
-        assert!(dark.happiness_target() < lit.happiness_target());
-        assert!(dark.happiness_target() >= Fixed::from_permille(300));
-        assert_eq!(Census::recompute(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE).happiness_target(), lit.happiness_target());
+        let with = |s: Shortfalls| Census::recompute_with(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE, s).happiness_target();
+        let lit = with(Shortfalls::default());
+        let dark = with(Shortfalls { unpowered: Fixed::ONE, ..Shortfalls::default() });
+        assert!(dark < lit);
+        assert!(dark >= Fixed::from_permille(300));
+        assert_eq!(Census::recompute(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE).happiness_target(), lit);
+    }
+
+    #[test]
+    fn dry_taps_hurt_more_than_dirty_water_and_drains_least() {
+        let mut b = Buildings::new(4);
+        let id = b.spawn(TileId::new(0), BuildingKind::Household, 100).unwrap();
+        b.set_occupants(id, 50);
+        let with = |s: Shortfalls| Census::recompute_with(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::ONE, s).happiness_target();
+        let all = Fixed::ONE;
+        let fine = with(Shortfalls::default());
+        let dry = with(Shortfalls { dry: all, ..Shortfalls::default() });
+        let dirty = with(Shortfalls { polluted: all, ..Shortfalls::default() });
+        let undrained = with(Shortfalls { undrained: all, ..Shortfalls::default() });
+        assert!(dry < dirty && dirty < undrained && undrained < fine, "{dry:?} {dirty:?} {undrained:?} {fine:?}");
+        let worst = with(Shortfalls { unpowered: all, dry: all, undrained: all, polluted: all });
+        assert_eq!(worst, Fixed::from_permille(300), "jamais sous le plancher");
     }
 
     #[test]

@@ -540,8 +540,8 @@ mod tests {
     }
 
     #[test]
-    fn demo_saves_from_before_electricity_still_load() {
-        for rules in [sim_core::POWER_RULES - 1, sim_core::RULES] {
+    fn demo_saves_from_before_electricity_and_water_still_load() {
+        for rules in [sim_core::POWER_RULES - 1, sim_core::WATER_RULES - 1, sim_core::RULES] {
             let mut world = scenario_with_rules("demo", rules).unwrap();
             world.set_rules(rules);
             let skip = world.journal().len();
@@ -551,7 +551,8 @@ mod tests {
             let loaded = load(&make_save(&world, "demo", skip, "Old demo"), &mut |_| {}).unwrap();
             assert_eq!(loaded.world.rules(), rules);
             assert_eq!(loaded.world.snapshot(), world.snapshot(), "règles {rules}");
-            assert_eq!(loaded.world.services().len(), usize::from(rules >= sim_core::POWER_RULES));
+            let expected = usize::from(rules >= sim_core::POWER_RULES) + 3 * usize::from(rules >= sim_core::WATER_RULES);
+            assert_eq!(loaded.world.services().len(), expected, "règles {rules}");
         }
     }
 

@@ -200,10 +200,13 @@ pub enum ServiceError {
     InsufficientFunds,
     /// Une route passerait sur un service.
     UnderRoad,
+    /// Station de pompage ou sortie d'égout loin de l'eau (règles 5 et plus).
+    NoShore,
 }
 
 impl ServiceError {
-    pub const ALL: [Self; 7] = [Self::NoRoad, Self::NotOwned, Self::Blocked, Self::Water, Self::TooSteep, Self::InsufficientFunds, Self::UnderRoad];
+    pub const ALL: [Self; 8] =
+        [Self::NoRoad, Self::NotOwned, Self::Blocked, Self::Water, Self::TooSteep, Self::InsufficientFunds, Self::UnderRoad, Self::NoShore];
 
     #[must_use]
     pub const fn message_key(self) -> &'static str {
@@ -215,6 +218,7 @@ impl ServiceError {
             Self::TooSteep => "error-service-too-steep",
             Self::InsufficientFunds => "error-insufficient-funds",
             Self::UnderRoad => "error-service-under-road",
+            Self::NoShore => "error-service-no-shore",
         }
     }
 }
@@ -421,6 +425,10 @@ impl World {
                 return refuse(ServiceError::Water);
             }
         }
+        // Station de pompage, sortie d'égout : au bord de l'eau.
+        if kind.needs_shore() && self.rules() >= crate::WATER_RULES && self.shore_level_cm(&plot).is_none() {
+            return refuse(ServiceError::NoShore);
+        }
         let half_tile = Fixed::from_ratio(size, 2);
         let taken = |tile: TileId| match self.lots().at(tile) {
             Some(lot) => Plot::of_lot(lot).overlaps(&plot),
@@ -495,7 +503,9 @@ mod tests {
 
     /// Une rue droite d'ouest en est, à y = 256.
     fn world() -> World {
-        let config = SimConfig { road_construction: false, building_construction: false, road_access_radius_tiles: 3, ..SimConfig::default() };
+        // L'eau n'est pas le sujet ici (voir `tests/vertical_slice.rs`).
+        let config =
+            SimConfig { road_construction: false, building_construction: false, road_access_radius_tiles: 3, water_required: false, ..SimConfig::default() };
         let mut w = World::new(config, 3, Terrain::at_altitude(64, 64, 500));
         w.queue(Command::BuildRoad { from: at(40, 256), to: at(470, 256), spec: RoadSpec::TWO_WAY });
         w.tick();
