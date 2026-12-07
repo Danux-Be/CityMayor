@@ -78,6 +78,9 @@ pub struct SimConfig {
     /// Les bâtiments ont besoin d'eau et d'égouts (règles [`WATER_RULES`]
     /// et plus). `false` : tout est desservi.
     pub water_required: bool,
+    /// Pollution de l'air, du sol et bruit (règles [`POLLUTION_RULES`] et
+    /// plus). `false` : air pur, sol sain, silence.
+    pub pollution: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -141,6 +144,7 @@ impl Default for SimConfig {
             building_construction: true,
             power_required: true,
             water_required: true,
+            pollution: true,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -364,6 +368,8 @@ pub struct World {
     power: crate::power::PowerGrid,
     /// Bilan de l'eau et des égouts (règles [`WATER_RULES`] et plus).
     water: crate::waterworks::WaterGrid,
+    /// Pollution (règles [`POLLUTION_RULES`] et plus).
+    pollution: crate::pollution::Pollution,
 }
 
 /// Version des règles de la simulation. À augmenter quand une commande
@@ -382,13 +388,19 @@ pub struct World {
 ///    logement n'accueille plus personne ; sans eau, sans égouts ou avec une
 ///    eau polluée, le bonheur baisse ; station de pompage et sortie d'égout
 ///    au bord de l'eau ; entretien mensuel.
-pub const RULES: u32 = 5;
+/// 6. Pollution : air (sous le vent, lavé par la pluie), sol (cumulé chaque
+///    mois) et bruit ; le bonheur et la valeur foncière baissent avec
+///    l'exposition ; un sol pollué gâte les terres fertiles et la nappe.
+pub const RULES: u32 = 6;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
 
 /// Première version des règles où l'eau et les égouts comptent.
 pub const WATER_RULES: u32 = 5;
+
+/// Première version des règles où la pollution compte.
+pub const POLLUTION_RULES: u32 = 6;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -468,6 +480,7 @@ impl World {
             events: Vec::new(),
             power: crate::power::PowerGrid::default(),
             water: crate::waterworks::WaterGrid::default(),
+            pollution: crate::pollution::Pollution::default(),
         }
     }
 
@@ -667,7 +680,17 @@ impl World {
     #[must_use]
     pub fn industrial_resource(&self, tile: TileId) -> Option<(Resource, Fixed)> {
         let (x, y) = self.zoning.grid().xy(tile)?;
-        self.resources.as_ref()?.best_industrial(x, y)
+        let resources = self.resources.as_ref()?;
+        if !self.pollution_on() {
+            return resources.best_industrial(x, y);
+        }
+        // Un sol pollué gâte les terres fertiles.
+        let spoil = Fixed::ONE - self.pollution.ground_at(x, y);
+        Resource::INDUSTRIAL
+            .into_iter()
+            .map(|r| (r, if r == Resource::Fertile { resources.richness(r, x, y).mul(spoil) } else { resources.richness(r, x, y) }))
+            .filter(|(_, v)| *v > Fixed::ZERO)
+            .max_by_key(|(_, v)| *v)
     }
 
     #[must_use]
@@ -688,6 +711,7 @@ impl World {
             Overlay::FloodRisk => self.has_rivers(),
             Overlay::Electricity => self.power_on(),
             Overlay::Water | Overlay::Sewage => self.water_on(),
+            Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => self.pollution_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
         }
@@ -748,6 +772,7 @@ impl World {
             // Routes, services ou démolitions : le réseau électrique a pu changer.
             self.power.mark_dirty();
             self.water.mark_dirty();
+            self.pollution.mark_dirty();
         }
         self.apply_commands();
         self.open_finished_roads();
@@ -761,7 +786,19 @@ impl World {
         self.refresh_road_access();
 
         let land_value_budget = self.config.land_value_budget_per_tick;
-        self.land_value.update(&self.zoning, &self.road_access, land_value_budget);
+        if self.pollution_on() {
+            // Décote : jusqu'à −0,4 pour l'air, la moitié du sol et du bruit.
+            let (pollution, grid, traffic, buildings, paint) = (&self.pollution, self.zoning.grid(), &self.traffic_tiles, &self.buildings, &self.paint);
+            let penalty = |tile: TileId| {
+                grid.xy(tile).map_or(Fixed::ZERO, |(x, y)| {
+                    let noise = pollution.noise_at(x, y, traffic, buildings, paint);
+                    (pollution.air_at(x, y) + (pollution.ground_at(x, y) + noise).mul(Fixed::HALF)).clamp01().mul(Fixed::from_permille(400))
+                })
+            };
+            self.land_value.update_with(&self.zoning, &self.road_access, land_value_budget, penalty);
+        } else {
+            self.land_value.update(&self.zoning, &self.road_access, land_value_budget);
+        }
 
         self.step_flood();
         self.move_population();
@@ -775,7 +812,8 @@ impl World {
 
         let unpowered = self.step_power();
         let (dry, undrained, polluted) = self.step_water();
-        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted };
+        let exposure = self.step_pollution();
+        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure };
         self.census =
             Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, shortfalls);
         self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
@@ -989,6 +1027,42 @@ impl World {
         self.power.unpowered_share(self.buildings.totals().population)
     }
 
+    /// La pollution compte-t-elle ?
+    fn pollution_on(&self) -> bool {
+        self.rules >= POLLUTION_RULES && self.config.pollution
+    }
+
+    /// Bilan de pollution, quand il est dû. Renvoie l'exposition moyenne des
+    /// habitants (nulle avant les règles [`POLLUTION_RULES`]).
+    fn step_pollution(&mut self) -> Fixed {
+        if !self.pollution_on() {
+            return Fixed::ZERO;
+        }
+        if self.pollution.due(self.tick) {
+            let input = crate::pollution::PollutionInputs {
+                buildings: &self.buildings,
+                services: &self.services,
+                tiles: (self.zoning.width(), self.zoning.height()),
+                tile_size_m: self.config.tile_size_m,
+                now: self.tick,
+                day: self.calendar.day(self.tick),
+                month: self.calendar.month(self.tick),
+                raining: self.climate.is_some_and(|c| c.precipitation_mm() > 0),
+                traffic: &self.traffic_tiles,
+                paint: &self.paint,
+            };
+            self.pollution.update(&input);
+        }
+        self.pollution.exposure
+    }
+
+    /// Pollution de la ville (règles [`POLLUTION_RULES`] et plus, si elle est
+    /// active).
+    #[must_use]
+    pub fn pollution(&self) -> Option<&crate::pollution::Pollution> {
+        self.pollution_on().then_some(&self.pollution)
+    }
+
     /// L'eau et les égouts comptent-ils ?
     fn water_on(&self) -> bool {
         self.rules >= WATER_RULES && self.config.water_required
@@ -1023,7 +1097,13 @@ impl World {
         let powered = !self.power_on() || self.power.service_powered(index);
         let shore_cm = if kind.needs_shore() { self.shore_level_cm(&service.plot) } else { None };
         let aquifer = if kind.draws_groundwater() { self.aquifer_under(&service.plot) } else { Fixed::ZERO };
-        crate::waterworks::WaterSite { shore_cm, aquifer, powered }
+        // Nappe sous un sol pollué (règles de la pollution).
+        let fouled = kind.draws_groundwater() && self.pollution_on() && {
+            let size = self.config.tile_size_m;
+            let (x, y) = (service.plot.center.x.floor_to_int().div_euclid(size), service.plot.center.y.floor_to_int().div_euclid(size));
+            self.pollution.ground_permille(x.max(0) as u32, y.max(0) as u32) > crate::pollution::GROUND_FOULS_WATER
+        };
+        crate::waterworks::WaterSite { shore_cm, aquifer, powered, fouled }
     }
 
     /// Niveau de l'eau de surface la plus haute à portée d'une emprise (cm).
@@ -1768,6 +1848,18 @@ impl World {
                     }
                 })
             }
+            // Pollution : air, sol, bruit (règles de la pollution).
+            Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => {
+                if !self.pollution_on() {
+                    return None;
+                }
+                let (x, y) = self.zoning.grid().xy(tile)?;
+                Some(match overlay {
+                    Overlay::Pollution => self.pollution.air_at(x, y),
+                    Overlay::GroundPollution => self.pollution.ground_at(x, y),
+                    _ => self.pollution.noise_at(x, y, &self.traffic_tiles, &self.buildings, &self.paint),
+                })
+            }
             // Profondeur à la pire crue : pleine échelle à 1,5 m.
             Overlay::FloodRisk => {
                 let ground = *self.water_ground.get(tile.index())?;
@@ -1844,9 +1936,9 @@ mod tests {
     use crate::dam::DamError;
 
     /// Scénarios instantanés : les chantiers ont leurs propres tests.
-    /// L'eau a ses propres essais (`tests/vertical_slice.rs`).
+    /// L'eau et la pollution ont leurs propres essais (plus bas).
     fn config() -> SimConfig {
-        SimConfig { road_construction: false, building_construction: false, water_required: false, ..SimConfig::default() }
+        SimConfig { road_construction: false, building_construction: false, water_required: false, pollution: false, ..SimConfig::default() }
     }
 
     /// Vallée en V de 64 × 64 tuiles : une rivière descend vers l'est, 20 cm
@@ -2223,5 +2315,100 @@ mod tests {
         let (water, snapshot) = run();
         assert!(snapshot.population > 0 && water.supply_l > 0, "{water:?}");
         assert_eq!(run(), (water, snapshot));
+    }
+
+    /// Rue de 64 × 48 tuiles, logements au sud ; pollution seule (courant et
+    /// eau offerts). `kinds` : services posés au nord de la rue, à leur
+    /// colonne.
+    fn smog_town(rules: u32, kinds: &[(ServiceKind, i32)]) -> World {
+        let config = SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
+        let mut world = World::new(config, 9, Terrain::flat(64, 48));
+        world.set_rules(rules);
+        world.queue(Command::BuildRoad { from: tile_point(1, 20), to: tile_point(62, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::ZoneRect { rect: Rect::new(4, 21, 34, 24), zone: ZoneType::Residential });
+        world.tick();
+        for (kind, x) in kinds {
+            world.queue(Command::BuildService { kind: *kind, at: tile_point(*x, 16) });
+            world.tick();
+        }
+        assert_eq!(world.services().len(), kinds.len(), "services non posés");
+        world
+    }
+
+    fn tile_of(world: &World, p: Point) -> (u32, u32) {
+        let size = world.config().tile_size_m;
+        (p.x.floor_to_int().div_euclid(size) as u32, p.y.floor_to_int().div_euclid(size) as u32)
+    }
+
+    #[test]
+    fn smoke_drifts_over_homes_and_makes_them_unhappier_and_cheaper() {
+        let mut clean = smog_town(RULES, &[]);
+        let mut smoky = smog_town(RULES, &[(ServiceKind::SmallCoalPlant, 20)]);
+        live(&mut clean, 4_000);
+        live(&mut smoky, 4_000);
+        assert!(clean.census().population > 0 && smoky.census().population > 0);
+        let p = smoky.pollution().unwrap();
+        let (x, y) = tile_of(&smoky, smoky.services()[0].plot.center);
+        assert!(p.air_at(x, y) > Fixed::ZERO || p.air_at(x + 16, y) > Fixed::ZERO, "pas de fumée");
+        assert!(smoky.census().pollution_exposure > clean.census().pollution_exposure);
+        // Même ville sans son exposition : plus heureuse.
+        let breathing = Census { pollution_exposure: Fixed::ZERO, ..*smoky.census() };
+        assert!(smoky.census().happiness_target() < breathing.happiness_target());
+        assert!(smoky.land_value.average() < clean.land_value.average());
+        assert!(smoky.has_overlay(Overlay::Pollution) && smoky.overlay_cell(Overlay::Noise, TileId::new(20 * 64 + 10)).is_some());
+    }
+
+    #[test]
+    fn a_landfill_soils_the_ground_month_after_month_and_it_slowly_heals() {
+        let mut w = smog_town(RULES, &[(ServiceKind::Landfill, 45)]);
+        let (x, y) = tile_of(&w, w.services()[0].plot.center);
+        let month = w.config().ticks_per_day * w.config().days_per_month;
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            live(&mut w, month as u32);
+            seen.push(w.pollution().unwrap().ground_permille(x, y));
+        }
+        assert!(seen[0] < seen[1] && seen[1] < seen[2], "{seen:?}");
+        let id = w.services()[0].id;
+        w.queue(Command::RemoveService { id });
+        live(&mut w, month as u32 + 200);
+        let healed = w.pollution().unwrap().ground_permille(x, y);
+        // Le bilan passe toutes les 100 ticks : un ou deux changements de
+        // mois vus depuis le retrait, à 10 ‰ chacun.
+        let recovery = crate::pollution::GROUND_RECOVERY_PER_MONTH;
+        assert!(healed < seen[2] && (seen[2] - healed) % recovery == 0 && seen[2] - healed <= 2 * recovery, "{seen:?} -> {healed}");
+    }
+
+    #[test]
+    fn a_pump_next_to_a_landfill_ends_up_with_foul_water() {
+        let mut w = smog_town(RULES, &[(ServiceKind::Landfill, 45), (ServiceKind::GroundwaterPump, 53)]);
+        w.config.water_required = true;
+        let month = (w.config().ticks_per_day * w.config().days_per_month) as u32;
+        live(&mut w, 200);
+        assert!(!w.water().unwrap().intake_polluted(1), "propre au début");
+        live(&mut w, 6 * month);
+        assert!(w.water().unwrap().intake_polluted(1), "sol {}", {
+            let (x, y) = tile_of(&w, w.services()[1].plot.center);
+            w.pollution().unwrap().ground_permille(x, y)
+        });
+    }
+
+    #[test]
+    fn old_saves_breathe_clean_air() {
+        let mut old = smog_town(POLLUTION_RULES - 1, &[(ServiceKind::SmallCoalPlant, 20)]);
+        live(&mut old, 2_000);
+        assert!(old.pollution().is_none());
+        assert!(!old.has_overlay(Overlay::Pollution) && old.overlay_cell(Overlay::Pollution, TileId::new(0)).is_none());
+        assert_eq!(old.census().pollution_exposure, Fixed::ZERO);
+    }
+
+    #[test]
+    fn pollution_is_deterministic() {
+        let run = || {
+            let mut w = smog_town(RULES, &[(ServiceKind::SmallCoalPlant, 20), (ServiceKind::Landfill, 45)]);
+            live(&mut w, 40_000);
+            (w.pollution().unwrap().clone(), w.snapshot())
+        };
+        assert_eq!(run(), run());
     }
 }

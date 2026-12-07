@@ -66,6 +66,9 @@ impl Plugin for HudPlugin {
             "electricity" => Some(Overlay::Electricity),
             "water" => Some(Overlay::Water),
             "sewage" => Some(Overlay::Sewage),
+            "noise" => Some(Overlay::Noise),
+            "pollution" | "air" => Some(Overlay::Pollution),
+            "ground" => Some(Overlay::GroundPollution),
             _ => None,
         });
         let mut tools = Tools { overlay, ..Tools::default() };
@@ -1302,6 +1305,14 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
         Overlay::Traffic => [[0.2, 0.8, 0.35, 0.6], [0.6, 0.85, 0.25, 0.6], [0.98, 0.85, 0.2, 0.65], [0.98, 0.5, 0.15, 0.7], [0.9, 0.15, 0.12, 0.75]],
         // Piétons : peu (bleu pâle) → beaucoup (violet), seulement sur les rues.
         Overlay::Pedestrians => [[0.55, 0.8, 1.0, 0.45], [0.4, 0.65, 1.0, 0.55], [0.45, 0.45, 1.0, 0.62], [0.65, 0.3, 0.95, 0.7], [0.85, 0.2, 0.8, 0.78]],
+        // Air : pur (transparent) → gris-brun épais.
+        Overlay::Pollution => [[0.6, 0.55, 0.45, 0.0], [0.62, 0.55, 0.4, 0.35], [0.55, 0.45, 0.3, 0.5], [0.45, 0.35, 0.25, 0.62], [0.3, 0.22, 0.15, 0.75]],
+        // Sol : sain (transparent) → brun-noir.
+        Overlay::GroundPollution => {
+            [[0.5, 0.35, 0.15, 0.0], [0.6, 0.42, 0.15, 0.4], [0.5, 0.32, 0.12, 0.55], [0.38, 0.24, 0.1, 0.65], [0.22, 0.14, 0.06, 0.78]]
+        }
+        // Bruit : calme (transparent) → rose vif.
+        Overlay::Noise => [[0.9, 0.4, 0.8, 0.0], [0.95, 0.55, 0.85, 0.35], [0.95, 0.4, 0.75, 0.5], [0.9, 0.25, 0.6, 0.62], [0.8, 0.1, 0.45, 0.75]],
         // Crue : sec (transparent) → profond.
         Overlay::FloodRisk => [[0.35, 0.75, 1.0, 0.0], [0.35, 0.75, 1.0, 0.45], [0.25, 0.55, 1.0, 0.55], [0.25, 0.35, 0.95, 0.62], [0.35, 0.15, 0.8, 0.7]],
         // Ressources : rien (transparent) → riche.
@@ -1426,6 +1437,8 @@ fn update_panels(
         Overlay::Electricity => ("legend-power-off", "legend-power-on"),
         Overlay::Water => ("legend-water-dry", "legend-water-clean"),
         Overlay::Sewage => ("legend-sewage-off", "legend-sewage-on"),
+        Overlay::Pollution | Overlay::GroundPollution => ("legend-pollution-clean", "legend-pollution-heavy"),
+        Overlay::Noise => ("legend-noise-quiet", "legend-noise-loud"),
         _ => ("legend-low", "legend-high"),
     };
     for (lt, mut text) in &mut legend_texts {

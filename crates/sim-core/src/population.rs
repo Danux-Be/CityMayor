@@ -51,6 +51,8 @@ pub struct Census {
     pub undrained_share: Fixed,
     /// Part des habitants servis en eau polluée, `[0, 1]` (règles 5 et plus).
     pub polluted_share: Fixed,
+    /// Exposition moyenne à la pollution, `[0, 1]` (règles 6 et plus).
+    pub pollution_exposure: Fixed,
 }
 
 /// Parts des habitants privés d'un service de réseau, `[0, 1]`.
@@ -60,6 +62,8 @@ pub struct Shortfalls {
     pub dry: Fixed,
     pub undrained: Fixed,
     pub polluted: Fixed,
+    /// Exposition moyenne à la pollution (air, sol, bruit).
+    pub exposure: Fixed,
 }
 
 impl Default for Census {
@@ -79,6 +83,7 @@ impl Default for Census {
             dry_share: Fixed::ZERO,
             undrained_share: Fixed::ZERO,
             polluted_share: Fixed::ZERO,
+            pollution_exposure: Fixed::ZERO,
         }
     }
 }
@@ -123,6 +128,7 @@ impl Census {
             dry_share: shortfalls.dry.clamp01(),
             undrained_share: shortfalls.undrained.clamp01(),
             polluted_share: shortfalls.polluted.clamp01(),
+            pollution_exposure: shortfalls.exposure.clamp01(),
         };
 
         let target = census.happiness_target();
@@ -148,12 +154,14 @@ impl Census {
         let housing_term = (self.vacancy_ratio().mul(Fixed::from_int(2))).clamp01();
         let base = (Fixed::from_permille(300) + employment_term.mul(Fixed::from_permille(400)) + housing_term.mul(Fixed::from_permille(300))).clamp01();
         // Réseaux, sans descendre sous le plancher : électricité jusqu'à
-        // −0,35, eau −0,30, égouts −0,15, eau polluée −0,20.
+        // −0,35, eau −0,30, égouts −0,15, eau polluée −0,20 ; pollution (air,
+        // sol, bruit) jusqu'à −0,25.
         let floor = Fixed::from_permille(300);
         let penalty = self.unpowered_share.mul(Fixed::from_permille(350))
             + self.dry_share.mul(Fixed::from_permille(300))
             + self.undrained_share.mul(Fixed::from_permille(150))
-            + self.polluted_share.mul(Fixed::from_permille(200));
+            + self.polluted_share.mul(Fixed::from_permille(200))
+            + self.pollution_exposure.mul(Fixed::from_permille(250));
         if penalty > Fixed::ZERO && base > floor { (base - penalty).max(floor) } else { base }
     }
 
@@ -229,7 +237,7 @@ mod tests {
         let dirty = with(Shortfalls { polluted: all, ..Shortfalls::default() });
         let undrained = with(Shortfalls { undrained: all, ..Shortfalls::default() });
         assert!(dry < dirty && dirty < undrained && undrained < fine, "{dry:?} {dirty:?} {undrained:?} {fine:?}");
-        let worst = with(Shortfalls { unpowered: all, dry: all, undrained: all, polluted: all });
+        let worst = with(Shortfalls { unpowered: all, dry: all, undrained: all, polluted: all, exposure: all });
         assert_eq!(worst, Fixed::from_permille(300), "jamais sous le plancher");
     }
 

@@ -169,6 +169,7 @@ mod tests {
             dry_share: Fixed::ZERO,
             undrained_share: Fixed::ZERO,
             polluted_share: Fixed::ZERO,
+            pollution_exposure: Fixed::ZERO,
         }
     }
 

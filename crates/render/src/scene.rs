@@ -473,8 +473,15 @@ pub fn start_focus(world: &World) -> [f32; 3] {
 /// (512 m), deux rues, un îlot zoné, et de la place libre au sud.
 #[must_use]
 pub fn small_block() -> World {
-    // Vérification des outils : l'électricité et l'eau n'y comptent pas.
-    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
+    // Vérification des outils : l'électricité, l'eau et la pollution n'y comptent pas.
+    let config = SimConfig {
+        road_access_radius_tiles: 3,
+        road_construction: false,
+        power_required: false,
+        water_required: false,
+        pollution: false,
+        ..SimConfig::default()
+    };
     // Sans fleuve : le pâté et la place libre autour restent au sec.
     let params = WorldGenParams { river: None, ..WorldGenParams::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, params, 64, 64);
@@ -525,8 +532,15 @@ pub fn service_parade() -> World {
 /// Quartier en damier, logements et commerces : des coins de rue à vérifier.
 #[must_use]
 pub fn corner_district() -> World {
-    // Vérification visuelle : l'électricité et l'eau n'y comptent pas.
-    let config = SimConfig { road_construction: false, road_access_radius_tiles: 3, power_required: false, water_required: false, ..SimConfig::default() };
+    // Vérification visuelle : l'électricité, l'eau et la pollution n'y comptent pas.
+    let config = SimConfig {
+        road_construction: false,
+        road_access_radius_tiles: 3,
+        power_required: false,
+        water_required: false,
+        pollution: false,
+        ..SimConfig::default()
+    };
     let mut world = World::new(config, 11, Terrain::at_altitude(80, 80, 500));
     let at = |x: i32, y: i32| Point::new(Fixed::from_int(x), Fixed::from_int(y));
     for k in 0..5 {

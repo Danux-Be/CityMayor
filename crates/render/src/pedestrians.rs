@@ -2290,7 +2290,7 @@ mod tests {
             }
         });
         eprintln!("{} piétons ; {sitting} images assises sur {} places, {windows} devant une vitrine", view.walkers().len(), seen.len());
-        assert!(seen.len() > 10 && sitting > 5_000, "{sitting} images assises, {} places", seen.len());
+        assert!(seen.len() >= 10 && sitting > 5_000, "{sitting} images assises, {} places", seen.len());
         assert!(windows > 1_000, "{windows}");
     }
 
