@@ -64,6 +64,7 @@ pub mod land_value;
 pub mod lots;
 pub mod metrics;
 pub mod paint;
+pub mod police;
 pub mod pollution;
 pub mod population;
 pub mod power;
@@ -117,7 +118,9 @@ pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use traffic::{Traffic, Trip};
 pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
-pub use world::{GARBAGE_RULES, HEALTH_RULES, POLLUTION_RULES, POWER_RULES, RULES, SimConfig, SimEvent, TRANSMISSION_RULES, TickReport, WATER_RULES, World};
+pub use world::{
+    GARBAGE_RULES, HEALTH_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, RULES, SimConfig, SimEvent, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
+};
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};
 

@@ -157,3 +157,22 @@ pub fn sweep(stock: &mut [u64], round: &[u32], budget: u64) -> u64 {
     }
     budget - left
 }
+
+/// Personnes touchées parmi `n` à `bp` dix-millièmes par jour pendant
+/// `round_ticks` : la partie entière, plus une avec la probabilité du
+/// reste, tirée d'un hachage de `seed` (même état, même tirage ; juste en
+/// moyenne même pour un petit logement).
+#[must_use]
+pub fn draw(n: u64, bp: u64, round_ticks: u64, per_day: u64, seed: u64) -> u64 {
+    let x = n * bp * round_ticks;
+    let unit = 10_000 * per_day;
+    x / unit + u64::from(mix(seed) % unit < x % unit)
+}
+
+/// Hachage SplitMix64.
+const fn mix(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}

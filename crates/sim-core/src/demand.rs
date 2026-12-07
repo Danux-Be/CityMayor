@@ -173,6 +173,7 @@ mod tests {
             garbage_share: Fixed::ZERO,
             sick_share: Fixed::ZERO,
             mourning_share: Fixed::ZERO,
+            crime_share: Fixed::ZERO,
         }
     }
 

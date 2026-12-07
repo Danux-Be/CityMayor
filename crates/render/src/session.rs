@@ -554,7 +554,8 @@ mod tests {
             let expected = usize::from(rules >= sim_core::POWER_RULES)
                 + 3 * usize::from(rules >= sim_core::WATER_RULES)
                 + usize::from(rules >= sim_core::GARBAGE_RULES)
-                + 2 * usize::from(rules >= sim_core::HEALTH_RULES);
+                + 2 * usize::from(rules >= sim_core::HEALTH_RULES)
+                + 2 * usize::from(rules >= sim_core::POLICE_RULES);
             assert_eq!(loaded.world.services().len(), expected, "règles {rules}");
         }
     }

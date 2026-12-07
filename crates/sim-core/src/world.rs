@@ -88,6 +88,9 @@ pub struct SimConfig {
     /// Les habitants tombent malades et meurent ; soins et services
     /// funéraires (règles [`HEALTH_RULES`] et plus). `false` : personne.
     pub health_required: bool,
+    /// Délits, patrouilles et prisons (règles [`POLICE_RULES`] et plus).
+    /// `false` : aucun délit.
+    pub police_required: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -154,6 +157,7 @@ impl Default for SimConfig {
             pollution: true,
             garbage_required: true,
             health_required: true,
+            police_required: true,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -385,6 +389,7 @@ pub struct World {
     water: crate::waterworks::WaterGrid,
     garbage: crate::garbage::Garbage,
     health: crate::health::Health,
+    police: crate::police::Police,
     /// Pollution (règles [`POLLUTION_RULES`] et plus).
     pollution: crate::pollution::Pollution,
 }
@@ -416,7 +421,9 @@ pub struct World {
 ///    un logement qui déborde rend ses habitants moins heureux.
 /// 9. Santé : maladies (pollution, eau polluée, déchets), soins par les
 ///    cliniques et hôpitaux ; décès, cimetières et crématoriums.
-pub const RULES: u32 = 9;
+/// 10. Police : délits (malheur, chômage), patrouilles par la route,
+///     cellules et prisons ; un quartier peu sûr rend moins heureux.
+pub const RULES: u32 = 10;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -436,6 +443,9 @@ pub const GARBAGE_RULES: u32 = 8;
 
 /// Première version des règles où la santé et les décès comptent.
 pub const HEALTH_RULES: u32 = 9;
+
+/// Première version des règles où la criminalité et la police comptent.
+pub const POLICE_RULES: u32 = 10;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -519,6 +529,7 @@ impl World {
             water: crate::waterworks::WaterGrid::default(),
             garbage: crate::garbage::Garbage::default(),
             health: crate::health::Health::default(),
+            police: crate::police::Police::default(),
             pollution: crate::pollution::Pollution::default(),
         }
     }
@@ -704,7 +715,8 @@ impl World {
         let line_upkeep: i64 = if self.rules >= TRANSMISSION_RULES { self.power_lines.iter().map(PowerLine::upkeep_cents).sum() } else { 0 };
         let garbage_upkeep: i64 = if self.rules >= GARBAGE_RULES { self.services.iter().map(|s| s.kind.garbage_upkeep_cents()).sum() } else { 0 };
         let health_upkeep: i64 = if self.rules >= HEALTH_RULES { self.services.iter().map(|s| s.kind.health_upkeep_cents()).sum() } else { 0 };
-        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep;
+        let police_upkeep: i64 = if self.rules >= POLICE_RULES { self.services.iter().map(|s| s.kind.police_upkeep_cents()).sum() } else { 0 };
+        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep;
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -764,6 +776,7 @@ impl World {
             Overlay::Water | Overlay::Sewage => self.water_on(),
             Overlay::Garbage => self.garbage_on(),
             Overlay::Health => self.health_on(),
+            Overlay::Crime => self.police_on(),
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => self.pollution_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
@@ -828,6 +841,7 @@ impl World {
             self.pollution.mark_dirty();
             self.garbage.mark_dirty();
             self.health.mark_dirty();
+            self.police.mark_dirty();
         }
         self.apply_commands();
         self.open_finished_roads();
@@ -870,7 +884,8 @@ impl World {
         let exposure = self.step_pollution();
         let garbage = self.step_garbage();
         let (sick, mourning) = self.step_health();
-        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage, sick, mourning };
+        let crime = self.step_police();
+        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage, sick, mourning, crime };
         self.census =
             Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, shortfalls);
         self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
@@ -1285,6 +1300,40 @@ impl World {
             }
         }
         self.health.shares(self.buildings.totals().population)
+    }
+
+    fn police_on(&self) -> bool {
+        self.rules >= POLICE_RULES && self.config.police_required
+    }
+
+    /// Délits, patrouilles, détenus ; part des habitants des logements peu
+    /// sûrs.
+    fn step_police(&mut self) -> Fixed {
+        if !self.police_on() {
+            return Fixed::ZERO;
+        }
+        if self.police.due(self.tick) {
+            let powered: Vec<bool> = (0..self.services.len()).map(|i| !self.power_on() || self.power.service_powered(i)).collect();
+            let input = crate::police::PoliceInputs {
+                roads: &self.roads,
+                lots: &self.lots,
+                buildings: &self.buildings,
+                services: &self.services,
+                powered: &powered,
+                happiness: self.census.happiness,
+                unemployment: self.census.unemployment_ratio(),
+                ticks_per_day: self.config.ticks_per_day,
+                now: self.tick,
+            };
+            self.police.update(&input);
+        }
+        self.police.unsafe_share(self.buildings.totals().population)
+    }
+
+    /// Police et criminalité (règles [`POLICE_RULES`] et plus).
+    #[must_use]
+    pub fn police(&self) -> Option<&crate::police::Police> {
+        self.police_on().then_some(&self.police)
     }
 
     /// Santé de la ville (règles [`HEALTH_RULES`] et plus).
@@ -2100,6 +2149,13 @@ impl World {
                 let sick = i64::from(self.health.sick_at(slot)) * 1_000 / i64::from(b.occupants.max(1));
                 Some(Fixed::from_ratio(sick.min(2 * crate::health::SICK_FLAG_PERMILLE as i64) as i32, 2 * crate::health::SICK_FLAG_PERMILLE as i32))
             }
+            // Criminalité : affaires ouvertes (pleine échelle à 2 fois le
+            // seuil de signalement).
+            Overlay::Crime => {
+                let id = self.buildings.at(tile)?;
+                self.buildings.get(id).filter(|b| b.complete && self.police_on())?;
+                Some(self.police.level(id.index()))
+            }
             // Pollution : air, sol, bruit (règles de la pollution).
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => {
                 if !self.pollution_on() {
@@ -2771,7 +2827,7 @@ mod tests {
         assert!(dirty.alerts().iter().any(|a| a.kind == AlertKind::Problem(Problem::Garbage) && a.residents > 0 && a.at.is_some()));
         let clean = Census { garbage_share: Fixed::ZERO, ..*dirty.census() };
         assert!(dirty.census().happiness_target() < clean.happiness_target());
-        let (tile, _) = dirty.troubled_buildings()[0];
+        let (tile, _) = dirty.troubled_buildings().into_iter().find(|(_, p)| p.contains(Problem::Garbage)).unwrap();
         assert_eq!(dirty.overlay_cell(Overlay::Garbage, tile), Some(Fixed::ONE));
 
         // Une décharge au bout de la rue : tout est ramassé.
@@ -2811,6 +2867,7 @@ mod tests {
     /// bout de la première.
     fn health_town(kinds: &[(ServiceKind, i32)]) -> World {
         let mut world = smog_town(RULES, kinds);
+        world.config.police_required = true;
         world.queue(Command::BuildRoad { from: tile_point(1, 28), to: tile_point(40, 28), spec: crate::road::RoadSpec::TWO_WAY });
         world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(2, 28), spec: crate::road::RoadSpec::TWO_WAY });
         world.queue(Command::ZoneRect { rect: Rect::new(4, 25, 38, 31), zone: ZoneType::Residential });
@@ -2865,6 +2922,72 @@ mod tests {
     }
 
     #[test]
+    fn crime_grows_without_police_and_a_station_nearby_patrols() {
+        use crate::alerts::{AlertKind, Problem};
+        let mut alone = health_town(&[]);
+        let mut patrolled = health_town(&[(ServiceKind::PoliceStation, 45)]);
+        let ten_days = 10 * alone.config().ticks_per_day as u32;
+        let station = patrolled.services()[0].id;
+        let (mut held, mut solved) = (0, 0);
+        for _ in 0..20 {
+            live(&mut alone, ten_days / 20);
+            live(&mut patrolled, ten_days / 20);
+            let q = patrolled.police().unwrap();
+            held += q.held(station);
+            solved += q.rate_per_day(0);
+        }
+        assert!(alone.census().population > 0 && patrolled.census().population > 0);
+
+        // Sans police : délits impunis, quartier peu sûr, moins de bonheur.
+        let p = alone.police().unwrap();
+        assert!(p.open_cases > 0 && p.capacity_per_day == 0);
+        assert!(p.unsafe_residents > 0, "{} affaires ouvertes", p.open_cases);
+        let troubled = alone.troubled_buildings();
+        let (tile, _) = troubled.iter().find(|(_, q)| q.contains(Problem::Crime)).expect("aucun bâtiment peu sûr");
+        assert!(alone.overlay_cell(Overlay::Crime, *tile).unwrap() >= Fixed::from_permille(500));
+        assert!(alone.alerts().iter().any(|a| a.kind == AlertKind::Problem(Problem::Crime)));
+        let calm = Census { crime_share: Fixed::ZERO, ..*alone.census() };
+        assert!(alone.census().happiness_target() < calm.happiness_target());
+
+        // Un poste au bout de la rue : affaires résolues, détenus.
+        let q = patrolled.police().unwrap();
+        assert!(q.open_cases * 3 < p.open_cases, "{} affaires contre {}", q.open_cases, p.open_cases);
+        assert!(q.unsafe_residents < p.unsafe_residents);
+        assert!(held > 0 && solved > 0);
+        let home = patrolled.buildings().iter().find(|(_, b)| b.is_household() && b.complete).map(|(id, _)| id.index()).unwrap();
+        assert_eq!(q.patrolled_by(home), Some(0));
+        assert!(patrolled.nature_budget().service_upkeep_cents >= ServiceKind::PoliceStation.police_upkeep_cents());
+
+        // Cellules pleines : le poste n'arrête plus, alerte.
+        patrolled.police.fill(station, ServiceKind::PoliceStation.jail_places() * 4);
+        live(&mut patrolled, ten_days / 200);
+        let q = patrolled.police().unwrap();
+        assert_eq!((q.full_stations, q.capacity_per_day), (1, 0));
+        assert!(patrolled.alerts().iter().any(|a| a.kind == AlertKind::JailsFull { count: 1 }));
+    }
+
+    #[test]
+    fn a_prison_takes_the_stations_detainees() {
+        let mut town = health_town(&[(ServiceKind::PoliceStation, 45)]);
+        town.queue(Command::BuildService { kind: ServiceKind::Prison, at: tile_point(20, 16) });
+        let six_days = 6 * town.config().ticks_per_day as u32;
+        live(&mut town, six_days);
+        assert_eq!(town.services().len(), 2, "prison non posée");
+        let p = town.police().unwrap();
+        let (station, prison) = (town.services()[0].id, town.services()[1].id);
+        assert!(p.held(prison) > p.held(station), "{} en prison, {} au poste", p.held(prison), p.held(station));
+    }
+
+    #[test]
+    fn old_saves_ignore_police() {
+        let mut world = smog_town(POLICE_RULES - 1, &[]);
+        let four_days = 4 * world.config().ticks_per_day as u32;
+        live(&mut world, four_days);
+        assert!(world.police().is_none() && !world.has_overlay(Overlay::Crime));
+        assert_eq!(world.census().crime_share, Fixed::ZERO);
+    }
+
+    #[test]
     fn old_saves_ignore_health() {
         let mut world = smog_town(HEALTH_RULES - 1, &[]);
         let four_days = 4 * world.config().ticks_per_day as u32;
@@ -2913,6 +3036,8 @@ mod tests {
         let mut config =
             SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
         config.budget.start_funds_cents = 100_000_000;
+        // La police a ses propres tests (`health_town` la rallume).
+        config.police_required = false;
         let mut world = World::new(config, 9, Terrain::flat(64, 48));
         world.set_rules(rules);
         world.queue(Command::BuildRoad { from: tile_point(1, 20), to: tile_point(62, 20), spec: crate::road::RoadSpec::TWO_WAY });

@@ -59,6 +59,8 @@ pub struct Census {
     pub sick_share: Fixed,
     /// Part des habitants des logements où un défunt attend.
     pub mourning_share: Fixed,
+    /// Part des habitants des logements peu sûrs.
+    pub crime_share: Fixed,
 }
 
 /// Parts des habitants privés d'un service de réseau, `[0, 1]`.
@@ -76,6 +78,8 @@ pub struct Shortfalls {
     pub sick: Fixed,
     /// Habitants des logements où un défunt attend.
     pub mourning: Fixed,
+    /// Habitants des logements où les délits restent impunis.
+    pub crime: Fixed,
 }
 
 impl Default for Census {
@@ -99,6 +103,7 @@ impl Default for Census {
             garbage_share: Fixed::ZERO,
             sick_share: Fixed::ZERO,
             mourning_share: Fixed::ZERO,
+            crime_share: Fixed::ZERO,
         }
     }
 }
@@ -147,6 +152,7 @@ impl Census {
             garbage_share: shortfalls.garbage.clamp01(),
             sick_share: shortfalls.sick.clamp01(),
             mourning_share: shortfalls.mourning.clamp01(),
+            crime_share: shortfalls.crime.clamp01(),
         };
 
         let target = census.happiness_target();
@@ -174,7 +180,8 @@ impl Census {
         // Réseaux, sans descendre sous le plancher : électricité jusqu'à
         // −0,35, eau −0,30, égouts −0,15, eau polluée −0,20 ; pollution (air,
         // sol, bruit) jusqu'à −0,25 ; déchets qui débordent −0,15 ;
-        // malades −0,20 ; défunts qui attendent −0,15.
+        // malades −0,20 ; défunts qui attendent −0,15 ; quartier peu sûr
+        // −0,20.
         let floor = Fixed::from_permille(300);
         let penalty = self.unpowered_share.mul(Fixed::from_permille(350))
             + self.dry_share.mul(Fixed::from_permille(300))
@@ -183,7 +190,8 @@ impl Census {
             + self.pollution_exposure.mul(Fixed::from_permille(250))
             + self.garbage_share.mul(Fixed::from_permille(150))
             + self.sick_share.mul(Fixed::from_permille(200))
-            + self.mourning_share.mul(Fixed::from_permille(150));
+            + self.mourning_share.mul(Fixed::from_permille(150))
+            + self.crime_share.mul(Fixed::from_permille(200));
         if penalty > Fixed::ZERO && base > floor { (base - penalty).max(floor) } else { base }
     }
 
@@ -259,7 +267,8 @@ mod tests {
         let dirty = with(Shortfalls { polluted: all, ..Shortfalls::default() });
         let undrained = with(Shortfalls { undrained: all, ..Shortfalls::default() });
         assert!(dry < dirty && dirty < undrained && undrained < fine, "{dry:?} {dirty:?} {undrained:?} {fine:?}");
-        let worst = with(Shortfalls { unpowered: all, dry: all, undrained: all, polluted: all, exposure: all, garbage: all, sick: all, mourning: all });
+        let worst =
+            with(Shortfalls { unpowered: all, dry: all, undrained: all, polluted: all, exposure: all, garbage: all, sick: all, mourning: all, crime: all });
         assert_eq!(worst, Fixed::from_permille(300), "jamais sous le plancher");
     }
 
