@@ -2,8 +2,10 @@
 //! `docs/CS2_SERVICES.md`).
 //!
 //! - **Air** : les usines et certains services émettent ; le panache part
-//!   sous le vent du jour et s'étale ; la pluie en lave la moitié ; les parcs
-//!   en filtrent un quart. Recalculé à chaque bilan, sans mémoire.
+//!   sous le vent du jour et s'étale (décroissance quadratique) ; les
+//!   panaches se cumulent avec saturation douce (`s / (1 + s)`) ; la pluie en
+//!   lave la moitié ; les parcs en filtrent un quart. Recalculé à chaque
+//!   bilan, sans mémoire.
 //! - **Sol** : s'accumule chaque mois sous les usines, la décharge et les
 //!   centrales à charbon (moitié moins dans les cases voisines), et se
 //!   résorbe lentement ailleurs.
@@ -39,7 +41,7 @@ impl ServiceKind {
         match self {
             Self::SmallCoalPlant => (900, 6),
             Self::CoalPlant => (1_000, 8),
-            Self::GasPlant => (500, 5),
+            Self::GasPlant => (400, 4),
             Self::GeothermalPlant => (100, 3),
             Self::IncinerationPlant => (700, 6),
             Self::Landfill => (300, 4),
@@ -63,9 +65,9 @@ impl ServiceKind {
 /// Émission d'une usine selon ses emplois : (air, portée, sol par mois).
 #[must_use]
 pub const fn factory_emission(jobs: u32) -> (u32, i32, u32) {
-    let air = if jobs * 8 > 600 { 600 } else { jobs * 8 };
-    let ground = if jobs > 60 { 60 } else { jobs };
-    (air, 3, ground)
+    let air = if jobs * 4 > 300 { 300 } else { jobs * 4 };
+    let ground = if jobs / 2 > 30 { 30 } else { jobs / 2 };
+    (air, 2, ground)
 }
 
 /// Direction du vent du jour (8 directions), déduite du jour seul.
@@ -241,12 +243,16 @@ impl Pollution {
             for dy in -reach..=reach {
                 for dx in -reach..=reach {
                     let Some(c) = self.cell_index(px + dx, py + dy) else { continue };
-                    let d = dx.abs().max(dy.abs());
-                    air[c] += emission * (reach + 1 - d) as u32 / (reach + 1) as u32;
+                    // Décroissance quadratique : des bords de panache fins.
+                    let (d, r) = (dx.abs().max(dy.abs()) as u32, (reach + 1) as u32);
+                    air[c] += emission * (r - d) * (r - d) / (r * r);
                 }
             }
         }
         for (c, a) in air.iter_mut().enumerate() {
+            // Saturation douce : les panaches s'ajoutent sans jamais tout
+            // noircir (deux sources pleines : deux tiers).
+            *a = *a * FULL / (*a + FULL);
             if input.raining {
                 *a /= 2;
             }
@@ -348,6 +354,6 @@ mod tests {
             assert_eq!((kind.air_emission().0, kind.ground_emission()), (0, 0), "{kind:?}");
         }
         assert!(ServiceKind::CoalPlant.air_emission().0 > ServiceKind::GasPlant.air_emission().0);
-        assert_eq!(factory_emission(1_000), (600, 3, 60));
+        assert_eq!(factory_emission(1_000), (300, 2, 30));
     }
 }

@@ -2336,8 +2336,7 @@ mod tests {
         assert!(red_stops > 1_000, "personne ne s'arrête au rouge ({red_stops})");
         assert!(entered > 30 && stops > 5, "{entered} entrées, {stops} stops");
         assert_eq!(unhalted, 0);
-        // Bruité d'une ville à l'autre (0 à 4 sur ~80) : au plus une sur 25.
-        assert!(cut_in * 25 <= entered, "{cut_in} entrées sans créneau sur {entered}");
+        assert!(cut_in * 50 <= entered, "{cut_in} entrées sans créneau sur {entered}");
         assert!(moved > 100_000.0, "{moved} m");
     }
 
