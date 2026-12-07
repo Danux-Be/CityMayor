@@ -354,6 +354,35 @@ impl LaneNetwork {
         side.atan2(ta[0] * tb[0] + ta[1] * tb[1])
     }
 
+    /// Raccord pour passer de `leg` (au décalage `lat`) à la voie `lane` de
+    /// `n`, ou `None` pour une simple continuité (on garde son décalage).
+    fn connector(&self, leg: Leg, n: Leg, lat: f32, lane: u8) -> Option<Connector> {
+        let exit = self.range(leg).1;
+        let start = self.range(n).0;
+        let to_lat = self.lanes(n).get(lane as usize).copied().unwrap_or(0.0);
+        let (p0, t0) = self.pose(leg, exit, lat);
+        let (p1, t1) = self.pose(n, start, to_lat);
+        let dist = ((p1[0] - p0[0]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt();
+        // Pas à travers un carrefour, même compact : sur un raccord, la
+        // voiture y compte comme présente.
+        if dist < 4.0 && t0[0] * t1[0] + t0[1] * t1[1] > 0.9 && self.entry(leg).junction == 0 {
+            return None;
+        }
+        // Virage à droite : la courbe ne commence qu'à l'arrondi de bordure
+        // (sinon elle mord sur le trottoir).
+        let (pre, post) = if self.turn(leg, n) > 0.3 {
+            let curb = |l: Leg, end: usize| self.strips[l.strip as usize].curb[usize::from(l.forward)][end];
+            let from = self.strips[leg.strip as usize].length - curb(leg, 1);
+            ((from - exit).max(0.0), (start - curb(n, 0)).max(0.0))
+        } else {
+            (0.0, 0.0)
+        };
+        let lead: Vec<[f32; 3]> = (0..=4).map(|i| self.pose(leg, exit + pre * i as f32 / 4.0, lat).0).collect();
+        let tail: Vec<[f32; 3]> = (0..=4).map(|i| self.pose(n, start - post * (1.0 - i as f32 / 4.0), to_lat).0).collect();
+        let (ta, tb) = (self.pose(leg, exit + pre, 0.0).1, self.pose(n, start - post, 0.0).1);
+        Some(Connector::new(&lead, ta, tb, &tail))
+    }
+
     /// Vitesse confortable à la distance `d` (courbure locale).
     fn curve_speed(&self, leg: Leg, d: f32) -> f32 {
         let strip = &self.strips[leg.strip as usize];
@@ -368,9 +397,6 @@ impl LaneNetwork {
 const LATERAL_ACC: f32 = 2.6;
 
 // ------------------------------------------------------------------- véhicules
-
-/// Véhicule qui s'insère : distance restante, longueur derrière l'origine, vitesse.
-type Merging = (f32, f32, f32);
 
 /// Raccord dans un carrefour : tout droit jusqu'à l'arrondi de bordure, une
 /// courbe, puis tout droit dans la nouvelle voie. Polyligne à abscisses.
@@ -476,6 +502,8 @@ pub struct Vehicle {
     stuck: f32,
     /// Arrêt marqué au stop de ce tronçon.
     halted: bool,
+    /// Temps passé retenu à un cédez-le-passage ou un stop (s).
+    held: f32,
     /// Numéro unique (suivi d'une image à l'autre, dans les tests).
     #[cfg_attr(not(test), allow(dead_code))]
     serial: u32,
@@ -581,22 +609,10 @@ struct Approach {
     /// Tronçon d'où il arrive.
     from: Leg,
     control: Control,
-    light_group: u8,
     /// Dans le carrefour (sur un raccord), ou temps avant d'y entrer (s).
     inside: bool,
     eta: f32,
-}
-
-/// À qui céder.
-#[derive(Clone, Copy, Debug)]
-enum Yield {
-    /// Axe prioritaire : à qui est entré depuis une branche secondaire.
-    InJunctionFromMinor,
-    /// Feu vert : à qui est encore dedans, venu de l'autre axe.
-    InJunctionCrossAxis(u8),
-    /// Stop, cédez-le-passage : à tous ceux qui sont dedans, et aux
-    /// prioritaires qui arrivent.
-    Everyone,
+    speed: f32,
 }
 
 /// Temps pour parcourir `d` mètres depuis la vitesse `v`, en accélérant
@@ -605,18 +621,12 @@ fn arrival_s(d: f32, v: f32) -> f32 {
     (-v + (v * v + 2.0 * ACCEL * d).sqrt()) / ACCEL
 }
 
-/// Faut-il attendre avant d'entrer dans le carrefour `junction` ?
-fn conflict(junctions: &HashMap<u32, Vec<Approach>>, junction: u32, me: usize, from: Leg, rule: Yield) -> bool {
-    junctions.get(&junction).into_iter().flatten().any(|a| {
-        if a.vehicle == me || a.from == from {
-            return false;
-        }
-        match rule {
-            Yield::InJunctionFromMinor => a.inside && matches!(a.control, Control::Stop | Control::GiveWay),
-            Yield::InJunctionCrossAxis(group) => a.inside && (a.control != Control::Lights || a.light_group != group),
-            Yield::Everyone => a.inside || (a.control == Control::Priority && a.eta < GAP_S),
-        }
-    })
+/// Depuis un stop ou un cédez-le-passage : un prioritaire arrive-t-il dans
+/// moins de `GAP_S` ? (Ceux qui sont déjà dans le carrefour : couche des
+/// conflits, seulement si les trajectoires se coupent.)
+fn conflict(junctions: &HashMap<u32, Vec<Approach>>, junction: u32, me: usize, from: Leg) -> bool {
+    // (un prioritaire arrêté avant le carrefour n'arrive pas : il attend)
+    junctions.get(&junction).into_iter().flatten().any(|a| a.vehicle != me && a.from != from && !a.inside && a.control == Control::Priority && a.speed > 1.0 && a.eta < GAP_S)
 }
 
 /// Attente au bord d'un passage après laquelle une voiture passe (s).
@@ -637,6 +647,482 @@ pub fn activity(hour: f32) -> f32 {
         (-(d / width).powi(2)).exp()
     };
     (0.12 + 0.42 * bump(13.0, 5.0) + 0.75 * bump(8.0, 1.6) + 0.8 * bump(17.8, 2.0)).min(1.0)
+}
+
+// ------------------------------------------------------------- collisions
+
+/// Écart vertical au-delà duquel deux véhicules ne peuvent pas se toucher
+/// (pont au-dessus d'une route, tunnel) (m).
+const LEVEL_GAP_M: f32 = 3.0;
+
+/// Contour au sol d'un véhicule : rectangle orienté (coins xz), hauteur.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    corners: [[f32; 2]; 4],
+    center: [f32; 2],
+    y: f32,
+}
+
+impl Shape {
+    /// Contour du modèle dont l'essieu avant est en `front`, l'arrière en
+    /// `back`, élargi de `grow` mètres de chaque côté.
+    fn of(model: &VehicleModel, front: [f32; 3], back: [f32; 3], grow: f32) -> Self {
+        let d = normalize([front[0] - back[0], 0.0, front[2] - back[2]]);
+        let (t, n) = ([d[0], d[2]], [-d[2], d[0]]);
+        let (a, b) = (model.front + grow, -(model.wheelbase + model.rear + grow));
+        let w = model.half_width + grow;
+        let c = |l: f32, s: f32| [front[0] + t[0] * l + n[0] * s, front[2] + t[1] * l + n[1] * s];
+        Self { corners: [c(a, w), c(a, -w), c(b, -w), c(b, w)], center: c((a + b) * 0.5, 0.0), y: (front[1] + back[1]) * 0.5 }
+    }
+
+    fn vehicle(v: &Vehicle) -> Self {
+        Self::of(&fleet()[v.model], v.front, v.back, 0.0)
+    }
+
+    /// Les deux rectangles se coupent-ils (axes séparateurs) ?
+    fn touches(&self, o: &Self) -> bool {
+        if (self.y - o.y).abs() > LEVEL_GAP_M || (self.center[0] - o.center[0]).abs() > 9.0 || (self.center[1] - o.center[1]).abs() > 9.0 {
+            return false;
+        }
+        for poly in [&self.corners, &o.corners] {
+            for i in 0..2 {
+                let (p, q) = (poly[i], poly[i + 1]);
+                let axis = [q[1] - p[1], p[0] - q[0]];
+                let span = |x: &[[f32; 2]; 4]| {
+                    x.iter().map(|c| c[0] * axis[0] + c[1] * axis[1]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+                };
+                let (a, b) = (span(&self.corners), span(&o.corners));
+                if a.1 <= b.0 || b.1 <= a.0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Hachage rapide (multiplicatif, façon « Fx ») pour les tables refaites à
+/// chaque pas : petites clés entières, aucune entrée extérieure.
+#[derive(Default, Clone, Copy)]
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+    fn write_i32(&mut self, i: i32) {
+        self.write_u64(u64::from(i as u32));
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+
+/// Grille des véhicules par cases de `GRID_M` mètres.
+const GRID_M: f32 = 10.0;
+
+fn cell(p: [f32; 2]) -> (i32, i32) {
+    ((p[0] / GRID_M).floor() as i32, (p[1] / GRID_M).floor() as i32)
+}
+
+/// Véhicules dont le centre est dans les 9 cases autour de `p` : tous ceux
+/// qui peuvent toucher un véhicule centré en `p`.
+fn near(grid: &FastMap<(i32, i32), Vec<usize>>, p: [f32; 2]) -> impl Iterator<Item = usize> + '_ {
+    let (x, z) = cell(p);
+    (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (x + i, z + j))).flat_map(move |c| grid.get(&c).into_iter().flatten().copied())
+}
+
+/// Pas de la trajectoire prévue (m).
+const PLAN_STEP_M: f32 = 1.5;
+/// Longueur de trajectoire prévue autour d'un carrefour (m).
+const PLAN_REACH_M: f32 = 60.0;
+/// Marge latérale entre deux véhicules qui se croisent (m).
+const SIDE_MARGIN_M: f32 = 0.3;
+/// Freinage d'urgence (m/s²) : en deçà, un véhicule est engagé.
+const HARD_BRAKE: f32 = 6.0;
+/// Créneau demandé pour passer avant un véhicule prioritaire (s).
+const CROSS_GAP_S: f32 = 1.5;
+/// Attente après laquelle un conducteur force le passage (s).
+const IMPATIENT_S: f32 = 12.0;
+
+/// Trajectoire prévue de l'essieu avant : points tous les `PLAN_STEP_M`, le
+/// premier à sa position actuelle.
+#[derive(Clone, Debug, Default)]
+struct Plan {
+    axle: Vec<[f32; 3]>,
+    /// Corps actuel : pare-chocs arrière, essieu arrière (avant `axle`).
+    tail: [[f32; 3]; 2],
+    /// Pare-chocs avant à chaque point de `axle`.
+    nose: Vec<[f32; 3]>,
+    half_width: f32,
+    /// Débordement en virage : l'arrière coupe vers l'intérieur, l'avant
+    /// déborde vers l'extérieur (m).
+    swing: f32,
+    /// Ligne médiane de tout ce que le véhicule occupe et occupera, simplifiée
+    /// (les quatre premiers points, autour du corps, restent tels quels), et
+    /// sa boîte englobante.
+    occupied: Vec<[f32; 3]>,
+    bounds: [f32; 4],
+}
+
+fn sample(out: &mut Vec<[f32; 3]>, f: impl Fn(f32) -> [f32; 3], run: f32, carry: &mut f32) {
+    // `carry` : distance déjà parcourue depuis le dernier point posé.
+    let mut x = PLAN_STEP_M - *carry;
+    while x <= run {
+        out.push(f(x));
+        x += PLAN_STEP_M;
+    }
+    *carry = run - (x - PLAN_STEP_M);
+}
+
+impl LaneNetwork {
+    /// Voie prise sur `n` en venant de `leg` par la voie `lane`.
+    fn next_lane(&self, leg: Leg, n: Leg, lane: u8) -> u8 {
+        let m = self.lanes(n).len().max(1) as u8;
+        let count = self.lanes(leg).len().max(1) as u8;
+        // On tourne dans la voie de même rang, comptée depuis l'intérieur du
+        // virage : deux voitures qui tournent côte à côte ne se coupent pas.
+        match self.turn(leg, n) {
+            a if a < -0.5 => (m - 1).saturating_sub(count.saturating_sub(1).saturating_sub(lane)),
+            _ => lane.min(m - 1),
+        }
+    }
+
+    /// Trajectoire prévue de `v` sur `reach` mètres (raccords compris).
+    fn plan(&self, v: &Vehicle, reach: f32) -> Plan {
+        let m = &fleet()[v.model];
+        let mut axle = vec![v.front];
+        let mut carry = 0.0;
+        let mut left = reach + m.front;
+        let mut i = v.leg;
+        let (mut lane, mut lat, mut d) = (v.lane, v.lat, v.d);
+        let mut next_lane = v.next_lane;
+        if let Some(c) = &v.connector {
+            let run = (c.length - d).max(0.0).min(left);
+            sample(&mut axle, |x| c.at(d + x), run, &mut carry);
+            left -= run;
+            i += 1;
+            lane = v.next_lane;
+            if let Some(&n) = v.legs.get(i) {
+                lat = self.lanes(n).get(lane as usize).copied().unwrap_or(0.0);
+                d = self.range(n).0;
+            }
+        }
+        while left > 0.0 && i < v.legs.len() {
+            let leg = v.legs[i];
+            let last = i + 1 == v.legs.len();
+            let stop = if last { v.end } else { self.range(leg).1 };
+            let run = (stop - d).max(0.0).min(left);
+            sample(&mut axle, |x| self.pose(leg, d + x, lat).0, run, &mut carry);
+            left -= run;
+            if last || left <= 0.0 {
+                break;
+            }
+            let n = v.legs[i + 1];
+            if i != v.leg {
+                next_lane = self.next_lane(leg, n, lane);
+            }
+            let exit_lat = if i == v.leg { lat } else { self.lanes(leg).get(lane as usize).copied().unwrap_or(lat) };
+            if let Some(c) = self.connector(leg, n, exit_lat, next_lane) {
+                let run = c.length.min(left);
+                sample(&mut axle, |x| c.at(x), run, &mut carry);
+                left -= run;
+            }
+            i += 1;
+            lane = next_lane;
+            lat = self.lanes(n).get(lane as usize).copied().unwrap_or(0.0);
+            d = self.range(n).0;
+        }
+        // Pare-chocs : le point situé `front` plus loin sur la trajectoire,
+        // prolongée tout droit au besoin.
+        let k = (m.front / PLAN_STEP_M).round() as usize;
+        let count = axle.len();
+        let nose = (0..count.saturating_sub(k).max(1))
+            .map(|j| {
+                if j + k < count {
+                    axle[j + k]
+                } else {
+                    let dir = normalize(sub(v.front, v.back));
+                    let a = axle[count - 1];
+                    [a[0] + dir[0] * m.front, a[1], a[2] + dir[2] * m.front]
+                }
+            })
+            .collect();
+        let dir = normalize(sub(v.front, v.back));
+        let rear = [v.back[0] - dir[0] * m.rear, v.back[1], v.back[2] - dir[2] * m.rear];
+        // Courbure la plus forte de la trajectoire, lissée sur 6 m (les
+        // raccords sont des polylignes).
+        let mut curvature = 0.0f32;
+        let pts: Vec<[f32; 3]> = std::iter::once(v.back).chain(axle.iter().copied()).collect();
+        for k in 0..pts.len().saturating_sub(4) {
+            let (p0, p1, p2) = (pts[k], pts[k + 2], pts[k + 4]);
+            let (a, b) = (normalize(sub(p1, p0)), normalize(sub(p2, p1)));
+            let len = ((p2[0] - p0[0]).powi(2) + (p2[2] - p0[2]).powi(2)).sqrt().max(1.0) * 0.5;
+            let angle = (a[0] * b[0] + a[2] * b[2]).clamp(-1.0, 1.0).acos();
+            curvature = curvature.max(angle / len);
+        }
+        // L'essieu arrière coupe le virage : déport de l'ordre de e²/2R.
+        let swing = (m.wheelbase * m.wheelbase * curvature * 0.5).min(0.6);
+        let mut plan = Plan { axle, tail: [rear, v.back], nose, half_width: m.half_width, swing, occupied: Vec::new(), bounds: [0.0; 4] };
+        plan.occupied = simplify(&plan.occupancy().collect::<Vec<_>>(), 4);
+        plan.bounds = plan.occupied.iter().chain(&plan.nose).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, q| [r[0].min(q[0]), r[1].min(q[2]), r[2].max(q[0]), r[3].max(q[2])]);
+        plan
+    }
+}
+
+impl Plan {
+    /// Ligne médiane de tout ce que le véhicule occupe et occupera : son
+    /// corps puis sa trajectoire jusqu'au pare-chocs.
+    fn occupancy(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
+        self.tail.iter().copied().chain(self.axle.iter().copied()).chain(self.nose.last().copied())
+    }
+}
+
+/// Carré de la distance au sol de `p` au segment `ab` (infini si les
+/// niveaux diffèrent : pont, tunnel).
+fn segment_distance2(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (ab, ap) = ([b[0] - a[0], b[2] - a[2]], [p[0] - a[0], p[2] - a[2]]);
+    let len = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len < 1e-6 { 0.0 } else { ((ap[0] * ab[0] + ap[1] * ab[1]) / len).clamp(0.0, 1.0) };
+    if (p[1] - (a[1] + (b[1] - a[1]) * t)).abs() > LEVEL_GAP_M {
+        return f32::MAX;
+    }
+    let (dx, dz) = (ap[0] - ab[0] * t, ap[1] - ab[1] * t);
+    dx * dx + dz * dz
+}
+
+/// Polyligne sans les points intermédiaires des portions droites (écart de
+/// moins de 5 cm à la corde), en gardant tels quels les `keep` premiers.
+fn simplify(points: &[[f32; 3]], keep: usize) -> Vec<[f32; 3]> {
+    let keep = keep.min(points.len());
+    let mut out: Vec<[f32; 3]> = points[..keep].to_vec();
+    let mut anchor = keep.saturating_sub(1);
+    let mut i = keep;
+    while i < points.len() {
+        // Allonge la corde tant que tous les points restent tout près.
+        let mut j = i;
+        while j + 1 < points.len() {
+            let (a, b) = (points[anchor], points[j + 1]);
+            if points[anchor + 1..=j].iter().all(|p| segment_distance2(*p, a, b) < 0.0025) {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        out.push(points[j]);
+        anchor = j;
+        i = j + 1;
+    }
+    out
+}
+
+/// Où le pare-chocs de `a` entre dans ce qu'occupe `b`, en mètres parcourus
+/// par `a`.
+#[derive(Clone, Copy, Debug)]
+struct Contact {
+    s_in: f32,
+    s_out: f32,
+    /// Même sens de marche à l'endroit touché (`a` suit `b`).
+    along: bool,
+    /// Touché : le corps actuel de `b` (et non sa trajectoire à venir).
+    body: bool,
+}
+
+fn contact(a: &Plan, b: &Plan) -> Option<Contact> {
+    let reach = a.half_width + b.half_width + SIDE_MARGIN_M + a.swing + b.swing;
+    let occupied = &b.occupied;
+    let bb = b.bounds;
+    let mut hit: Option<Contact> = None;
+    // Écart (au-delà de la marge) du point précédent, pour situer l'entrée
+    // entre deux points.
+    let mut before = f32::MAX;
+    let reach2 = reach * reach;
+    for (j, p) in a.nose.iter().enumerate() {
+        let s = j as f32 * PLAN_STEP_M;
+        // Loin de tout ce qu'occupe `b` : rien à mesurer.
+        if p[0] < bb[0] - reach || p[0] > bb[2] + reach || p[2] < bb[1] - reach || p[2] > bb[3] + reach {
+            if hit.is_some() {
+                break;
+            }
+            before = f32::MAX;
+            continue;
+        }
+        let mut closest = (f32::MAX, 0usize);
+        for (i, w) in occupied.windows(2).enumerate() {
+            let d2 = segment_distance2(*p, w[0], w[1]);
+            if d2 < closest.0 {
+                closest = (d2, i);
+            }
+        }
+        let touching = closest.0 < reach2;
+        match (touching, &mut hit) {
+            (true, None) => {
+                let margin = closest.0.sqrt() - reach;
+                let w = &occupied[closest.1..closest.1 + 2];
+                let theirs = normalize(sub(w[1], w[0]));
+                let (p0, p1) = if j + 1 < a.nose.len() { (a.nose[j], a.nose[j + 1]) } else { (a.tail[1], a.axle[0]) };
+                let mine = normalize(sub(p1, p0));
+                let s_in = if j == 0 || before == f32::MAX { s } else { s - PLAN_STEP_M * (-margin / (before - margin)).clamp(0.0, 1.0) };
+                // Segments 0 et 1 : arrière → essieu arrière → essieu avant ;
+                // le 2 porte le pare-chocs avant.
+                hit = Some(Contact { s_in, s_out: s, along: mine[0] * theirs[0] + mine[2] * theirs[2] > 0.7, body: closest.1 <= 2 });
+            }
+            (true, Some(h)) => h.s_out = s,
+            (false, Some(_)) => break,
+            (false, None) => before = closest.0.sqrt() - reach,
+        }
+    }
+    hit
+}
+
+/// Un cycle du graphe « qui cède à qui » (indices des arêtes), s'il y en a.
+fn find_cycle(nodes: usize, edges: &[(usize, usize, f32, f32, bool)]) -> Option<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); nodes];
+    for (i, e) in edges.iter().enumerate() {
+        out[e.0].push(i);
+    }
+    // 0 : pas vu, 1 : sur la pile, 2 : fini.
+    let mut state = vec![0u8; nodes];
+    let mut path: Vec<usize> = Vec::new();
+    for start in 0..nodes {
+        if state[start] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+        state[start] = 1;
+        while let Some(&mut (node, ref mut next)) = stack.last_mut() {
+            if let Some(&e) = out[node].get(*next) {
+                *next += 1;
+                let to = edges[e].1;
+                match state[to] {
+                    0 => {
+                        state[to] = 1;
+                        path.push(e);
+                        stack.push((to, 0));
+                    }
+                    1 => {
+                        // Remonte le chemin jusqu'à `to`.
+                        let mut cycle = vec![e];
+                        for &p in path.iter().rev() {
+                            cycle.push(p);
+                            if edges[p].0 == to {
+                                break;
+                            }
+                        }
+                        if edges[e].1 == edges[e].0 {
+                            return Some(vec![e]);
+                        }
+                        return Some(cycle);
+                    }
+                    _ => {}
+                }
+            } else {
+                state[node] = 2;
+                stack.pop();
+                path.pop();
+            }
+        }
+    }
+    None
+}
+
+/// Un véhicule face à un conflit, pour décider qui passe.
+#[derive(Clone, Copy, Debug)]
+struct Side {
+    /// Distance du pare-chocs à la zone de conflit, et à sa sortie (corps
+    /// compris).
+    s_in: f32,
+    s_out: f32,
+    speed: f32,
+    /// 2 : axe prioritaire ou feu vert ; 1 : stop, cédez-le-passage, rouge.
+    rank: u8,
+    left: bool,
+    from: Option<Leg>,
+    serial: u32,
+    /// Sa trajectoire bute sur le corps de l'autre : l'autre est en travers.
+    blocked: bool,
+    /// Déjà engagé dans le carrefour : il doit le dégager.
+    entered: bool,
+}
+
+impl Side {
+    /// Ne peut plus s'arrêter avant la zone, même en freinant fort (un
+    /// véhicule arrêté peut toujours attendre).
+    fn committed(&self) -> bool {
+        self.speed > 0.5 && self.s_in < self.speed * self.speed / (2.0 * HARD_BRAKE)
+    }
+
+    /// Déjà dans la zone : l'autre ne passera pas avant qu'il en sorte.
+    fn inside(&self) -> bool {
+        self.s_in <= 0.0
+    }
+
+    fn eta(&self) -> f32 {
+        arrival_s(self.s_in.max(0.0), self.speed)
+    }
+
+    /// Temps pour avoir entièrement dégagé la zone.
+    fn clear_s(&self) -> f32 {
+        arrival_s(self.s_out.max(0.0), self.speed)
+    }
+}
+
+/// `a` passe-t-il avant `b` ?
+fn goes_first(a: &Side, b: &Side) -> bool {
+    // Celui qui est déjà en travers du chemin de l'autre doit dégager.
+    match (a.blocked, b.blocked) {
+        (true, false) => return false,
+        (false, true) => return true,
+        _ => {}
+    }
+    match (a.inside(), b.inside()) {
+        (true, false) => return true,
+        (false, true) => return false,
+        _ => {}
+    }
+    // Qui est dans le carrefour le vide avant qu'un autre y entre (ceux qui
+    // arrivent attendent à la ligne, `drive`).
+    match (a.entered, b.entered) {
+        (true, false) => return true,
+        (false, true) => return false,
+        _ => {}
+    }
+    match (a.committed(), b.committed()) {
+        (true, false) => return true,
+        (false, true) => return false,
+        (true, true) => return (a.eta(), a.serial) < (b.eta(), b.serial),
+        (false, false) => {}
+    }
+    // Règle, puis créneau : celui qui doit céder passe quand même s'il a
+    // dégagé avant que l'autre n'arrive.
+    let by_rule = if a.rank != b.rank {
+        Some(a.rank > b.rank)
+    } else if a.left != b.left && a.from != b.from {
+        Some(!a.left)
+    } else {
+        None
+    };
+    match by_rule {
+        Some(true) => b.clear_s() + CROSS_GAP_S >= a.eta(),
+        Some(false) => a.clear_s() + CROSS_GAP_S < b.eta(),
+        None => (a.eta(), a.serial) < (b.eta(), b.serial),
+    }
 }
 
 /// Toute la circulation visible.
@@ -660,6 +1146,10 @@ pub struct TrafficView {
     /// Horloge des feux (s de jeu), partagée avec leur dessin.
     clock: f32,
     serials: u32,
+    /// Compteurs : pas refusés par le garde-fou, véhicules retirés après un
+    /// long blocage.
+    pub(crate) guard_stops: u32,
+    pub(crate) stuck_removed: u32,
 }
 
 impl Vehicle {
@@ -686,6 +1176,8 @@ impl Default for TrafficView {
             zebras: HashMap::new(),
             clock: 0.0,
             serials: 0,
+            guard_stops: 0,
+            stuck_removed: 0,
         }
     }
 }
@@ -950,8 +1442,18 @@ impl TrafficView {
         let lane = if anywhere { habit % lanes.max(1) } else { 0 };
         // Place libre ?
         let length = fleet()[model].length();
+        // devant : la longueur et une marge ; derrière : de quoi freiner pour
+        // qui arrive dans cette voie, raccords compris.
         let key = Track::Lane(legs[leg], lane);
-        if self.vehicles.iter().any(|v| v.track() == key && (v.d - d).abs() < length + 6.0) {
+        let models = fleet();
+        if self.vehicles.iter().any(|v| {
+            let behind = v.speed * v.speed / (2.0 * BRAKE) + models[v.model].front + 4.0;
+            if v.track() == key {
+                v.d - d < length + 6.0 && d - v.d < length + behind
+            } else {
+                v.connector.is_some() && v.legs.get(v.leg + 1) == Some(&legs[leg]) && v.next_lane == lane && d - self.network.range(legs[leg]).0 < length + behind
+            }
+        }) {
             return;
         }
         let strip = &self.network.strips[legs[leg].strip as usize];
@@ -969,6 +1471,11 @@ impl TrafficView {
         let (front, t) = self.network.pose(legs[leg], d, lat);
         let wheelbase = fleet()[model].wheelbase;
         let back = [front[0] - t[0] * wheelbase, front[1], front[2] - t[1] * wheelbase];
+        // Personne à cet endroit, à un mètre près.
+        let shape = Shape::of(&fleet()[model], front, back, 1.0);
+        if self.vehicles.iter().any(|o| shape.touches(&Shape::vehicle(o))) {
+            return;
+        }
         let pace = 0.88 + 0.2 * self.unit();
         self.serials = self.serials.wrapping_add(1);
         self.vehicles.push(Vehicle {
@@ -994,6 +1501,7 @@ impl TrafficView {
             leaving: false,
             stuck: 0.0,
             halted: false,
+            held: 0.0,
             serial: self.serials,
         });
     }
@@ -1007,7 +1515,7 @@ impl TrafficView {
         for (k, v) in self.vehicles.iter().enumerate() {
             let mut push = |junction: u32, from: Leg, inside: bool, eta: f32| {
                 let entry = network.entry(from);
-                out.entry(junction).or_default().push(Approach { vehicle: k, from, control: entry.control, light_group: entry.light.0, inside, eta });
+                out.entry(junction).or_default().push(Approach { vehicle: k, from, control: entry.control, inside, eta, speed: v.speed });
             };
             // Dedans : le carrefour au bout du tronçon qu'on quitte.
             let mut leg = v.leg;
@@ -1032,6 +1540,157 @@ impl TrafficView {
                 leg += 1;
                 let n = v.legs[leg];
                 ahead += network.range(n).1 - network.range(n).0;
+            }
+        }
+        out
+    }
+
+    /// Conflits entre trajectoires autour des carrefours : pour chaque
+    /// véhicule qui doit céder, (distance d'arrêt pour l'IDM, vitesse de
+    /// l'obstacle).
+    ///
+    /// Prennent part : ceux qui sont dans un carrefour (sur un raccord, ou
+    /// dont l'arrière n'en est pas encore sorti), et la tête de chaque file
+    /// qui en approche. Deux d'entre eux sont comparés dès que leurs
+    /// trajectoires prévues se rapprochent, quel que soit le carrefour.
+    fn conflict_leaders(&self) -> Vec<Option<(f32, f32)>> {
+        let network = &self.network;
+        let models = fleet();
+        let mut out: Vec<Option<(f32, f32)>> = vec![None; self.vehicles.len()];
+        // (véhicule, tronçon dont il franchit le bout, distance à sa ligne)
+        let mut members: Vec<(usize, Option<Leg>, f32)> = Vec::new();
+        let mut heads: FastMap<Track, usize> = FastMap::default();
+        for (k, v) in self.vehicles.iter().enumerate() {
+            let m = &models[v.model];
+            let leg = v.legs[v.leg];
+            if v.connector.is_some() {
+                members.push((k, Some(leg), 0.0));
+                continue;
+            }
+            let to_exit = network.range(leg).1 - v.d - m.front;
+            if v.leg + 1 < v.legs.len() && to_exit < 45.0 {
+                match heads.get(&v.track()) {
+                    Some(&i) if members[i].2 <= to_exit => {}
+                    Some(&i) => members[i] = (k, Some(leg), to_exit),
+                    None => {
+                        heads.insert(v.track(), members.len());
+                        members.push((k, Some(leg), to_exit));
+                    }
+                }
+            } else if v.leg > 0 && v.d - m.wheelbase - m.rear < network.range(leg).0 + 1.0 {
+                members.push((k, None, 0.0));
+            }
+        }
+        if members.len() < 2 {
+            return out;
+        }
+        let plans: Vec<Plan> = members
+            .iter()
+            .map(|&(k, from, to_exit)| {
+                let v = &self.vehicles[k];
+                let mut reach = (v.speed * v.speed / (2.0 * BRAKE) + 30.0).min(PLAN_REACH_M);
+                // Retenu à sa ligne (feu rouge, orange où l'on peut s'arrêter,
+                // stop pas encore marqué) : sa trajectoire s'arrête là.
+                if let (Some(from), false) = (from, v.connector.is_some()) {
+                    let entry = network.entry(from);
+                    let to_line = to_exit - entry.line;
+                    let held = match entry.control {
+                        Control::Lights => match light(self.clock, entry.light) {
+                            Light::Red => true,
+                            Light::Amber => to_line >= v.speed * v.speed / (2.0 * 3.0) - 0.5,
+                            Light::Green => false,
+                        },
+                        Control::Stop => !v.halted,
+                        Control::Priority | Control::GiveWay => false,
+                    };
+                    if held && to_line > -0.3 {
+                        reach = reach.min(to_line.max(0.0));
+                    }
+                }
+                network.plan(v, reach)
+            })
+            .collect();
+        let boxes: Vec<[f32; 4]> = plans.iter().map(|p| p.bounds).collect();
+        // Décisions : (qui cède, à qui, distance d'arrêt, vitesse de
+        // l'obstacle, simple règle de priorité plutôt qu'obstacle physique).
+        let mut edges: Vec<(usize, usize, f32, f32, bool)> = Vec::new();
+        let side = |x: usize, c: &Contact| {
+            let (k, from, _) = members[x];
+            let v = &self.vehicles[k];
+            let (rank, left) = match from {
+                Some(from) => {
+                    let entry = network.entry(from);
+                    let rank = match entry.control {
+                        Control::Priority => 2,
+                        Control::Lights => if light(self.clock, entry.light) == Light::Red { 1 } else { 2 },
+                        Control::Stop | Control::GiveWay => 1,
+                    };
+                    let turn = v.legs.get(v.leg + 1).map_or(0.0, |n| network.turn(from, *n));
+                    (rank, turn < -0.5)
+                }
+                None => (2, false),
+            };
+            // Impatience : après une longue attente, on force le passage (les
+            // autres, pas encore engagés, peuvent s'arrêter).
+            let (rank, left) = if v.stuck > IMPATIENT_S { (3, false) } else { (rank, left) };
+            Side { s_in: c.s_in, s_out: c.s_out + models[v.model].length(), speed: v.speed, rank, left, from, serial: v.serial, blocked: c.body, entered: v.connector.is_some() || from.is_none() }
+        };
+        let margin = 3.0;
+        for x in 0..members.len() {
+            for y in x + 1..members.len() {
+                let (ba, bb) = (boxes[x], boxes[y]);
+                if ba[0] - margin > bb[2] || bb[0] - margin > ba[2] || ba[1] - margin > bb[3] || bb[1] - margin > ba[3] {
+                    continue;
+                }
+                let (ka, kb) = (members[x].0, members[y].0);
+                let (va, vb) = (&self.vehicles[ka], &self.vehicles[kb]);
+                // Même file : la distance de sécurité s'en occupe.
+                if va.track() == vb.track() {
+                    continue;
+                }
+                let (pa, pb) = (&plans[x], &plans[y]);
+                let gap = |c: &Contact| c.s_in - 0.3 + MIN_GAP_M;
+                match (contact(pa, pb), contact(pb, pa)) {
+                    (None, None) => {}
+                    (Some(c), None) => edges.push((x, y, gap(&c), if c.along { vb.speed } else { 0.0 }, false)),
+                    (None, Some(c)) => edges.push((y, x, gap(&c), if c.along { va.speed } else { 0.0 }, false)),
+                    (Some(ca), Some(cb)) => {
+                        let (sa, sb) = (side(x, &ca), side(y, &cb));
+                        // Règle seule : ni l'un ni l'autre n'est déjà en travers.
+                        let soft = !(sa.blocked || sb.blocked || sa.inside() || sb.inside());
+                        if goes_first(&sa, &sb) {
+                            edges.push((y, x, gap(&cb), 0.0, soft));
+                        } else {
+                            edges.push((x, y, gap(&ca), 0.0, soft));
+                        }
+                    }
+                }
+            }
+        }
+        // Des décisions prises deux à deux peuvent tourner en rond (A cède à
+        // B, B à C, C à A) : on libère, dans chaque cycle, celui qui a le plus
+        // de droits parmi ceux qui ne cèdent que par règle.
+        let rights = |x: usize| {
+            let (k, from, _) = members[x];
+            let v = &self.vehicles[k];
+            let rank = from.map_or(3, |f| match network.entry(f).control {
+                Control::Priority => 2,
+                Control::Lights => if light(self.clock, network.entry(f).light) == Light::Red { 1 } else { 2 },
+                Control::Stop | Control::GiveWay => 1,
+            });
+            let left = from.zip(v.legs.get(v.leg + 1)).is_some_and(|(f, n)| network.turn(f, *n) < -0.5);
+            let rank = if v.stuck > IMPATIENT_S { 4 } else { rank };
+            (std::cmp::Reverse(rank), left, v.serial)
+        };
+        for _ in 0..32 {
+            let Some(cycle) = find_cycle(members.len(), &edges) else { break };
+            let Some(&free) = cycle.iter().filter(|&&e| edges[e].4).min_by_key(|&&e| rights(edges[e].0)) else { break };
+            edges.swap_remove(free);
+        }
+        for &(x, _, gap, speed, _) in &edges {
+            let k = members[x].0;
+            if out[k].is_none_or(|(g, _)| gap < g) {
+                out[k] = Some((gap, speed));
             }
         }
         out
@@ -1093,25 +1752,49 @@ impl TrafficView {
         // Qui s'arrête pour quel passage (décidé plus bas).
         let mut yielding: Vec<(usize, usize)> = Vec::new();
         let junctions = self.junction_traffic();
+        let conflicts = self.conflict_leaders();
+        // Contours : personne ne fait un pas qui le ferait chevaucher un autre.
+        let mut shapes: Vec<Shape> = self.vehicles.iter().map(Shape::vehicle).collect();
+        let mut grid: FastMap<(i32, i32), Vec<usize>> = FastMap::default();
+        for (i, shape) in shapes.iter().enumerate() {
+            grid.entry(cell(shape.center)).or_default().push(i);
+        }
         let clock = self.clock;
+        let (mut guard_stops, mut stuck_removed) = (0, 0);
         let network = &self.network;
         // Files : véhicules de chaque voie, triés par position.
-        let mut queues: HashMap<Track, Vec<(f32, f32, f32)>> = HashMap::with_capacity(self.vehicles.len());
+        let mut queues: FastMap<Track, Vec<(f32, f32, f32)>> = FastMap::with_capacity_and_hasher(self.vehicles.len(), Default::default());
         for v in &self.vehicles {
             // (avant, arrière, vitesse) le long de la file.
             let m = &models[v.model];
             queues.entry(v.track()).or_default().push((v.d + m.front, v.d - m.wheelbase - m.rear, v.speed));
+            // En plein changement de voie : présent dans les deux.
+            if v.connector.is_none() {
+                let leg = v.legs[v.leg];
+                let lanes = network.lanes(leg);
+                if lanes.get(v.lane as usize).is_some_and(|l| (v.lat - l).abs() > 0.3) {
+                    let other = (0..lanes.len()).filter(|i| *i != v.lane as usize).min_by(|a, b| (v.lat - lanes[*a]).abs().total_cmp(&(v.lat - lanes[*b]).abs()));
+                    if let Some(other) = other {
+                        queues.entry(Track::Lane(leg, other as u8)).or_default().push((v.d + m.front, v.d - m.wheelbase - m.rear, v.speed));
+                    }
+                }
+            }
         }
         for q in queues.values_mut() {
             q.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        // Insertions : véhicules des raccords qui mènent à une même voie, avec
-        // la distance qui leur reste. Le plus proche de la voie passe devant.
-        let mut merges: HashMap<(Leg, u8), Vec<Merging>> = HashMap::new();
+        // Dernier véhicule engagé dans un raccord depuis chaque voie : son
+        // arrière (abscisse du raccord, négative s'il dépasse encore dans la
+        // voie), sa vitesse.
+        let mut departed: FastMap<(Leg, u8), (f32, f32)> = FastMap::default();
         for v in &self.vehicles {
-            if let (Some(c), Some(n)) = (&v.connector, v.legs.get(v.leg + 1)) {
+            if v.connector.is_some() {
                 let m = &models[v.model];
-                merges.entry((*n, v.next_lane)).or_default().push((c.length - v.d, m.wheelbase + m.rear, v.speed));
+                let rear = v.d - m.wheelbase - m.rear;
+                let slot = departed.entry((v.legs[v.leg], v.lane)).or_insert((f32::MAX, 0.0));
+                if rear < slot.0 {
+                    *slot = (rear, v.speed);
+                }
             }
         }
         // Premier véhicule devant `d` (son arrière, sa vitesse).
@@ -1131,19 +1814,24 @@ impl TrafficView {
             let mut limit;
             let stop_at; // distance restante avant une fin de course
             let mut leader = ahead(&v.track(), nose).map(|(rear, s)| (rear - nose, s));
+            // En plein changement de voie : la voie qu'on quitte compte aussi.
+            if v.connector.is_none() {
+                let lanes = network.lanes(leg);
+                if lanes.get(v.lane as usize).is_some_and(|l| (v.lat - l).abs() > 0.3) {
+                    let other = (0..lanes.len()).filter(|i| *i != v.lane as usize).min_by(|a, b| (v.lat - lanes[*a]).abs().total_cmp(&(v.lat - lanes[*b]).abs()));
+                    if let Some((rear, s)) = other.and_then(|o| ahead(&Track::Lane(leg, o as u8), nose)) {
+                        if leader.is_none_or(|(g, _)| rear - nose < g) {
+                            leader = Some((rear - nose, s));
+                        }
+                    }
+                }
+            }
             if let Some(c) = &v.connector {
                 limit = c.speed.min(network.strips[leg.strip as usize].speed) * v.pace;
                 stop_at = f32::MAX;
                 if let Some(n) = next {
-                    let mine = c.length - v.d;
-                    for &(left, tail, s) in merges.get(&(n, v.next_lane)).into_iter().flatten() {
-                        if left < mine - 1e-3 {
-                            let gap = mine - left - tail - m.front;
-                            if leader.is_none_or(|(g, _)| gap < g) {
-                                leader = Some((gap, s));
-                            }
-                        }
-                    }
+                    // Les insertions venant d'autres raccords : couche des
+                    // conflits (`conflict_leaders`).
                     if leader.is_none() {
                         let start = network.range(n).0;
                         leader = ahead(&Track::Lane(n, v.next_lane), start - 1.0).map(|(rear, s)| (c.length - v.d + rear - start - m.front, s));
@@ -1170,6 +1858,12 @@ impl TrafficView {
                             let target = v.next_lane.min(network.lanes(n).len().saturating_sub(1) as u8);
                             leader = ahead(&Track::Connector(leg, n, v.lane, target), 0.0)
                                 .map(|(rear, s)| (exit - nose + rear, s))
+                                .or_else(|| {
+                                    // Engagé depuis notre voie vers une autre destination
+                                    // (il attend peut-être de tourner).
+                                    let (rear, s) = *departed.get(&(leg, v.lane))?;
+                                    Some((exit - nose + rear, s))
+                                })
                                 .or_else(|| {
                                     let start = network.range(n).0;
                                     let (p, _) = network.pose(leg, exit, 0.0);
@@ -1222,22 +1916,35 @@ impl TrafficView {
             for &(at, to_line, current) in &lines {
                 let entry = network.entry(at);
                 if entry.junction != 0 && to_line > -0.3 && to_line < LOOK_AHEAD_M {
-                    let blocked = current && jammed;
-                    let hold = blocked || match entry.control {
-                        Control::Priority => current && conflict(&junctions, entry.junction, k, at, Yield::InJunctionFromMinor),
-                        Control::Lights => match light(clock, entry.light) {
-                            Light::Green => current && conflict(&junctions, entry.junction, k, at, Yield::InJunctionCrossAxis(entry.light.0)),
-                            // À l'orange, on passe si l'on ne peut plus s'arrêter.
-                            Light::Amber => to_line >= v.speed * v.speed / (2.0 * 3.0) - 0.5,
-                            Light::Red => true,
-                        },
-                        Control::Stop | Control::GiveWay => {
-                            if current && entry.control == Control::Stop && !v.halted && v.speed < 0.15 && to_line < 2.0 {
-                                v.halted = true;
+                    // Les trajectoires qui se coupent dans le carrefour : couche
+                    // des conflits. Ici : signalisation, et sortie encombrée.
+                    let hold = if current && jammed {
+                        true
+                    } else {
+                        match entry.control {
+                            Control::Priority => false,
+                            Control::Lights => match light(clock, entry.light) {
+                                Light::Green => false,
+                                // À l'orange, on passe si l'on ne peut plus s'arrêter.
+                                Light::Amber => to_line >= v.speed * v.speed / (2.0 * 3.0) - 0.5,
+                                Light::Red => true,
+                            },
+                            Control::Stop | Control::GiveWay => {
+                                if current && entry.control == Control::Stop && !v.halted && v.speed < 0.15 && to_line < 2.0 {
+                                    v.halted = true;
+                                }
+                                if entry.control == Control::Stop && !(current && v.halted) {
+                                    true
+                                } else {
+                                    // Un créneau devant les prioritaires qui arrivent ; longue
+                                    // attente : on finit par s'engager.
+                                    let wait = current && v.held < GIVE_UP_YIELD_S && conflict(&junctions, entry.junction, k, at);
+                                    if wait && to_line < 4.0 {
+                                        v.held += dt;
+                                    }
+                                    wait
+                                }
                             }
-                            let must_halt = entry.control == Control::Stop && !(current && v.halted);
-                            // Longue attente : on finit par s'engager (pas d'interblocage).
-                            must_halt || (current && v.stuck < GIVE_UP_YIELD_S && conflict(&junctions, entry.junction, k, at, Yield::Everyone))
                         }
                     };
                     if hold {
@@ -1248,6 +1955,20 @@ impl TrafficView {
                             leader = Some((stop, 0.0));
                         }
                     }
+                }
+            }
+            // Trajectoire coupée par un véhicule qui passe avant. On ne
+            // s'engage pas dans un carrefour pour s'y arrêter : l'attente se
+            // fait à la ligne.
+            if let Some((mut g, s)) = conflicts[k] {
+                if v.connector.is_none() && next.is_some() && network.entry(leg).junction != 0 {
+                    let to_line = network.range(leg).1 - nose - network.entry(leg).line;
+                    if to_line > -0.3 && g - MIN_GAP_M > to_line {
+                        g = to_line - 0.5 + MIN_GAP_M;
+                    }
+                }
+                if leader.is_none_or(|(lg, _)| g < lg) {
+                    leader = Some((g, s));
                 }
             }
             // Piéton engagé sur sa voie, ou qui attend au bord quand on peut
@@ -1293,6 +2014,8 @@ impl TrafficView {
             acc = acc.clamp(-7.0, ACCEL);
             v.speed = (v.speed + acc * dt).max(0.0);
             v.braking = acc < -0.6 || (v.speed < 0.3 && acc < 0.3);
+            let saved = (v.d, v.leg, v.lane, v.next_lane, v.lat, v.halted, v.front, v.back, v.roll, v.connector.is_some());
+            let mut dropped: Option<Connector> = None;
             let advance = v.speed * dt;
             v.d += advance;
             v.roll = (v.roll + advance / m.wheel_radius) % std::f32::consts::TAU;
@@ -1315,8 +2038,14 @@ impl TrafficView {
                 if wanted != v.lane && v.lane < count && exit - v.d > 14.0 && v.speed > 2.0 {
                     let step = if wanted > v.lane { v.lane + 1 } else { v.lane - 1 };
                     let target = Track::Lane(leg, step);
+                    // Devant : de quoi garder ses distances, freinage compris ;
+                    // derrière : de même pour celui qui arrive.
                     let clear = queues.get(&target).is_none_or(|q| {
-                        q.iter().all(|e| e.1 > v.d + m.front + 4.0 || e.0 < v.d - m.wheelbase - m.rear - 4.0 - (e.2 - v.speed).max(0.0) * 2.0)
+                        q.iter().all(|e| {
+                            let ahead = 4.0 + v.speed * HEADWAY_S + (v.speed - e.2).max(0.0).powi(2) / (2.0 * BRAKE);
+                            let behind = 4.0 + e.2 * HEADWAY_S + (e.2 - v.speed).max(0.0).powi(2) / (2.0 * BRAKE);
+                            e.1 > v.d + m.front + ahead || e.0 < v.d - m.wheelbase - m.rear - behind
+                        })
                     });
                     let centered = (v.lat - lanes[v.lane as usize]).abs() < 0.3;
                     if clear && centered {
@@ -1325,18 +2054,15 @@ impl TrafficView {
                 }
                 v.lane = v.lane.min(count - 1);
                 // Arrivée : le véhicule se range au bord.
-                let parking = final_leg && v.end - v.d < 14.0;
+                // (depuis la voie de droite seulement : sinon on couperait
+                // celle-ci ; on s'arrête alors dans sa voie)
+                let parking = final_leg && v.end - v.d < 14.0 && v.lane == 0;
                 let strip = &network.strips[leg.strip as usize];
                 let aim = if parking { (if leg.forward { 1.0 } else { -1.0 }) * (strip.half - 0.9) } else { lanes[v.lane as usize] };
                 let slide = (v.speed * 0.16).min(1.5) * dt;
                 v.lat += (aim - v.lat).clamp(-slide, slide);
                 if let Some(n) = next {
-                    let m = network.lanes(n).len().max(1) as u8;
-                    v.next_lane = match network.turn(leg, n) {
-                        a if a > 0.5 => 0,
-                        a if a < -0.5 => m - 1,
-                        _ => v.lane.min(m - 1),
-                    };
+                    v.next_lane = network.next_lane(leg, n, v.lane);
                 }
             }
 
@@ -1347,45 +2073,32 @@ impl TrafficView {
                     v.leg += 1;
                     v.lane = v.next_lane;
                     v.lat = network.lanes(v.legs[v.leg])[v.lane as usize];
-                    v.connector = None;
+                    dropped = v.connector.take();
                     v.halted = false;
+                    v.held = 0.0;
                 }
             } else if let Some(n) = next {
                 let exit = network.range(leg).1;
                 if v.d >= exit {
-                    let (p0, t0) = network.pose(leg, exit, v.lat);
-                    let start = network.range(n).0;
-                    let (p1, t1) = network.pose(n, start, network.lanes(n)[v.next_lane as usize]);
-                    let dist = ((p1[0] - p0[0]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt();
                     let excess = v.d - exit;
-                    // Pas à travers un carrefour, même compact : sur un
-                    // raccord, la voiture y compte comme présente.
-                    if dist < 4.0 && t0[0] * t1[0] + t0[1] * t1[1] > 0.9 && network.entry(leg).junction == 0 {
-                        // Continuité : on garde sa position latérale.
-                        let (c, _) = network.pose(n, start, 0.0);
-                        let (q, _) = network.pose(n, start, 1.0);
-                        v.lat = (p0[0] - c[0]) * (q[0] - c[0]) + (p0[2] - c[2]) * (q[2] - c[2]);
-                        v.leg += 1;
-                        v.lane = v.next_lane;
-                        v.d = start + excess;
-                        v.halted = false;
-                    } else {
-                        // Virage à droite : la courbe ne commence qu'à l'arrondi
-                        // de bordure (sinon elle mord sur le trottoir).
-                        let right = network.turn(leg, n) > 0.3;
-                        let (pre, post) = if right {
-                            let curb = |l: Leg, end: usize| network.strips[l.strip as usize].curb[usize::from(l.forward)][end];
-                            let from = network.strips[leg.strip as usize].length - curb(leg, 1);
-                            ((from - exit).max(0.0), (start - curb(n, 0)).max(0.0))
-                        } else {
-                            (0.0, 0.0)
-                        };
-                        let to_lat = network.lanes(n)[v.next_lane as usize];
-                        let lead: Vec<[f32; 3]> = (0..=4).map(|i| network.pose(leg, exit + pre * i as f32 / 4.0, v.lat).0).collect();
-                        let tail: Vec<[f32; 3]> = (0..=4).map(|i| network.pose(n, start - post * (1.0 - i as f32 / 4.0), to_lat).0).collect();
-                        let (ta, tb) = (network.pose(leg, exit + pre, 0.0).1, network.pose(n, start - post, 0.0).1);
-                        v.connector = Some(Connector::new(&lead, ta, tb, &tail));
-                        v.d = excess;
+                    match network.connector(leg, n, v.lat, v.next_lane) {
+                        None => {
+                            // Continuité : on garde sa position latérale.
+                            let start = network.range(n).0;
+                            let (p0, _) = network.pose(leg, exit, v.lat);
+                            let (c, _) = network.pose(n, start, 0.0);
+                            let (q, _) = network.pose(n, start, 1.0);
+                            v.lat = (p0[0] - c[0]) * (q[0] - c[0]) + (p0[2] - c[2]) * (q[2] - c[2]);
+                            v.leg += 1;
+                            v.lane = v.next_lane;
+                            v.d = start + excess;
+                            v.halted = false;
+                            v.held = 0.0;
+                        }
+                        Some(c) => {
+                            v.connector = Some(c);
+                            v.d = excess;
+                        }
                     }
                 }
             }
@@ -1397,9 +2110,38 @@ impl TrafficView {
             };
             let dir = normalize(sub(v.front, v.back));
             v.back = [v.front[0] - dir[0] * m.wheelbase, v.front[1] - dir[1] * m.wheelbase, v.front[2] - dir[2] * m.wheelbase];
+            // Garde-fou : un pas qui ferait toucher un autre véhicule n'a pas
+            // lieu (un contact déjà là n'empêche pas de s'en éloigner).
+            let shape = Shape::vehicle(v);
+            let before = shapes[k];
+            if near(&grid, shape.center).any(|j| j != k && shape.touches(&shapes[j]) && !before.touches(&shapes[j])) {
+                let had_connector;
+                (v.d, v.leg, v.lane, v.next_lane, v.lat, v.halted, v.front, v.back, v.roll, had_connector) = saved;
+                if had_connector && v.connector.is_none() {
+                    v.connector = dropped;
+                } else if !had_connector {
+                    v.connector = None;
+                }
+                v.speed = 0.0;
+                v.braking = true;
+                guard_stops += 1;
+                // Bloqué en changeant de voie : on renonce, retour dans la voie
+                // où se trouve le véhicule.
+                if v.connector.is_none() {
+                    let lanes = network.lanes(v.legs[v.leg]);
+                    if let Some(nearest) = (0..lanes.len()).min_by(|a, b| (v.lat - lanes[*a]).abs().total_cmp(&(v.lat - lanes[*b]).abs())) {
+                        v.lane = nearest as u8;
+                    }
+                }
+            } else {
+                shapes[k] = shape;
+            }
 
             // --- apparition, départ
             let arrived = v.leg + 1 == v.legs.len() && v.connector.is_none() && v.end - v.d < 0.6;
+            if !v.leaving && !arrived && v.stuck > 45.0 {
+                stuck_removed += 1;
+            }
             if arrived || v.stuck > 45.0 {
                 v.leaving = true;
             }
@@ -1424,6 +2166,8 @@ impl TrafficView {
             }
         }
         self.vehicles.retain(|v| !(v.leaving && v.scale <= 0.0));
+        self.guard_stops += guard_stops;
+        self.stuck_removed += stuck_removed;
     }
 }
 
@@ -1634,9 +2378,143 @@ mod tests {
             }
         });
         assert!(pairs > 1_000);
-        // Les insertions venant de deux raccords peuvent encore se gêner
-        // (priorités : lot suivant), mais cela doit rester rare.
-        assert!(overlaps * 100 < pairs * 2, "{overlaps} chevauchements sur {pairs}");
+        assert_eq!(overlaps, 0, "{overlaps} chevauchements sur {pairs}");
+    }
+
+    /// Contour au sol d'un véhicule (4 coins xz, sens horaire) et hauteur.
+    fn footprint(v: &Vehicle, margin: f32) -> ([[f32; 2]; 4], f32) {
+        let m = &fleet()[v.model];
+        let d = normalize([v.front[0] - v.back[0], 0.0, v.front[2] - v.back[2]]);
+        let (t, n) = ([d[0], d[2]], [-d[2], d[0]]);
+        let (a, b) = (m.front - margin, -(m.wheelbase + m.rear - margin));
+        let w = m.half_width - margin;
+        let p = [v.front[0], v.front[2]];
+        let c = |l: f32, s: f32| [p[0] + t[0] * l + n[0] * s, p[1] + t[1] * l + n[1] * s];
+        ([c(a, w), c(a, -w), c(b, -w), c(b, w)], (v.front[1] + v.back[1]) * 0.5)
+    }
+
+    /// Les deux contours se coupent-ils (axes séparateurs) ?
+    fn touch(a: &[[f32; 2]; 4], b: &[[f32; 2]; 4]) -> bool {
+        for poly in [a, b] {
+            for i in 0..4 {
+                let (p, q) = (poly[i], poly[(i + 1) % 4]);
+                let axis = [q[1] - p[1], p[0] - q[0]];
+                let proj = |x: &[[f32; 2]; 4]| x.iter().map(|c| c[0] * axis[0] + c[1] * axis[1]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                let (ra, rb) = (proj(a), proj(b));
+                if ra.1 < rb.0 || rb.1 < ra.0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Situation d'un véhicule, pour classer les chevauchements.
+    fn situation(view: &TrafficView, v: &Vehicle) -> &'static str {
+        if v.scale < 1.0 {
+            return if v.leaving { "départ" } else { "apparition" };
+        }
+        if v.connector.is_some() {
+            return "carrefour";
+        }
+        let lanes = view.network.lanes(v.legs[v.leg]);
+        let centred = lanes.get(v.lane as usize).is_some_and(|l| (v.lat - l).abs() < 0.3);
+        if v.leg + 1 == v.legs.len() && v.end - v.d < 14.0 {
+            "stationnement"
+        } else if !centred {
+            "changement de voie"
+        } else {
+            "voie"
+        }
+    }
+
+    /// Chevauchements de contours pendant `seconds` : (paires distinctes par
+    /// situation, contacts, images observées, pas refusés par le garde-fou).
+    fn overlap_audit(seconds: f32, margin: f32) -> (HashMap<String, usize>, usize, usize, u32) {
+        let mut kinds: HashMap<String, usize> = HashMap::new();
+        let mut seen: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+        let (mut hits, mut frames) = (0, 0);
+        let view = drive_demo(seconds, |view, _| {
+            frames += 1;
+            let shapes: Vec<_> = view.vehicles.iter().map(|v| footprint(v, margin)).collect();
+            for i in 0..shapes.len() {
+                for j in i + 1..shapes.len() {
+                    let (a, b) = (&shapes[i], &shapes[j]);
+                    if (a.1 - b.1).abs() > 2.5 || (a.0[0][0] - b.0[0][0]).abs() > 16.0 || (a.0[0][1] - b.0[0][1]).abs() > 16.0 || !touch(&a.0, &b.0) {
+                        continue;
+                    }
+                    hits += 1;
+                    let (u, w) = (&view.vehicles[i], &view.vehicles[j]);
+                    let key = (u.serial.min(w.serial), u.serial.max(w.serial));
+                    if seen.insert(key) {
+                        let mut s = [situation(view, u), situation(view, w)];
+                        s.sort_unstable();
+                        *kinds.entry(format!("{} / {}", s[0], s[1])).or_default() += 1;
+                    }
+                }
+            }
+        });
+        (kinds, hits, frames, view.guard_stops)
+    }
+
+    /// Aucun véhicule n'en traverse un autre, et c'est la conduite qui les
+    /// sépare, pas le garde-fou (qui reste un filet).
+    #[test]
+    fn vehicles_never_overlap() {
+        let (kinds, hits, frames, guard_stops) = overlap_audit(60.0, 0.05);
+        assert!(frames >= 1_000);
+        assert_eq!(hits, 0, "contacts : {kinds:?}");
+        assert!(guard_stops < 20, "{guard_stops} pas refusés par le garde-fou");
+    }
+
+    #[test]
+    #[ignore = "diagnostic : cargo test -p city-render --release -- --ignored flow_report --nocapture"]
+    fn flow_report() {
+        let mut moved = 0.0;
+        let mut count = 0usize;
+        let mut busy = std::time::Duration::ZERO;
+        let mut world = crate::scene::demo_city();
+        for _ in 0..crate::session::NEW_GAME_TICKS {
+            world.tick();
+        }
+        let strips = crate::scene::roads(&world);
+        let (_, network, _) = LaneNetwork::with_mesh(&world, &strips);
+        let mut view = TrafficView::default();
+        view.set_network(network);
+        let frames: u32 = 6_000;
+        let mut stuck = [0usize; 5];
+        for f in 0..frames {
+            let t = std::time::Instant::now();
+            view.step(&world, 8.0, 1.0 / 60.0);
+            busy += t.elapsed();
+            moved += view.vehicles.iter().map(|v| v.speed / 60.0).sum::<f32>();
+            count += view.vehicles.len();
+            if f % 1200 == 1199 {
+                stuck[(f / 1200) as usize] = view.vehicles.iter().filter(|v| v.stuck >= 15.0).count();
+            }
+        }
+        eprintln!("arrêtés depuis 15 s à t = 20, 40, 60, 80, 100 s : {stuck:?}");
+        eprintln!(
+            "{:.2} ms/image, {:.0} véhicules en moyenne, {:.0} m parcourus, {} pas refusés, {} retirés bloqués",
+            busy.as_secs_f64() * 1e3 / f64::from(frames),
+            count as f32 / frames as f32,
+            moved,
+            view.guard_stops,
+            view.stuck_removed
+        );
+    }
+
+    #[test]
+    #[ignore = "diagnostic : cargo test -p city-render --release -- --ignored overlap_report --nocapture"]
+    fn overlap_report() {
+        let (kinds, hits, frames, guard_stops) = overlap_audit(300.0, 0.05);
+        eprintln!("{guard_stops} pas refusés par le garde-fou");
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+        eprintln!("{hits} contacts sur {frames} images");
+        for (k, n) in kinds {
+            eprintln!("{n:5}  {k}");
+        }
     }
 
     #[test]
