@@ -115,6 +115,11 @@ impl LandValueLayer {
     /// Renvoie le nombre de tuiles dont la valeur a effectivement changé
     /// (métrique utile pour l'overlay et les tests de convergence).
     pub fn update(&mut self, zoning: &Zoning, road_access: &[bool], budget: usize) -> u32 {
+        self.update_with(zoning, road_access, budget, |_| Fixed::ZERO)
+    }
+
+    /// [`Self::update`], avec une décote par tuile (pollution, bruit).
+    pub fn update_with(&mut self, zoning: &Zoning, road_access: &[bool], budget: usize, penalty: impl Fn(TileId) -> Fixed) -> u32 {
         let len = self.values.len();
         if len == 0 {
             return 0;
@@ -140,7 +145,7 @@ impl LandValueLayer {
                     ZoneType::Industrial => self.params.industrial_bonus,
                     ZoneType::Unzoned => Fixed::ZERO,
                 };
-                value.clamp01()
+                (value - penalty(tile)).clamp01()
             };
 
             let old = self.values.get(tile).copied().unwrap_or(Fixed::ZERO);

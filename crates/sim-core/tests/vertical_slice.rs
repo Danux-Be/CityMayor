@@ -34,7 +34,7 @@ fn run(world: &mut World, ticks: u32) {
 /// `building_works_*`).
 fn instant_roads() -> SimConfig {
     // Électricité : tests dédiés (`power_*`) ; ici, la croissance seule.
-    SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, ..SimConfig::default() }
+    SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, pollution: false, ..SimConfig::default() }
 }
 
 #[test]
@@ -444,7 +444,7 @@ fn generated_world_grows_on_dry_land_only() {
 
 #[test]
 fn road_works_delay_access_until_the_road_opens() {
-    let config = SimConfig { building_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
+    let config = SimConfig { building_construction: false, power_required: false, water_required: false, pollution: false, ..SimConfig::default() };
     let mut world = World::new(config, 21, Terrain::flat(32, 32));
     world.queue(Command::BuildRoad {
         from: Point::new(tile_center_m(2), tile_center_m(10)),
@@ -608,7 +608,7 @@ fn roundabouts_are_closed_one_way_rings_that_streets_can_join() {
 #[test]
 fn building_works_go_through_every_stage_before_housing_anyone() {
     use sim_core::SimEvent;
-    let config = SimConfig { road_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
+    let config = SimConfig { road_construction: false, power_required: false, water_required: false, pollution: false, ..SimConfig::default() };
     let mut world = World::new(config, 31, Terrain::flat(32, 32));
     world.queue(Command::BuildRoad {
         from: Point::new(tile_center_m(2), tile_center_m(10)),
@@ -648,7 +648,7 @@ fn building_works_go_through_every_stage_before_housing_anyone() {
 
 #[test]
 fn demolishing_a_building_site_cancels_its_delivery() {
-    let config = SimConfig { road_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
+    let config = SimConfig { road_construction: false, power_required: false, water_required: false, pollution: false, ..SimConfig::default() };
     let mut world = World::new(config, 32, Terrain::flat(32, 32));
     world.queue(Command::BuildRoad {
         from: Point::new(tile_center_m(2), tile_center_m(10)),
@@ -782,7 +782,7 @@ fn routes_are_connected_and_never_go_against_one_way() {
 /// au-delà des zones.
 /// `island` : une seconde rue, sans lien avec la première.
 fn street_with_power(plant: Option<sim_core::ServiceKind>, island: bool) -> World {
-    let config = SimConfig { road_construction: false, building_construction: false, water_required: false, ..SimConfig::default() };
+    let config = SimConfig { road_construction: false, building_construction: false, water_required: false, pollution: false, ..SimConfig::default() };
     let mut world = World::new(config, 0x0E1E_C771, Terrain::flat(48, 40));
     world.queue(Command::BuildRoad { from: p(2, 8), to: p(44, 8), spec: RoadSpec::TWO_WAY });
     world.queue(Command::ZoneRect { rect: Rect::new(4, 9, 26, 11), zone: ZoneType::Residential });

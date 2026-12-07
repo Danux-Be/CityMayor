@@ -131,6 +131,8 @@ pub struct WaterSite {
     pub aquifer: Fixed,
     /// Alimenté en courant (toujours vrai si l'électricité ne compte pas).
     pub powered: bool,
+    /// Nappe sous un sol pollué (règles 6 et plus) : eau polluée.
+    pub fouled: bool,
 }
 
 /// Ce que le bilan a besoin de savoir de la ville.
@@ -253,7 +255,7 @@ impl WaterGrid {
             .filter(|(_, b)| b.complete)
             .map(|(id, b)| (id.index(), b, input.lots.at(b.tile).and_then(|lot| parts.part_of_segment(roads, lot.segment, input.now))))
             .collect();
-        let site = |i: usize| input.sites.get(i).copied().unwrap_or(WaterSite { shore_cm: None, aquifer: Fixed::ZERO, powered: false });
+        let site = |i: usize| input.sites.get(i).copied().unwrap_or(WaterSite { shore_cm: None, aquifer: Fixed::ZERO, powered: false, fouled: false });
 
         // --- égouts d'abord : ce que rejettent les sorties pollue les captages.
         let works = |i: usize, kind: ServiceKind| {
@@ -346,13 +348,15 @@ impl WaterGrid {
             if output == 0 {
                 continue;
             }
-            // En aval d'une sortie d'égout qui rejette : eau polluée.
-            let polluted = kind.needs_shore()
-                && outlets.iter().any(|o| {
-                    let (a, b) = (plot_of(*o), plot_of(i));
-                    let (dx, dy) = (i64::from((a.x - b.x).floor_to_int()), i64::from((a.y - b.y).floor_to_int()));
-                    dx * dx + dy * dy <= POLLUTION_REACH_M * POLLUTION_REACH_M && s.shore_cm <= site(*o).shore_cm
-                });
+            // En aval d'une sortie d'égout qui rejette, ou nappe sous un sol
+            // pollué : eau polluée.
+            let polluted = (kind.draws_groundwater() && s.fouled)
+                || kind.needs_shore()
+                    && outlets.iter().any(|o| {
+                        let (a, b) = (plot_of(*o), plot_of(i));
+                        let (dx, dy) = (i64::from((a.x - b.x).floor_to_int()), i64::from((a.y - b.y).floor_to_int()));
+                        dx * dx + dy * dy <= POLLUTION_REACH_M * POLLUTION_REACH_M && s.shore_cm <= site(*o).shore_cm
+                    });
             self.polluted_intakes[i] = polluted;
             self.flows[i] = output;
             supply += output;

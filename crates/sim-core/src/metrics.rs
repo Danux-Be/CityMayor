@@ -69,7 +69,10 @@ pub enum Overlay {
     /// Actifs à pied le long des rues, à l'heure de pointe.
     Pedestrians,
     Noise,
+    /// Pollution de l'air.
     Pollution,
+    /// Pollution du sol.
+    GroundPollution,
     ServiceCoverage,
     Electricity,
     Water,
@@ -84,7 +87,7 @@ pub enum Overlay {
 }
 
 impl Overlay {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Zone,
         Self::LandValue,
         Self::RoadAccess,
@@ -93,6 +96,7 @@ impl Overlay {
         Self::Pedestrians,
         Self::Noise,
         Self::Pollution,
+        Self::GroundPollution,
         Self::ServiceCoverage,
         Self::Electricity,
         Self::Water,
@@ -118,6 +122,9 @@ impl Overlay {
                 | Self::Electricity
                 | Self::Water
                 | Self::Sewage
+                | Self::Noise
+                | Self::Pollution
+                | Self::GroundPollution
         ) || self.resource().is_some()
     }
 
@@ -145,6 +152,7 @@ impl Overlay {
             Self::Pedestrians => "overlay-pedestrians",
             Self::Noise => "overlay-noise",
             Self::Pollution => "overlay-pollution",
+            Self::GroundPollution => "overlay-ground-pollution",
             Self::ServiceCoverage => "overlay-service-coverage",
             Self::Electricity => "overlay-electricity",
             Self::Water => "overlay-water",
@@ -173,6 +181,9 @@ mod tests {
                 Overlay::RoadAccess,
                 Overlay::Traffic,
                 Overlay::Pedestrians,
+                Overlay::Noise,
+                Overlay::Pollution,
+                Overlay::GroundPollution,
                 Overlay::Electricity,
                 Overlay::Water,
                 Overlay::Sewage,

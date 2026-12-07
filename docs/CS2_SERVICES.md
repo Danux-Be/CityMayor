@@ -142,6 +142,37 @@ des correctifs ont changé la pollution depuis [7].
 - Effets sur la santé, le bonheur et la valeur foncière, avec une vue pour
   chaque type.
 
+#### Ce qui a été fait (règles 6)
+- `sim-core/src/pollution.rs` : air et sol par cases de 64 m (8 × 8 tuiles),
+  en millièmes ; bilan toutes les 100 ticks.
+- Air : usines (4 ‰ par emploi, au plus 300 ‰, portée 2 cases), petite
+  centrale à charbon 900 ‰ (6 cases), centrale à charbon 1 000 ‰ (8), gaz
+  400 ‰ (4), géothermie 100 ‰ (3), incinérateur 700 ‰ (6), décharge 300 ‰
+  (4), recyclage 100 ‰ (2) ; nucléaire, solaire et éolien propres. Le
+  panache est décalé sous le vent du jour (8 directions, déduites du jour),
+  décroît avec le carré de la distance ; les panaches se cumulent avec une
+  saturation douce (s / (1 + s) : deux sources pleines font deux tiers) ; la pluie en lave la moitié, un parc en filtre
+  un quart (sa case et les voisines).
+- Sol : chaque mois, + 150 ‰ sous une décharge, 40 ‰ sous une centrale à
+  charbon, 30 ‰ sous un incinérateur, jusqu'à 30 ‰ sous une usine (moitié
+  dans les cases voisines) ; − 10 ‰ par mois ailleurs.
+- Bruit, par tuile : la charge de la route la plus proche (deux tuiles au
+  plus, décroissante), + 0,3 par usine voisine ; moitié moins sur une tuile
+  peinte « sol de forêt » ou près d'un parc.
+- Effets : exposition d'un habitant = air + (sol + bruit) / 2 ; le bonheur
+  perd jusqu'à 0,25 (moyenne des habitants, plancher gardé) ; la valeur
+  foncière perd jusqu'à 0,4 ; un sol pollué à plus de 300 ‰ gâte la nappe
+  (eau polluée d'une pompe à nappe ou d'un château d'eau) et les terres
+  fertiles (richesse × (1 − sol)).
+- Vues « Air pollution », « Ground pollution » et « Noise ».
+- Réglage sur la ville de démo : exposition moyenne 0,16 au départ et 0,15
+  au sixième mois (air 0,06 à 0,10, sol 0 à 0,08, bruit 0,13) ; 10 à 12 %
+  des habitants au-dessus de 0,5, tous à moins de 130 m d'une rangée
+  d'usines ; bonheur 0,57 au départ contre 0,61 sans pollution.
+- Pas encore fait : la santé (maladies, hôpitaux), la mort des forêts, la
+  pollution visible sur l'eau, les murs antibruit et les routes à arbres.
+- Les anciennes sauvegardes (règles 1 à 5) se rejouent sans pollution.
+
 ### Lot 4 : haute tension et échanges
 - Lignes haute tension posées à la main (pylônes Blender) et postes de
   transformation ; capacité des câbles sous les routes.
