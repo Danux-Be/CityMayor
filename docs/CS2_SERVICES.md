@@ -223,6 +223,33 @@ des correctifs ont changé la pollution depuis [7].
 - Icônes de problèmes au-dessus des bâtiments (pas de courant, pas d'eau,
   pollution) et liste des alertes.
 
+#### Ce qui a été fait
+- `sim-core/src/alerts.rs` : problèmes d'un bâtiment livré (sans courant,
+  sans eau, eau polluée, sans égouts, exposition d'au moins 0,5 pour un
+  logement), d'un service (sans courant s'il en consomme), et alertes de la
+  ville : bâtiments à problème (habitants et bâtiments touchés, le plus
+  peuplé pour y aller), pénurie de courant, d'eau, égouts non traités,
+  déficit du mois. Rien n'est mémorisé : tout se lit sur l'état du monde.
+- Fiches (clic sans outil) : un service montre son type, son état (s'il
+  consomme), son entretien, sa production (centrales : maintenant / au
+  maximum), sa consommation, la capacité d'un transformateur, la charge
+  d'une batterie, l'eau pompée et la qualité du captage, les égouts traités,
+  la fumée (part et portée) et la pollution du sol ; une ligne haute tension,
+  sa longueur, son entretien et ses deux bouts ; un bâtiment, en plus,
+  courant, eau, égouts et exposition.
+- Bouton « Alerts » (et leur nombre) dans la barre du haut : la liste, et
+  « Show next » centre la caméra sur le bâtiment de l'alerte suivante et
+  ouvre sa fiche. Relevé toutes les 20 ticks.
+- Icônes au-dessus des 300 bâtiments à problème les plus proches (moins de
+  1,4 km) : éclair, goutte, goutte brune, flèches de recyclage, cône ;
+  pictogrammes des services, tournés vers la caméra.
+- Correction (règles 7) : un bâtiment vide n'est alimenté que si son
+  quartier a vraiment du courant, ou un transformateur relié à une source ;
+  avant, un quartier sans production mais avec un service passait pour
+  alimenté et ses logements se remplissaient puis se vidaient.
+- `CITYMAYOR_PANEL=alerts` (avec `CITYMAYOR_TOUR` : vue « alerte ») et
+  `CITYMAYOR_PANEL=service` (fiche de la centrale) pour les captures.
+
 Ensuite viendraient la santé, l'éducation, la police, les pompiers et les
 déchets : services à **capacité** avec leurs véhicules, qui roulent dans le
 trafic du lot 4 des véhicules. Puis la progression (paliers, arbre de

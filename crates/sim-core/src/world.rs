@@ -1059,6 +1059,14 @@ impl World {
         (Fixed::from_int(self.zoning.width() as i32 * size), Fixed::from_int(self.zoning.height() as i32 * size))
     }
 
+    /// Production d'une centrale à l'heure actuelle (kW) ; 0 pour les autres
+    /// services.
+    #[must_use]
+    pub fn service_output_kw(&self, kind: ServiceKind) -> u32 {
+        let ticks_per_hour = (self.config.ticks_per_day / 24).max(1);
+        crate::power::output_kw(kind, self.calendar.hour_of_day(self.tick), crate::power::wind_permille(self.tick.raw() / ticks_per_hour))
+    }
+
     /// Lignes haute tension posées.
     #[must_use]
     pub fn power_lines(&self) -> &[PowerLine] {
@@ -2466,8 +2474,7 @@ mod tests {
         live(&mut linked, 3_000);
         // Sans ligne, l'est reste dans le noir (les premiers arrivés y
         // restent, personne ne les rejoint).
-        let dark = cut.power().unwrap();
-        assert!(dark.unpowered_residents > 0 && dark.served_kw == 0);
+        assert_eq!(cut.census().population, 0, "sans ligne, personne ne s'installe à l'est");
         assert!(linked.census().population > 0 && linked.power().unwrap().served_kw > 0);
         let grid = linked.power().unwrap();
         assert_eq!(grid.unpowered_residents, 0);
@@ -2556,6 +2563,56 @@ mod tests {
     }
 
     #[test]
+    fn a_dark_quarter_raises_alerts_that_a_line_clears() {
+        use crate::alerts::{AlertKind, Problem};
+        let gas = [(ServiceKind::GasPlant, 12)];
+        let east = [(ServiceKind::TransformerStation, 70), (ServiceKind::FireHouse, 80)];
+        let mut world = two_quarters(RULES, &gas, &east);
+        live(&mut world, 3_000);
+        let alerts = world.alerts();
+        let dark = alerts.iter().find(|a| a.kind == AlertKind::Problem(Problem::NoPower)).expect("pas d'alerte de courant");
+        // Logements vides et sans courant : personne ne s'y installe.
+        assert!(dark.buildings > 0 && world.census().population == 0);
+        let at = dark.at.unwrap();
+        assert!(world.building_problems(at).contains(Problem::NoPower));
+        assert_eq!(world.building_problems(at).worst(), Some(Problem::NoPower));
+        // La caserne (consomme) est dans le noir, le transformateur non.
+        assert!(world.service_problems(2).contains(Problem::NoPower));
+        assert!(world.service_problems(1).is_empty());
+        // Assez de production en tout : pas de pénurie, juste un quartier isolé.
+        assert!(!alerts.iter().any(|a| matches!(a.kind, AlertKind::PowerShortage { .. })));
+        let (a, b) = (center(&world, 0), center(&world, 1));
+        line(&mut world, a, b);
+        live(&mut world, 300);
+        assert!(!world.alerts().iter().any(|a| a.kind == AlertKind::Problem(Problem::NoPower)), "{:?}", world.alerts());
+        assert!(world.troubled_buildings().is_empty());
+        assert!(world.service_problems(2).is_empty());
+        assert!(world.service_output_kw(ServiceKind::GasPlant) > 0);
+    }
+
+    #[test]
+    fn a_coal_plant_next_door_flags_the_smoked_homes() {
+        use crate::alerts::Problem;
+        let coal = [(ServiceKind::CoalPlant, 8), (ServiceKind::CoalPlant, 22), (ServiceKind::CoalPlant, 36)];
+        let mut world = smog_town(RULES, &coal);
+        live(&mut world, 1_000);
+        // Le vent tourne d'un jour à l'autre : en douze jours, il rabat la
+        // fumée sur les maisons.
+        let mut flagged = false;
+        for _ in 0..48 {
+            // Un quart de jour.
+            live(&mut world, 1_800);
+            for (tile, p) in world.troubled_buildings() {
+                let heavy = world.exposure_at(tile) >= Fixed::from_permille(crate::alerts::HEAVY_EXPOSURE_PERMILLE);
+                assert_eq!(p.contains(Problem::Pollution), heavy);
+                flagged |= heavy;
+            }
+        }
+        assert!(flagged, "personne d'enfumé");
+        assert!(world.alerts().iter().all(|a| a.at.is_none() || a.buildings > 0));
+    }
+
+    #[test]
     fn old_saves_ignore_power_lines() {
         let mut world = two_quarters(TRANSMISSION_RULES - 1, &[], &[(ServiceKind::TransformerStation, 70)]);
         let b = center(&world, 0);
@@ -2582,7 +2639,9 @@ mod tests {
     }
 
     fn smog_town(rules: u32, kinds: &[(ServiceKind, i32)]) -> World {
-        let config = SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
+        let mut config =
+            SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
+        config.budget.start_funds_cents = 100_000_000;
         let mut world = World::new(config, 9, Terrain::flat(64, 48));
         world.set_rules(rules);
         world.queue(Command::BuildRoad { from: tile_point(1, 20), to: tile_point(62, 20), spec: crate::road::RoadSpec::TWO_WAY });

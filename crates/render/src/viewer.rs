@@ -1120,6 +1120,12 @@ pub(crate) struct OrbitCamera {
 }
 
 impl OrbitCamera {
+    /// Glisse vers un point (alerte), en se rapprochant au besoin.
+    pub(crate) fn glide_to(&mut self, focus: Vec3) {
+        self.target_focus = focus;
+        self.target_distance = self.target_distance.min(260.0);
+    }
+
     /// Saut immédiat vers un point de vue (tour, tests scriptés).
     pub(crate) fn look_at(&mut self, focus: Vec3, yaw: f32, pitch: f32, distance: f32) {
         self.target_focus = focus;
@@ -2721,6 +2727,16 @@ impl Tour {
             let start = Vec3::from(scene::start_focus(world));
             views.push(("territoire".to_owned(), start, 0.8, 0.75, 2_600.0));
             views.push(("depart".to_owned(), start, 0.8, 0.62, 420.0));
+        }
+        // `CITYMAYOR_PANEL=alerts` : le bâtiment de la première alerte, ses
+        // icônes de problème.
+        if std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "alerts") {
+            if let Some(tile) = world.alerts().iter().find_map(|a| a.at) {
+                let size = world.config().tile_size_m as f32;
+                let w = world.zoning().width();
+                let (x, z) = (((tile.raw() % w) as f32 + 0.5) * size, ((tile.raw() / w) as f32 + 0.5) * size);
+                views.push(("alerte".to_owned(), Vec3::new(x, nature::ground_altitude_m(world, x, z), z), 0.7, 0.6, 240.0));
+            }
         }
         if std::env::var_os("CITYMAYOR_LINES").is_some() {
             if let Some((a, b, _)) = trial_line_route(world) {

@@ -351,6 +351,9 @@ impl PowerGrid {
         // Haute tension : ce que chaque partie reçoit (+) ou cède (−).
         let mut flow: BTreeMap<u32, i64> = BTreeMap::new();
         let mut injected = 0u64;
+        // Quartiers qu'un transformateur relie à une source (ils peuvent
+        // recevoir, même vides).
+        let mut reachable: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         if let Some(networks) = input.transmission {
             let mut need: BTreeMap<u32, u64> = BTreeMap::new();
             for (service, part) in input.services.iter().zip(&service_parts) {
@@ -368,6 +371,22 @@ impl PowerGrid {
                 let v = supply.get(p).copied().unwrap_or(0) as i64 - need.get(p).copied().unwrap_or(0) as i64;
                 net.insert(*p, v);
             }
+            for network in networks {
+                let fed = network.outside > 0
+                    || network.services.iter().any(|&i| {
+                        let kind = input.services.get(i).map(|s| s.kind);
+                        outputs.get(i).copied().unwrap_or(0) > 0 || kind.is_some_and(|k| k.is_battery())
+                    });
+                if fed {
+                    for &i in &network.services {
+                        if let (Some(s), Some(Some(p))) = (input.services.get(i), service_parts.get(i)) {
+                            if s.kind == ServiceKind::TransformerStation {
+                                reachable.insert(*p);
+                            }
+                        }
+                    }
+                }
+            }
             injected = self.balance(input, networks, &service_parts, &outputs, &mut net, &mut flow);
         } else {
             self.batteries.clear();
@@ -379,6 +398,13 @@ impl PowerGrid {
             let room = left.entry(*p).or_default();
             *room = room.saturating_add_signed(*f);
         }
+        // Règles 7 : un bâtiment vide n'est alimenté que si son quartier a
+        // vraiment du courant (avant, un quartier sans production mais avec
+        // un service comptait pour 0 kW disponible, et ses logements vides
+        // passaient pour alimentés : on y emménageait, puis on en partait).
+        let mut lit: std::collections::BTreeSet<u32> = left.iter().filter(|(_, v)| **v > 0).map(|(p, _)| *p).collect();
+        lit.extend(reachable);
+        let strict = input.transmission.is_some();
 
         // Consommateurs dans l'ordre : services, puis bâtiments par tuile.
         let mut served = 0u64;
@@ -409,14 +435,16 @@ impl PowerGrid {
             }
             let need = u64::from(building_demand_kw(b));
             demand += need;
-            let ok = part.and_then(|p| left.get_mut(&p)).is_some_and(|room| {
-                if *room >= need {
-                    *room -= need;
-                    true
-                } else {
-                    false
-                }
-            });
+            let dark = strict && need == 0 && !part.is_some_and(|p| lit.contains(&p));
+            let ok = !dark
+                && part.and_then(|p| left.get_mut(&p)).is_some_and(|room| {
+                    if *room >= need {
+                        *room -= need;
+                        true
+                    } else {
+                        false
+                    }
+                });
             if ok {
                 served += need;
                 self.powered[id.index()] = true;
