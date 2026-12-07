@@ -1,0 +1,132 @@
+# Services publics : électricité, eau, pollution
+
+Étude du 2026-12-07 : comment Cities: Skylines II (CS2) fait fonctionner ses
+réseaux et ses services, ce que CityMayor a déjà, et un découpage en lots pour
+l'étape 8 de la feuille de route.
+
+## Ce qu'on a vu dans une heure de jeu
+
+Vidéo « Cities: Skylines 2 - ONE HOUR OF GAMEPLAY » (Timeister, 2023), relue
+image par image, une par minute, faute de sous-titres :
+
+- 53 min : fiche d'une petite centrale à charbon (entretien, efficacité,
+  employés, production d'électricité, stockage, pollution du sol, de l'air et
+  sonore), fumée à la cheminée, pylônes au loin ;
+- 50 min : économie en onglets (budget, emprunts, impôts, services,
+  production) ;
+- 2 et 51 min : arbre de développement par famille de services (santé :
+  clinique, hôpital, crématorium, recherche) ;
+- 54 à 59 min : icônes de problèmes au-dessus des bâtiments ;
+- 17, 28, 49 min : vues d'information colorées sur la ville en blanc.
+
+## Ce que disent les sources
+
+| Sujet | CS2 |
+|---|---|
+| Transport du courant | Les routes portent des câbles basse tension ; les bâtiments s'y raccordent. Des lignes aériennes ou souterraines peuvent aussi être posées [1][3] |
+| Deux tensions | Basse tension pour les bâtiments ; haute tension pour les grosses centrales et l'import/export, reliées par des **postes de transformation** [1][3] |
+| Capacité | Câbles et lignes ont une capacité limitée : les câbles seuls ne transportent pas toute la production d'une grosse centrale [3] |
+| Stockage | Batteries de secours ; le solaire ne produit pas la nuit et a une petite batterie [3] |
+| Export | On vend le surplus par une ligne haute tension qui sort de la ville [4] |
+| Eau | Elle passe aussi par les routes. Pompage dans l'eau de surface ou dans les **nappes** souterraines [1][5][6] |
+| Égouts | Sortie d'égout vers l'eau libre, ou station d'épuration qui renvoie de l'eau propre dans le réseau [5] |
+| Pollution de l'eau | Une sortie d'égout pollue l'eau de surface en aval ; une nappe sous de l'industrie se pollue ; on ne pompe pas une eau polluée [5][6] |
+| Pollution de l'air | Suit le vent, se dilue, la pluie la réduit ; nuit à la santé des habitants proches [7] |
+| Pollution du sol | Sous l'industrie et les bâtiments polluants, ne bouge pas, s'aggrave ; abîme la santé, les terres fertiles et les forêts [7] |
+| Bruit | Les routes à arbres et les murs antibruit le réduisent ; les routes surélevées l'augmentent [7] |
+| Valeur foncière | Les services n'agissent qu'indirectement, en répondant aux besoins des habitants (changement par rapport à CS1) [8] |
+| Couverture | Plus de « couvrir la ville uniformément » : les services ont une **capacité** (un hôpital : 500 patients, 30 ambulances) et peuvent être limités à un quartier [8][9][10] |
+
+Non trouvé : les formules exactes (consommation par habitant, débit des câbles,
+diffusion de la pollution). Les sources datent surtout de la sortie (2023) ;
+des correctifs ont changé la pollution depuis [7].
+
+## Ce que CityMayor a déjà
+
+- **55 bâtiments de services** posables (`sim-core/src/service.rs`), dont
+  7 centrales, un poste de transformation, château d'eau, pompes (surface et
+  nappe), station d'épuration et sortie d'égout ; aucun n'a d'effet.
+- **Nappes** (`Resource::Groundwater`) qui attendent le réseau d'eau.
+- **Eau** par tuile (`water.rs`), saisons, température, pluie et neige
+  (`climate.rs`).
+- **Graphe routier** (nœuds, segments), qui peut porter câbles et tuyaux comme
+  dans CS2.
+- **Bonheur** (`Census::happiness_target`) prévu pour recevoir de nouveaux
+  termes : services, pollution, bruit. **Budget** mensuel (`economy.rs`), sans
+  entretien des services.
+- **Simulation déterministe** en entiers : tout ce qui suit doit rester en
+  `Fixed`, sans flottants, et tenir dans le budget par tick.
+
+## Proposition : cinq lots
+
+### Lot 1 : électricité
+- Chaque centrale produit des MW : charbon, gaz, nucléaire et géothermie en
+  continu ; solaire le jour seulement ; éolien selon le vent, tiré du climat.
+- Chaque bâtiment consomme selon son genre, sa taille et ses occupants.
+- Le courant circule par les routes : une centrale alimente la composante
+  connexe du réseau routier où elle est posée.
+- Si la demande dépasse la production, une partie des bâtiments est coupée,
+  toujours la même pour un état donné (déterminisme).
+- Effets d'une coupure : le bâtiment ne se construit plus, perd en bonheur,
+  et finit abandonné après un délai.
+- Entretien des centrales au budget.
+- Vue « Électricité » : production, consommation, bâtiments coupés.
+
+### Lot 2 : eau et égouts
+- Pompes : en surface sur une tuile d'eau, ou sur une nappe. Le château d'eau
+  sert de réserve.
+- Consommation par bâtiment ; l'eau usée part vers une sortie d'égout ou une
+  station d'épuration, par les routes elles aussi.
+- Une sortie d'égout pollue l'eau en aval ; une pompe dans une eau polluée
+  rend les habitants malades.
+- Vues « Eau » et « Égouts ».
+
+### Lot 3 : pollution
+- Air : émise par l'industrie et les centrales, poussée par le vent, lavée par
+  la pluie.
+- Sol : sous l'industrie et la décharge ; détruit les terres fertiles.
+- Bruit : trafic (charge des routes, déjà calculée), réduit par les arbres.
+- Effets sur la santé, le bonheur et la valeur foncière, avec une vue pour
+  chaque type.
+
+### Lot 4 : haute tension et échanges
+- Lignes haute tension posées à la main (pylônes Blender) et postes de
+  transformation ; capacité des câbles sous les routes.
+- Batteries.
+- Vente du surplus et achat du manque par une ligne qui sort de la carte.
+
+### Lot 5 : fiches et alertes
+- Fiche de chaque service, comme à 53 min dans la vidéo : entretien,
+  production, consommation, pollution émise.
+- Icônes de problèmes au-dessus des bâtiments (pas de courant, pas d'eau,
+  pollution) et liste des alertes.
+
+Ensuite viendraient la santé, l'éducation, la police, les pompiers et les
+déchets : services à **capacité** avec leurs véhicules, qui roulent dans le
+trafic du lot 4 des véhicules. Puis la progression (paliers, arbre de
+développement), qui débloquera tout cela petit à petit.
+
+## Sources
+
+1. Paradox, « Electricity & Water » (CS2) :
+   https://www.paradoxinteractive.com/games/cities-skylines-ii/features/electricity-water
+2. Colossal Order, journal de développement nº 6, électricité et eau :
+   https://colossalorder.fi/news/development-diary-6-electricity-water/
+3. Neowin, résumé du journal sur l'électricité et l'eau :
+   https://www.neowin.net/news/cities-skylines-2-has-big-electricity-and-water-management-upgrades/
+4. Shacknews, exporter l'électricité :
+   https://shacknews.com/article/137560/export-electricity-cities-skylines-2
+5. Stealth Optional, pollution de l'eau :
+   https://stealthoptional.com/guides/cities-skylines-2-water-pollution/
+6. GamesRadar, guide de la pollution :
+   https://www.gamesradar.com/cities-skylines-2-pollution-guide
+7. gameplay.tips, guide de la pollution ; PC Gamer, correctif sur la
+   pollution :
+   https://gameplay.tips/guides/cities-skylines-ii-pollution-guide.html ,
+   https://pcgamer.com/games/city-builder/the-latest-cities-skylines-2-patch-addresses-homelessness-and-pollution-issues-in-an-already-fraught-election-year
+8. Paradox, « City Services, Districts & Policies » (CS2) :
+   https://www.paradoxinteractive.com/games/cities-skylines-ii/features/city-services-districts-policies
+9. PCGamesN, quartiers de CS2 :
+   https://www.pcgamesn.com/cities-skylines-2/districts
+10. Bloxodes, bâtiments de services de CS2 :
+    https://bloxodes.com/wiki/cities-skylines-ii/service-buildings
