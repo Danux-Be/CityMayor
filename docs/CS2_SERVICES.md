@@ -299,6 +299,34 @@ développement), qui débloquera tout cela petit à petit.
   produit pas de matières ; on ne vide pas une décharge pleine ; les bennes
   ne s'arrêtent pas devant chaque bâtiment.
 
+### Lot 7 : santé et services funéraires (fait, règles 9)
+
+- `sim-core/src/health.rs` : chaque jour, 1 % des habitants tombent malades,
+  plus avec la pollution (jusqu'à +3 %), l'eau polluée (+1,5 %) et les
+  déchets qui débordent (+1 %). Sans soins, un malade guérit seul (15 % par
+  jour) ou meurt (4 %) ; on meurt aussi de vieillesse (0,05 % par jour).
+  Tirages entiers et reproductibles : la partie entière, plus une personne
+  avec la probabilité du reste, tirée d'un hachage du tick et du logement.
+- Clinique (4 ambulances, 100 patients par jour) et hôpital (15, 500) :
+  ils soignent d'abord les malades les plus proches par la route, jusqu'à
+  10 min ; il leur faut du courant.
+- Le défunt quitte son logement (d'autres habitants viennent) et attend un
+  corbillard : cimetière (4 corbillards, 60 par jour, 3 000 tombes, qui se
+  remplit) ou crématorium (3, 80 par jour, avec du courant).
+- Problèmes « Many sick » (au moins 5 % de malades, croix) et « Deceased
+  waiting » (plus d'un jour, temple) : bonheur −0,20 et −0,15 ; alerte
+  « Full cemeteries ». Vue « Health » avec le bilan de la ville ; fiches :
+  ambulances ou corbillards, patients ou défunts du jour, tombes ; sur un
+  logement, ses malades et les soins les plus proches.
+- Desserte par la route commune aux déchets et à la santé :
+  `sim-core/src/coverage.rs`.
+- Rendu : les ambulances roulent jour et nuit vers les logements qui ont
+  des malades, les corbillards (fourgon peint en noir) de jour ; autant que
+  de véhicules occupés.
+- Démo : un hôpital au sud de la rue est et un cimetière à l'ouest.
+- Pas encore : pas d'hélicoptère, pas d'épidémie, l'âge des habitants
+  n'est pas suivi (la vieillesse est un taux).
+
 ## Sources
 
 1. Paradox, « Electricity & Water » (CS2) :

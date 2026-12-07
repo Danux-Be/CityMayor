@@ -67,6 +67,7 @@ impl Plugin for HudPlugin {
             "water" => Some(Overlay::Water),
             "sewage" => Some(Overlay::Sewage),
             "garbage" => Some(Overlay::Garbage),
+            "health" => Some(Overlay::Health),
             "noise" => Some(Overlay::Noise),
             "pollution" | "air" => Some(Overlay::Pollution),
             "ground" => Some(Overlay::GroundPollution),
@@ -1408,6 +1409,22 @@ fn utility_rows(world: &World, tile: TileId, texts: &Texts) -> Vec<(String, Stri
         let kg = garbage.waiting_at_kg(tile.index());
         rows.push((texts.text("info-garbage"), texts.format(key, &[("kg", Arg::from(text::number(texts, kg as i64)))])));
     }
+    if let Some(health) = world.health() {
+        let building = world.buildings().at(tile).and_then(|id| world.buildings().get(id).map(|b| (id.index(), b.is_household())));
+        if let Some((slot, true)) = building {
+            let (sick, bodies) = (health.sick_at(slot), health.bodies_at(slot));
+            let value = if bodies > 0 {
+                texts.format("info-health-mourning", &[("count", Arg::from(bodies))])
+            } else if sick > 0 {
+                texts.format("info-health-sick", &[("count", Arg::from(sick))])
+            } else {
+                texts.text("info-health-good")
+            };
+            rows.push((texts.text("info-health"), value));
+            let care = health.care_of(slot).and_then(|i| world.services().get(i)).map_or_else(|| texts.text("info-none"), |s| texts.text(s.kind.message_key()));
+            rows.push((texts.text("info-care"), care));
+        }
+    }
     if world.pollution().is_some() {
         let exposure = world.exposure_at(tile).to_f32();
         rows.push((texts.text("info-pollution"), texts.format("info-percent", &[("percent", Arg::from((exposure * 100.0).round()))])));
@@ -1423,12 +1440,15 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
     let per_month = |cents: i64| texts.format("info-per-month", &[("value", Arg::from(text::money(texts, cents)))]);
     let mw = |kw: u64| (kw as f64 / 100.0).round() / 10.0;
     let mut rows = vec![(texts.text("info-type"), texts.text(kind.group().message_key()))];
-    let consumes = kind.power_demand_kw() > 0 || (kind.group() == ServiceGroup::Water && kind.water_needs_power()) || kind.garbage_needs_power();
+    let consumes = kind.power_demand_kw() > 0
+        || (kind.group() == ServiceGroup::Water && kind.water_needs_power())
+        || kind.garbage_needs_power()
+        || kind.health_needs_power();
     if consumes && world.power().is_some() {
         let key = if world.service_problems(index).contains(sim_core::Problem::NoPower) { "info-unpowered" } else { "info-powered" };
         rows.push((texts.text("info-status"), texts.text(key)));
     }
-    let upkeep = kind.upkeep_cents() + kind.water_upkeep_cents() + kind.garbage_upkeep_cents();
+    let upkeep = kind.upkeep_cents() + kind.water_upkeep_cents() + kind.garbage_upkeep_cents() + kind.health_upkeep_cents();
     if upkeep > 0 {
         rows.push((texts.text("info-upkeep"), per_month(upkeep)));
     }
@@ -1486,6 +1506,21 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
             rows.push((texts.text("info-landfill"), texts.format("info-tonnes-value", &[("now", t(stored)), ("peak", t(room))])));
         }
     }
+    let vehicles = kind.ambulances() + kind.hearses();
+    if vehicles > 0 {
+        let rate = world.health().map_or(0, |h| h.rate_per_day(index));
+        let (label, value, peak) = if kind.ambulances() > 0 {
+            ("info-ambulances", "info-patients-value", kind.patients_per_day())
+        } else {
+            ("info-hearses", "info-bodies-value", kind.bodies_per_day())
+        };
+        rows.push((texts.text(label), vehicles.to_string()));
+        rows.push((texts.text("info-health-service"), texts.format(value, &[("now", Arg::from(rate)), ("peak", Arg::from(peak))])));
+        if kind.graves() > 0 {
+            let used = world.health().map_or(0, |h| h.graves_used(id));
+            rows.push((texts.text("info-graves"), texts.format("info-graves-value", &[("now", Arg::from(used)), ("peak", Arg::from(kind.graves()))])));
+        }
+    }
     let ground = kind.ground_emission();
     if ground > 0 {
         rows.push((texts.text("info-ground-emission"), texts.format("info-ground-value", &[("percent", Arg::from(f64::from(ground) / 10.0))])));
@@ -1532,7 +1567,7 @@ fn alerts_content(tools: &Tools, board: &AlertBoard, world: &World, texts: &Text
                 AlertKind::PowerShortage { missing_kw } => texts.format("info-mw", &[("value", Arg::from((f64::from(missing_kw) / 100.0).round() / 10.0))]),
                 AlertKind::WaterShortage { missing_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(missing_l)))]),
                 AlertKind::SewageOverflow { untreated_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(untreated_l)))]),
-                AlertKind::LandfillFull { count } => count.to_string(),
+                AlertKind::LandfillFull { count } | AlertKind::CemeteryFull { count } => count.to_string(),
                 AlertKind::Deficit { net_cents } => text::money(texts, net_cents),
             };
             (texts.text(a.message_key()), value)
@@ -1597,6 +1632,8 @@ const fn problem_look(problem: sim_core::Problem) -> (usize, usize) {
         Problem::PollutedWater => (6, 1),
         Problem::NoSewage => (7, 0),
         Problem::Garbage => (7, 2),
+        Problem::Sick => (2, 0),
+        Problem::Mourning => (11, 0),
         Problem::Pollution => (14, 0),
     }
 }
@@ -1720,6 +1757,8 @@ fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMu
         let wanted = |s: &&sim_core::Service| match panel.as_str() {
             "service" => s.kind.power_peak_kw() > 0,
             "landfill" => s.kind.garbage_trucks() > 0,
+            "hospital" => s.kind.ambulances() > 0,
+            "cemetery" => s.kind.hearses() > 0,
             _ => false,
         };
         *inspected = true;
@@ -1772,6 +1811,8 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
         Overlay::Noise => [[0.9, 0.4, 0.8, 0.0], [0.95, 0.55, 0.85, 0.35], [0.95, 0.4, 0.75, 0.5], [0.9, 0.25, 0.6, 0.62], [0.8, 0.1, 0.45, 0.75]],
         // Déchets : ramassés (vert) → débordent (rouge).
         Overlay::Garbage => [[0.3, 0.85, 0.4, 0.45], [0.65, 0.85, 0.3, 0.5], [0.98, 0.8, 0.2, 0.55], [0.98, 0.5, 0.15, 0.6], [0.85, 0.15, 0.12, 0.65]],
+        // Santé : bien portants (transparent) → malades (rouge), deuil (violet).
+        Overlay::Health => [[0.95, 0.3, 0.3, 0.0], [0.98, 0.6, 0.55, 0.4], [0.95, 0.4, 0.35, 0.55], [0.85, 0.2, 0.25, 0.62], [0.45, 0.15, 0.5, 0.72]],
         // Crue : sec (transparent) → profond.
         Overlay::FloodRisk => [[0.35, 0.75, 1.0, 0.0], [0.35, 0.75, 1.0, 0.45], [0.25, 0.55, 1.0, 0.55], [0.25, 0.35, 0.95, 0.62], [0.35, 0.15, 0.8, 0.7]],
         // Ressources : rien (transparent) → riche.
@@ -1898,6 +1939,7 @@ fn update_panels(
         Overlay::Water => ("legend-water-dry", "legend-water-clean"),
         Overlay::Sewage => ("legend-sewage-off", "legend-sewage-on"),
         Overlay::Garbage => ("legend-garbage-collected", "legend-garbage-piled"),
+        Overlay::Health => ("legend-health-good", "legend-health-bad"),
         Overlay::Pollution | Overlay::GroundPollution => ("legend-pollution-clean", "legend-pollution-heavy"),
         Overlay::Noise => ("legend-noise-quiet", "legend-noise-loud"),
         _ => ("legend-low", "legend-high"),
@@ -1925,6 +1967,21 @@ fn update_panels(
                 },
             ),
             // Déchets : production, collecte possible, en attente (t).
+            // Santé : malades, soins possibles, décès, défunts qui attendent.
+            0 if overlay == Overlay::Health => sim.world.health().map_or_else(
+                || texts.text(overlay.message_key()),
+                |h| {
+                    texts.format(
+                        "legend-health-balance",
+                        &[
+                            ("sick", Arg::from(h.sick_residents)),
+                            ("care", Arg::from(h.care_capacity)),
+                            ("deaths", Arg::from(h.deaths_per_day)),
+                            ("waiting", Arg::from(h.bodies_waiting)),
+                        ],
+                    )
+                },
+            ),
             0 if overlay == Overlay::Garbage => sim.world.garbage().map_or_else(
                 || texts.text(overlay.message_key()),
                 |g| {

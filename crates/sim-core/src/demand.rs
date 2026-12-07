@@ -171,6 +171,8 @@ mod tests {
             polluted_share: Fixed::ZERO,
             pollution_exposure: Fixed::ZERO,
             garbage_share: Fixed::ZERO,
+            sick_share: Fixed::ZERO,
+            mourning_share: Fixed::ZERO,
         }
     }
 

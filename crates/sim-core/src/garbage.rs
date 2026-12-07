@@ -18,15 +18,15 @@
 //! installations servies dans l'ordre de `World::services`, bâtiments du plus
 //! proche au plus loin : même état, même collecte.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BTreeMap;
 
 use crate::building::{Building, BuildingKind, Buildings};
 use crate::fixed::Fixed;
-use crate::ids::{NodeId, SegmentId};
 use crate::lots::LotLayer;
-use crate::road::{Point, RoadNetwork};
+use crate::road::RoadNetwork;
 use crate::service::{Service, ServiceKind};
+
+pub use crate::coverage::service_road;
 use crate::time::Tick;
 
 /// Déchets d'un habitant (grammes par jour).
@@ -43,8 +43,6 @@ pub const COLLECT_RANGE_MS: u64 = 480_000;
 pub const TRUCK_KG_DAY: u64 = 10_000;
 /// Jours de déchets au-delà desquels un bâtiment est signalé.
 pub const PILE_DAYS: u64 = 2;
-/// Distance de la façade d'une installation à sa route (m).
-const SERVICE_REACH_M: i32 = 24;
 
 impl ServiceKind {
     /// Bennes de l'installation.
@@ -102,14 +100,6 @@ pub const fn building_garbage_g(b: &Building) -> u64 {
         BuildingKind::Shop => b.capacity as u64 * SHOP_JOB_G,
         BuildingKind::Factory => b.capacity as u64 * FACTORY_JOB_G,
     }
-}
-
-/// Route devant la façade d'un service : segment et point de la façade.
-#[must_use]
-pub fn service_road(roads: &RoadNetwork, service: &Service) -> Option<(SegmentId, Point)> {
-    let p = &service.plot;
-    let face = Point::new(p.center.x + p.front.x.mul(p.half_depth), p.center.y + p.front.y.mul(p.half_depth));
-    roads.nearest_on_road(face, Fixed::from_int(SERVICE_REACH_M)).map(|(seg, ..)| (seg, face))
 }
 
 /// Ce que la collecte a besoin de savoir de la ville.
@@ -284,17 +274,7 @@ impl Garbage {
                 budget = budget.min((room - stored) * 1_000);
             }
             capacity += kind.collect_kg_day();
-            let start = budget;
-            for slot in self.reach.get(index).map_or(&[][..], Vec::as_slice) {
-                if budget == 0 {
-                    break;
-                }
-                let stock = &mut self.stock_g[*slot as usize];
-                let take = (*stock).min(budget);
-                *stock -= take;
-                budget -= take;
-            }
-            let taken = start - budget;
+            let taken = crate::coverage::sweep(&mut self.stock_g, self.reach.get(index).map_or(&[][..], Vec::as_slice), budget);
             self.rates[index] = taken * per_day / ROUND_TICKS / 1_000;
             if room > 0 {
                 *self.stored_kg.entry(service.id).or_default() += taken / 1_000;
@@ -313,84 +293,10 @@ impl Garbage {
     /// Bâtiments à portée de chaque installation de déchets, par temps de
     /// route croissant.
     fn recompute_reach(&mut self, input: &GarbageInputs<'_>) {
-        let slots = input.buildings.slot_len();
-        self.reach = vec![Vec::new(); input.services.len()];
-        self.served_by = vec![0; slots];
-        let mut best = vec![u64::MAX; slots];
-        // Bâtiments par segment de leur parcelle.
-        let mut by_segment: BTreeMap<u32, Vec<(u32, Point)>> = BTreeMap::new();
-        for (id, b) in input.buildings.iter() {
-            if let Some(lot) = input.lots.at(b.tile) {
-                by_segment.entry(lot.segment.raw()).or_default().push((id.index() as u32, lot.center));
-            }
-        }
-        for (index, service) in input.services.iter().enumerate() {
-            if service.kind.garbage_trucks() == 0 {
-                continue;
-            }
-            let Some((start_seg, _)) = service_road(input.roads, service) else { continue };
-            let dist = travel_times(input.roads, start_seg, input.now);
-            let mut found: Vec<(u64, u32)> = Vec::new();
-            for (seg_raw, homes) in &by_segment {
-                let seg = SegmentId::new(*seg_raw);
-                let Some(s) = input.roads.segment(seg) else { continue };
-                let half = crate::traffic::travel_ms(input.roads, seg) / 2;
-                let cost = if seg == start_seg {
-                    half
-                } else {
-                    let at = |n: NodeId| dist.get(&n.raw()).copied().unwrap_or(u64::MAX);
-                    at(s.a).min(at(s.b)).saturating_add(half)
-                };
-                if cost <= COLLECT_RANGE_MS {
-                    found.extend(homes.iter().map(|(slot, _)| (cost, *slot)));
-                }
-            }
-            found.sort_unstable();
-            for (cost, slot) in &found {
-                if *cost < best[*slot as usize] {
-                    best[*slot as usize] = *cost;
-                    self.served_by[*slot as usize] = index as u32 + 1;
-                }
-            }
-            self.reach[index] = found.into_iter().map(|(_, slot)| slot).collect();
-        }
+        let reach =
+            crate::coverage::Reach::compute(input.roads, input.lots, input.buildings, input.services, input.now, COLLECT_RANGE_MS, |k| k.garbage_trucks() > 0);
+        (self.reach, self.served_by) = (reach.rounds, reach.served_by);
     }
-}
-
-/// Temps de route (ms) depuis un segment vers chaque nœud, jusqu'à
-/// [`COLLECT_RANGE_MS`] (Dijkstra sur le graphe orienté des routes ouvertes).
-fn travel_times(roads: &RoadNetwork, start: SegmentId, now: Tick) -> BTreeMap<u32, u64> {
-    let mut best: BTreeMap<u32, u64> = BTreeMap::new();
-    let mut open: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::new();
-    let Some(seg) = roads.segment(start) else { return best };
-    if !seg.is_open(now) {
-        return best;
-    }
-    let half = crate::traffic::travel_ms(roads, start) / 2;
-    for node in [seg.a, seg.b] {
-        best.insert(node.raw(), half);
-        open.push(Reverse((half, node.raw())));
-    }
-    while let Some(Reverse((g, raw))) = open.pop() {
-        if best.get(&raw).is_some_and(|b| g > *b) {
-            continue;
-        }
-        for edge in roads.neighbors(NodeId::new(raw)) {
-            if roads.segment(edge.segment).is_none_or(|s| !s.is_open(now)) {
-                continue;
-            }
-            let cost = g + crate::traffic::travel_ms(roads, edge.segment);
-            if cost > COLLECT_RANGE_MS {
-                continue;
-            }
-            let next = edge.to.raw();
-            if best.get(&next).is_none_or(|b| cost < *b) {
-                best.insert(next, cost);
-                open.push(Reverse((cost, next)));
-            }
-        }
-    }
-    best
 }
 
 #[cfg(test)]

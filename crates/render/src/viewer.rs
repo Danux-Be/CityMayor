@@ -2771,6 +2771,16 @@ impl Tour {
                 views.push(("benne".to_owned(), at, 0.6, 0.35, 22.0));
             }
         }
+        // `CITYMAYOR_HEALTH` : le premier hôpital, une ambulance, un corbillard.
+        if std::env::var_os("CITYMAYOR_HEALTH").is_some() {
+            if let Some((_, face)) = (0..world.services().len()).find(|i| world.services()[*i].kind.ambulances() > 0).and_then(|i| world.service_road(i)) {
+                let (x, z) = (face.x.to_f32(), face.y.to_f32());
+                let at = Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+                views.push(("hopital".to_owned(), at, 2.4, 0.5, 140.0));
+                views.push(("ambulance".to_owned(), at, 0.6, 0.6, 24.0));
+                views.push(("corbillard".to_owned(), at, 0.6, 0.6, 24.0));
+            }
+        }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
                 let (x, z) = ((a.x.to_f32() + b.x.to_f32()) * 0.5, (a.y.to_f32() + b.y.to_f32()) * 0.5);
@@ -2903,9 +2913,16 @@ fn tour_step(
             camera.look_at(focus, yaw, pitch, distance);
         }
     }
-    // Vue « benne » : la caméra suit la première benne à ordures.
-    if name == "benne" {
-        let truck = cars.as_ref().and_then(|c| c.view.vehicles().iter().find(|v| v.model == vehicles::GARBAGE_TRUCK).map(vehicles::Vehicle::front));
+    // Vues « benne », « ambulance », « corbillard » : la caméra suit le
+    // premier véhicule de ce rôle.
+    let duty = match name.as_str() {
+        "benne" => Some(vehicles::Duty::Garbage),
+        "ambulance" => Some(vehicles::Duty::Ambulance),
+        "corbillard" => Some(vehicles::Duty::Hearse),
+        _ => None,
+    };
+    if let Some(duty) = duty {
+        let truck = cars.as_ref().and_then(|c| c.view.vehicles().iter().find(|v| v.duty == Some(duty)).map(vehicles::Vehicle::front));
         if let Some([x, y, z]) = truck {
             for mut camera in &mut cameras {
                 camera.look_at(Vec3::new(x, y, z), yaw, pitch, distance);
