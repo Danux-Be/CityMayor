@@ -45,6 +45,7 @@
 //! - pas de sérialisation (l'état est déjà 100 % POD, un `serde` binaire
 //!   viendra en crate dédiée pour éviter d'alourdir le cœur).
 
+pub mod alerts;
 pub mod building;
 pub mod climate;
 pub mod command;
@@ -81,6 +82,7 @@ pub mod world;
 pub mod worldgen;
 pub mod zoning;
 
+pub use alerts::{Alert, AlertKind, Problem, Problems};
 pub use building::{Building, BuildingKind, BuildingTotals, Buildings, ConstructionStage};
 pub use climate::{Climate, ClimateParams, Season};
 pub use command::{Command, CommandError, Rect};

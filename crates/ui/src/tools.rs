@@ -629,7 +629,7 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
 
 /// Barrage sous le curseur.
 /// Ligne haute tension sous le curseur (à moins de 6 m de son axe).
-fn line_under(world: &World, p: [f32; 2]) -> Option<u32> {
+pub fn line_under(world: &World, p: [f32; 2]) -> Option<u32> {
     world
         .power_lines()
         .iter()

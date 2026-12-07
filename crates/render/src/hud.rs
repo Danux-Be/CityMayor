@@ -49,7 +49,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Feed>().init_resource::<PointerOverHud>();
+        app.init_resource::<Feed>().init_resource::<PointerOverHud>().init_resource::<AlertBoard>();
         // `CITYMAYOR_OVERLAY=traffic` (ou `land-value`, `zone`, `access`) :
         // vue d'information ouverte d'emblée (captures de vérification).
         let overlay = std::env::var("CITYMAYOR_OVERLAY").ok().and_then(|name| match name.as_str() {
@@ -76,6 +76,8 @@ impl Plugin for HudPlugin {
         if std::env::var("CITYMAYOR_TOOL").is_ok_and(|t| t == "land") {
             tools.controller.set_tool(Tool::Land);
         }
+        // `CITYMAYOR_PANEL=alerts` : panneau des alertes ouvert (captures).
+        tools.alerts_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "alerts");
         app.insert_resource(tools);
         app.insert_resource(ToolTest::from_env());
         // Diagnostic de performance (`CITYMAYOR_DISABLE=hud`).
@@ -94,8 +96,11 @@ impl Plugin for HudPlugin {
                 update_stats,
                 update_feed,
                 update_tooltip,
+                refresh_alerts,
                 update_panels,
+                update_alert_badge,
                 (update_overlay, update_contours, update_land),
+                problem_icons,
             )
                 .chain()
                 .run_if(in_state(crate::screens::AppState::InGame)),
@@ -128,6 +133,9 @@ pub struct Tools {
     brush_strength: usize,
     contours: bool,
     budget_open: bool,
+    alerts_open: bool,
+    /// Alerte montrée en dernier par « Show next ».
+    alert_cursor: usize,
     /// Bâtiment ou route dont le panneau d'infos est ouvert.
     selected: Option<Selected>,
     /// Position du curseur à l'appui du bouton gauche (clic ou glisser ?).
@@ -153,6 +161,8 @@ impl Default for Tools {
             brush_strength: 1,
             contours: true,
             budget_open: false,
+            alerts_open: false,
+            alert_cursor: 0,
             selected: None,
             press_at: None,
         }
@@ -164,6 +174,8 @@ impl Default for Tools {
 enum Selected {
     Building(TileId),
     Road(SegmentId),
+    Service(u32),
+    Line(u32),
 }
 
 /// Panneaux à lignes « libellé — valeur ».
@@ -171,10 +183,28 @@ enum Selected {
 enum PanelKind {
     Budget,
     Info,
+    Alerts,
 }
 
+/// Alertes de la ville, relevées toutes les [`ALERT_REFRESH_TICKS`].
+#[derive(Resource, Default)]
+pub(crate) struct AlertBoard {
+    at_tick: Option<u64>,
+    alerts: Vec<sim_core::Alert>,
+    troubled: Vec<(TileId, sim_core::Problems)>,
+    /// Services sans courant : indice, position (m).
+    services: Vec<[f32; 2]>,
+}
+
+/// Intervalle entre deux relevés des alertes (ticks : 1 s de jeu).
+const ALERT_REFRESH_TICKS: u64 = 20;
+
+/// Nombre d'alertes à côté du bouton.
+#[derive(Component)]
+struct AlertBadge;
+
 /// Lignes par panneau.
-const PANEL_ROWS: usize = 11;
+const PANEL_ROWS: usize = 16;
 
 #[derive(Component)]
 struct PanelRoot(PanelKind);
@@ -278,6 +308,9 @@ enum Action {
     Undo,
     Overlay(Option<Overlay>),
     ToggleBudget,
+    ToggleAlerts,
+    /// Centre la caméra sur le bâtiment de l'alerte suivante.
+    NextAlert,
     /// Taux (0 : habitants, 1 : entreprises), variation en points.
     Tax(usize, i8),
     CloseInfo,
@@ -463,6 +496,14 @@ fn setup_hud(
                 });
             });
             bar.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() }).with_children(|speeds| {
+                spawn_button(speeds, &hud_font, t("hud-alerts"), Action::ToggleAlerts, 80.0);
+                speeds.spawn((
+                    AlertBadge,
+                    Text::new(""),
+                    font(&hud_font, 14.0, 700),
+                    TextColor(Color::srgb(1.0, 0.55, 0.45)),
+                    Node { align_self: AlignSelf::Center, min_width: Val::Px(18.0), ..default() },
+                ));
                 spawn_button(speeds, &hud_font, t("hud-budget"), Action::ToggleBudget, 90.0);
                 speeds.spawn(Node { width: Val::Px(14.0), ..default() });
                 for (speed, key) in [(0u8, "hud-speed-label-pause"), (1, "hud-speed-label-normal"), (2, "hud-speed-label-fast"), (3, "hud-speed-label-fastest")]
@@ -697,6 +738,10 @@ fn setup_hud(
         ));
     });
     spawn_panel(&mut commands, &hud_font, PanelKind::Info, |_| {});
+    spawn_panel(&mut commands, &hud_font, PanelKind::Alerts, |panel| {
+        panel.spawn(Node { height: Val::Px(6.0), ..default() });
+        spawn_button(panel, &hud_font, t("alerts-show"), Action::NextAlert, 0.0);
+    });
     commands
         .spawn((
             Legend,
@@ -775,6 +820,7 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
     let (side, top) = match kind {
         PanelKind::Budget => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 64.0),
         PanelKind::Info => (UiRect { left: Val::Auto, right: Val::Px(14.0), ..default() }, 230.0),
+        PanelKind::Alerts => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 64.0),
     };
     commands
         .spawn((
@@ -806,7 +852,11 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
                 })
                 .with_children(|head| {
                     head.spawn((PanelTitle(kind), Text::new(""), font(hud_font, 17.0, 700), TextColor(TEXT)));
-                    let close = if kind == PanelKind::Budget { Action::ToggleBudget } else { Action::CloseInfo };
+                    let close = match kind {
+                        PanelKind::Budget => Action::ToggleBudget,
+                        PanelKind::Alerts => Action::ToggleAlerts,
+                        PanelKind::Info => Action::CloseInfo,
+                    };
                     spawn_button(head, hud_font, "×".into(), close, 30.0);
                 });
             for i in 0..PANEL_ROWS {
@@ -883,7 +933,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Contours => tools.contours,
         Action::Overlay(o) => tools.overlay == o,
         Action::ToggleBudget => tools.budget_open,
-        Action::Tax(..) | Action::CloseInfo | Action::Undo => false,
+        Action::ToggleAlerts => tools.alerts_open,
+        Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert => false,
     }
 }
 
@@ -966,7 +1017,16 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         Action::Contours => tools.contours = !tools.contours,
         Action::Undo => sim.world.queue(Command::Undo),
         Action::Overlay(o) => tools.overlay = o,
-        Action::ToggleBudget => tools.budget_open = !tools.budget_open,
+        Action::ToggleBudget => {
+            tools.budget_open = !tools.budget_open;
+            tools.alerts_open &= !tools.budget_open;
+        }
+        Action::ToggleAlerts => {
+            tools.alerts_open = !tools.alerts_open;
+            tools.budget_open &= !tools.alerts_open;
+        }
+        // Traité par `hud_buttons` (il faut la caméra et les alertes).
+        Action::NextAlert => {}
         Action::Tax(index, delta) => {
             let mut rates = sim.world.treasury().tax_percent;
             rates[index] = rates[index].saturating_add_signed(delta).min(sim_core::MAX_TAX_PERCENT);
@@ -988,6 +1048,7 @@ fn road_tool(tools: &Tools) -> Tool {
     Tool::Road { spec: RoadSpec::CATALOGUE[tools.road].1, curved: tools.curved }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hud_buttons(
     mouse: Res<ButtonInput<MouseButton>>,
     mut tools: ResMut<Tools>,
@@ -995,10 +1056,15 @@ fn hud_buttons(
     mut buttons: Query<(&HudButton, &mut BackgroundColor)>,
     mut panels: Query<(&SubPanel, &mut Node)>,
     mut services: Query<(&HudButton, &mut Node), Without<SubPanel>>,
+    board: Res<AlertBoard>,
+    mut orbit: Query<&mut OrbitCamera>,
 ) {
     let clicked = mouse.just_released(MouseButton::Left);
     for (button, _) in &buttons {
         if clicked && button.hovered {
+            if button.action == Action::NextAlert {
+                show_next_alert(&mut tools, &sim.world, &board, &mut orbit);
+            }
             apply(button.action, &mut tools, &mut sim);
             break;
         }
@@ -1208,13 +1274,17 @@ fn pick(world: &World, ground: [f32; 2]) -> Option<Selected> {
     if let Some(tile) = tile.filter(|t| world.buildings().at(*t).is_some()) {
         return Some(Selected::Building(tile));
     }
-    city_ui::tools::road_under(world, ground).map(Selected::Road)
+    if let Some(service) = world.service_at(city_ui::tools::point(ground)) {
+        return Some(Selected::Service(service.id));
+    }
+    city_ui::tools::road_under(world, ground).map(Selected::Road).or_else(|| city_ui::tools::line_under(world, ground).map(Selected::Line))
 }
 
 /// Contenu d'un panneau : titre et lignes (libellé, valeur).
 fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -> Option<(String, Vec<(String, String)>)> {
     let pct = |v: f32| texts.format("info-percent", &[("percent", Arg::from((v * 100.0).round()))]);
     match kind {
+        PanelKind::Alerts => None,
         PanelKind::Budget => {
             if !tools.budget_open {
                 return None;
@@ -1263,6 +1333,9 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     rows.push((texts.text("info-jobs"), text::number(texts, i64::from(if b.complete { b.capacity } else { 0 }))));
                 }
                 rows.push((texts.text("info-land-value"), pct(land)));
+                if b.complete {
+                    rows.extend(utility_rows(world, tile, texts));
+                }
                 let royalty = world.royalty_cents(b);
                 if let Some((resource, rich)) = world.industrial_resource(tile).filter(|_| royalty > 0) {
                     let name = texts.text(resource.message_key());
@@ -1274,6 +1347,8 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                 }
                 Some((texts.text("info-building"), rows))
             }
+            Selected::Service(id) => service_card(world, id, texts),
+            Selected::Line(id) => line_card(world, id, texts),
             Selected::Road(segment) => {
                 let seg = world.roads().segment(segment)?;
                 let now = world.current_tick();
@@ -1299,6 +1374,347 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                 ))
             }
         },
+    }
+}
+
+/// Courant, eau, égouts et pollution d'un bâtiment (ce qui compte dans
+/// cette partie).
+fn utility_rows(world: &World, tile: TileId, texts: &Texts) -> Vec<(String, String)> {
+    use sim_core::Problem;
+    let problems = world.building_problems(tile);
+    let state = |problem: Problem| texts.text(if problems.contains(problem) { "info-no" } else { "info-yes" });
+    let mut rows = Vec::new();
+    if world.power().is_some() {
+        rows.push((texts.text("info-electricity"), state(Problem::NoPower)));
+    }
+    if world.water().is_some() {
+        let tap = match world.tap(tile) {
+            sim_core::waterworks::Tap::Clean => "info-water-clean",
+            sim_core::waterworks::Tap::Polluted => "info-water-polluted",
+            sim_core::waterworks::Tap::Dry => "info-water-none",
+        };
+        rows.push((texts.text("info-water"), texts.text(tap)));
+        rows.push((texts.text("info-sewage"), state(Problem::NoSewage)));
+    }
+    if world.pollution().is_some() {
+        let exposure = world.exposure_at(tile).to_f32();
+        rows.push((texts.text("info-pollution"), texts.format("info-percent", &[("percent", Arg::from((exposure * 100.0).round()))])));
+    }
+    rows
+}
+
+/// Fiche d'un service : entretien, production, consommation, pollution.
+fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(String, String)>)> {
+    let index = world.services().iter().position(|s| s.id == id)?;
+    let service = &world.services()[index];
+    let kind = service.kind;
+    let per_month = |cents: i64| texts.format("info-per-month", &[("value", Arg::from(text::money(texts, cents)))]);
+    let mw = |kw: u64| (kw as f64 / 100.0).round() / 10.0;
+    let mut rows = vec![(texts.text("info-type"), texts.text(kind.group().message_key()))];
+    let consumes = kind.power_demand_kw() > 0 || (kind.group() == ServiceGroup::Water && kind.water_needs_power());
+    if consumes && world.power().is_some() {
+        let key = if world.service_problems(index).contains(sim_core::Problem::NoPower) { "info-unpowered" } else { "info-powered" };
+        rows.push((texts.text("info-status"), texts.text(key)));
+    }
+    let upkeep = kind.upkeep_cents() + kind.water_upkeep_cents();
+    if upkeep > 0 {
+        rows.push((texts.text("info-upkeep"), per_month(upkeep)));
+    }
+    let peak = kind.power_peak_kw();
+    if peak > 0 {
+        let now = world.service_output_kw(kind);
+        rows.push((
+            texts.text("info-production"),
+            texts.format("info-power-value", &[("now", Arg::from(mw(u64::from(now)))), ("peak", Arg::from(mw(u64::from(peak))))]),
+        ));
+    }
+    if kind.power_demand_kw() > 0 {
+        rows.push((texts.text("info-consumption"), texts.format("info-kw", &[("value", Arg::from(kind.power_demand_kw()))])));
+    }
+    if kind == ServiceKind::TransformerStation {
+        rows.push((texts.text("info-throughput"), texts.format("info-mw", &[("value", Arg::from(mw(u64::from(sim_core::transmission::TRANSFORMER_KW))))])));
+    }
+    if kind.is_battery() {
+        let stored = world.power().map_or(0, |p| p.battery_kwh(id));
+        rows.push((
+            texts.text("info-charge"),
+            texts.format("info-mwh-value", &[("stored", Arg::from(mw(stored))), ("capacity", Arg::from(mw(sim_core::transmission::BATTERY_KWH)))]),
+        ));
+    }
+    let m3 = |l: u64| text::number(texts, (l / 1_000) as i64);
+    if kind.water_peak_l() > 0 {
+        let flow = world.water().map_or(0, |w| w.flow_l(index));
+        rows.push((
+            texts.text("info-water-output"),
+            texts.format("info-water-value", &[("now", Arg::from(m3(flow))), ("peak", Arg::from(m3(kind.water_peak_l())))]),
+        ));
+        if world.water().is_some_and(|w| w.intake_polluted(index)) {
+            rows.push((texts.text("info-intake"), texts.text("info-water-polluted")));
+        }
+    }
+    if kind.sewage_capacity_l() > 0 {
+        rows.push((texts.text("info-sewage-capacity"), texts.format("info-m3-day", &[("value", Arg::from(m3(kind.sewage_capacity_l())))])));
+    }
+    let (air, reach) = kind.air_emission();
+    if air > 0 {
+        let meters = reach * sim_core::pollution::CELL_TILES as i32 * world.config().tile_size_m;
+        rows.push((
+            texts.text("info-air-emission"),
+            texts.format("info-air-value", &[("percent", Arg::from(f64::from(air) / 10.0)), ("meters", Arg::from(meters))]),
+        ));
+    }
+    let ground = kind.ground_emission();
+    if ground > 0 {
+        rows.push((texts.text("info-ground-emission"), texts.format("info-ground-value", &[("percent", Arg::from(f64::from(ground) / 10.0))])));
+    }
+    Some((texts.text(kind.message_key()), rows))
+}
+
+/// Fiche d'une ligne haute tension.
+fn line_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(String, String)>)> {
+    use sim_core::transmission::LineEnd;
+    let line = world.power_lines().iter().find(|l| l.id == id)?;
+    let end = |p: sim_core::Point| match world.line_end(p) {
+        LineEnd::Service(i) => world.services().get(i).map_or_else(String::new, |s| texts.text(s.kind.message_key())),
+        LineEnd::Outside => texts.text("line-end-outside"),
+        LineEnd::Free if world.power_lines().iter().any(|l| l.id != id && (l.from == p || l.to == p)) => texts.text("line-end-line"),
+        LineEnd::Free => texts.text("line-end-none"),
+    };
+    Some((
+        texts.text("info-power-line"),
+        vec![
+            (texts.text("info-length"), texts.format("unit-meters", &[("value", Arg::from(line.length_m()))])),
+            (texts.text("info-upkeep"), texts.format("info-per-month", &[("value", Arg::from(text::money(texts, line.upkeep_cents())))])),
+            (texts.text("info-from"), end(line.from)),
+            (texts.text("info-to"), end(line.to)),
+        ],
+    ))
+}
+
+/// Panneau des alertes.
+fn alerts_content(tools: &Tools, board: &AlertBoard, world: &World, texts: &Texts) -> Option<(String, Vec<(String, String)>)> {
+    use sim_core::AlertKind;
+    if !tools.alerts_open {
+        return None;
+    }
+    let m3 = |l: u64| text::number(texts, (l / 1_000) as i64);
+    let mut rows: Vec<(String, String)> = board
+        .alerts
+        .iter()
+        .take(PANEL_ROWS)
+        .map(|a| {
+            let value = match a.kind {
+                AlertKind::Problem(_) => texts
+                    .format("alert-residents", &[("residents", Arg::from(text::number(texts, i64::from(a.residents)))), ("buildings", Arg::from(a.buildings))]),
+                AlertKind::PowerShortage { missing_kw } => texts.format("info-mw", &[("value", Arg::from((f64::from(missing_kw) / 100.0).round() / 10.0))]),
+                AlertKind::WaterShortage { missing_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(missing_l)))]),
+                AlertKind::SewageOverflow { untreated_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(untreated_l)))]),
+                AlertKind::Deficit { net_cents } => text::money(texts, net_cents),
+            };
+            (texts.text(a.message_key()), value)
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push((texts.text("alerts-none"), String::new()));
+    }
+    let _ = world;
+    Some((texts.text("alerts-title"), rows))
+}
+
+/// Centre la caméra sur le bâtiment de l'alerte suivante et ouvre sa fiche.
+fn show_next_alert(tools: &mut Tools, world: &World, board: &AlertBoard, orbit: &mut Query<&mut OrbitCamera>) {
+    let targets: Vec<TileId> = board.alerts.iter().filter_map(|a| a.at).collect();
+    if targets.is_empty() {
+        return;
+    }
+    let tile = targets[tools.alert_cursor % targets.len()];
+    tools.alert_cursor = tools.alert_cursor.wrapping_add(1);
+    tools.selected = Some(Selected::Building(tile));
+    let [x, z] = tile_center(world, tile);
+    for mut camera in orbit.iter_mut() {
+        camera.glide_to(Vec3::new(x, ground_altitude_m(world, x, z), z));
+    }
+}
+
+/// Centre d'une tuile (m, plan de la carte).
+fn tile_center(world: &World, tile: TileId) -> [f32; 2] {
+    let size = world.config().tile_size_m as f32;
+    let w = world.zoning().width();
+    [((tile.raw() % w) as f32 + 0.5) * size, ((tile.raw() / w) as f32 + 0.5) * size]
+}
+
+/// Icône flottante au-dessus d'un bâtiment à problème.
+#[derive(Component)]
+struct ProblemIcon;
+
+/// Icônes affichées au plus (les plus proches de la caméra).
+const MAX_ICONS: usize = 300;
+/// Distance maximale d'une icône à la caméra (m).
+const ICON_RANGE_M: f32 = 1_400.0;
+/// Côté d'une icône (m).
+const ICON_SIZE_M: f32 = 4.5;
+
+#[derive(Default)]
+struct IconState {
+    /// Maillages : coupure, sans eau, eau polluée, sans égouts, pollution.
+    meshes: Vec<Handle<Mesh>>,
+    /// Matériaux : normal, puis teinté (eau polluée).
+    materials: Vec<Handle<StandardMaterial>>,
+    pool: Vec<Entity>,
+    shown: Option<u64>,
+}
+
+/// Pictogramme (atlas des services, 4 × 4) et matériau de chaque problème.
+const fn problem_look(problem: sim_core::Problem) -> (usize, usize) {
+    use sim_core::Problem;
+    match problem {
+        Problem::NoPower => (5, 0),
+        Problem::NoWater => (6, 0),
+        Problem::PollutedWater => (6, 1),
+        Problem::NoSewage => (7, 0),
+        Problem::Pollution => (14, 0),
+    }
+}
+
+/// Icônes au-dessus des bâtiments (et services) à problème, tournées vers la
+/// caméra.
+#[allow(clippy::too_many_arguments)]
+fn problem_icons(
+    mut commands: Commands,
+    sim: Res<Sim>,
+    board: Res<AlertBoard>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut state: Local<IconState>,
+    mut icons: Query<(&mut Transform, &mut Visibility, &mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>), With<ProblemIcon>>,
+) {
+    let Some(eye) = cameras.iter().next().map(GlobalTransform::translation) else { return };
+    if state.meshes.is_empty() {
+        let atlas = Image::from_buffer(
+            include_bytes!("../assets/urban/51_pictos_services.jpg"),
+            bevy::image::ImageType::Extension("jpg"),
+            bevy::image::CompressedImageFormats::NONE,
+            true,
+            bevy::image::ImageSampler::Default,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        )
+        .expect("pictogrammes illisibles");
+        let atlas = images.add(atlas);
+        for tint in [Color::WHITE, Color::srgb(0.72, 0.55, 0.32)] {
+            state.materials.push(materials.add(StandardMaterial {
+                base_color: tint,
+                base_color_texture: Some(atlas.clone()),
+                unlit: true,
+                cull_mode: None,
+                ..default()
+            }));
+        }
+        for problem in sim_core::Problem::ALL {
+            let (icon, _) = problem_look(problem);
+            let (u0, v0) = ((icon % 4) as f32 / 4.0 + 0.004, (3 - icon / 4) as f32 / 4.0 + 0.004);
+            let (u1, v1) = (u0 + 0.242, v0 + 0.242);
+            let h = ICON_SIZE_M / 2.0;
+            let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0], [-h, h, 0.0]]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[u0, v1], [u1, v1], [u1, v0], [u0, v0]]);
+            mesh.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+            state.meshes.push(meshes.add(mesh));
+        }
+    }
+    let world = &sim.world;
+    if state.shown != board.at_tick {
+        state.shown = board.at_tick;
+        // Les plus proches de la caméra d'abord.
+        let mut wanted: Vec<(f32, Vec3, sim_core::Problem)> = Vec::new();
+        let mut push = |x: f32, z: f32, top: f32, problem| {
+            let d = Vec2::new(x - eye.x, z - eye.z).length();
+            if d <= ICON_RANGE_M {
+                wanted.push((d, Vec3::new(x, ground_altitude_m(world, x, z) + top, z), problem));
+            }
+        };
+        for (tile, problems) in &board.troubled {
+            let Some(problem) = problems.worst() else { continue };
+            let Some(b) = world.buildings().at(*tile).and_then(|id| world.buildings().get(id)) else { continue };
+            let (arch, floors) = urban::archetype(b.kind, b.capacity);
+            let [x, z] = tile_center(world, *tile);
+            push(x, z, urban::archetype_height_m(arch, floors).max(8.0) + 6.0, problem);
+        }
+        for [x, z] in &board.services {
+            push(*x, *z, 26.0, sim_core::Problem::NoPower);
+        }
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        wanted.truncate(MAX_ICONS);
+        while state.pool.len() < wanted.len() {
+            let entity = commands
+                .spawn((
+                    ProblemIcon,
+                    Mesh3d(state.meshes[0].clone()),
+                    MeshMaterial3d(state.materials[0].clone()),
+                    Transform::default(),
+                    Visibility::Hidden,
+                    bevy::light::NotShadowCaster,
+                ))
+                .id();
+            state.pool.push(entity);
+        }
+        for (k, entity) in state.pool.clone().into_iter().enumerate() {
+            let Ok((mut transform, mut visibility, mut mesh, mut material)) = icons.get_mut(entity) else { continue };
+            match wanted.get(k) {
+                Some((_, at, problem)) => {
+                    let index = sim_core::Problem::ALL.iter().position(|p| p == problem).unwrap_or(0);
+                    mesh.0 = state.meshes[index].clone();
+                    material.0 = state.materials[problem_look(*problem).1].clone();
+                    transform.translation = *at;
+                    *visibility = Visibility::Visible;
+                }
+                None => *visibility = Visibility::Hidden,
+            }
+        }
+    }
+    // Face à la caméra, debout.
+    for (mut transform, visibility, ..) in &mut icons {
+        if *visibility == Visibility::Hidden {
+            continue;
+        }
+        let d = eye - transform.translation;
+        transform.rotation = Quat::from_rotation_y(d.x.atan2(d.z));
+    }
+}
+
+/// Relève les alertes de temps en temps (le parcours des bâtiments coûte).
+fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMut<Tools>, mut inspected: Local<bool>) {
+    let world = &sim.world;
+    // `CITYMAYOR_PANEL=service` : fiche de la première centrale (captures).
+    if !*inspected && std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "service") {
+        *inspected = true;
+        tools.selected = world.services().iter().find(|s| s.kind.power_peak_kw() > 0).map(|s| Selected::Service(s.id));
+    }
+    let now = world.current_tick().raw();
+    if board.at_tick.is_some_and(|t| now.saturating_sub(t) < ALERT_REFRESH_TICKS && now >= t) {
+        return;
+    }
+    board.at_tick = Some(now);
+    board.troubled = world.troubled_buildings();
+    board.alerts = world.alerts_with(&board.troubled);
+    board.services = (0..world.services().len())
+        .filter(|i| !world.service_problems(*i).is_empty())
+        .map(|i| {
+            let c = world.services()[i].plot.center;
+            [c.x.to_f32(), c.y.to_f32()]
+        })
+        .collect();
+}
+
+fn update_alert_badge(board: Res<AlertBoard>, mut badge: Query<&mut Text, With<AlertBadge>>) {
+    let count = board.alerts.len();
+    let value = if count == 0 { String::new() } else { count.to_string() };
+    for mut text in &mut badge {
+        if text.0 != value {
+            text.0.clone_from(&value);
+        }
     }
 }
 
@@ -1363,6 +1779,7 @@ fn overlay_color(overlay: Overlay, value: f32) -> [f32; 4] {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_panels(
     tools: Res<Tools>,
+    board: Res<AlertBoard>,
     sim: Res<Sim>,
     texts: Res<Texts>,
     mut roots: Query<(&PanelRoot, &mut Node), (Without<PanelRow>, Without<Legend>)>,
@@ -1376,8 +1793,8 @@ fn update_panels(
     mut swatches: Query<(&LegendSwatch, &mut BackgroundColor)>,
 ) {
     let world = &sim.world;
-    for kind in [PanelKind::Budget, PanelKind::Info] {
-        let content = panel_content(kind, &tools, world, &texts);
+    for kind in [PanelKind::Budget, PanelKind::Info, PanelKind::Alerts] {
+        let content = if kind == PanelKind::Alerts { alerts_content(&tools, &board, world, &texts) } else { panel_content(kind, &tools, world, &texts) };
         for (root, mut node) in &mut roots {
             if root.0 == kind {
                 let display = if content.is_some() { Display::Flex } else { Display::None };

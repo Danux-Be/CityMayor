@@ -504,9 +504,16 @@ mod tests {
 
     /// Une rue droite d'ouest en est, à y = 256.
     fn world() -> World {
-        // L'eau n'est pas le sujet ici (voir `tests/vertical_slice.rs`).
-        let config =
-            SimConfig { road_construction: false, building_construction: false, road_access_radius_tiles: 3, water_required: false, ..SimConfig::default() };
+        // Ni l'eau ni le courant ne sont le sujet ici (voir
+        // `tests/vertical_slice.rs`).
+        let config = SimConfig {
+            road_construction: false,
+            building_construction: false,
+            road_access_radius_tiles: 3,
+            water_required: false,
+            power_required: false,
+            ..SimConfig::default()
+        };
         let mut w = World::new(config, 3, Terrain::at_altitude(64, 64, 500));
         w.queue(Command::BuildRoad { from: at(40, 256), to: at(470, 256), spec: RoadSpec::TWO_WAY });
         w.tick();
