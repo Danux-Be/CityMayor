@@ -21,13 +21,21 @@ fn main() {
     let play_m = if large { 8_192i64 } else { 2_048 };
     let generator = {
         // `OLD=1` : la formule seule, sans érosion.
-        let base = if std::env::var_os("OLD").is_some() { WorldGenParams { seed, ..WorldGenParams::default() } } else {
+        let base = if std::env::var_os("OLD").is_some() {
+            WorldGenParams { seed, ..WorldGenParams::default() }
+        } else {
             let map = std::env::var("MAP").ok().and_then(|m| sim_core::MapType::from_name(&m)).unwrap_or_default();
             if large { WorldGenParams::large_map(map, seed) } else { WorldGenParams::map(map, seed) }
         };
         let start = std::time::Instant::now();
         let generator = WorldGen::new(WorldGenParams { river: if std::env::var_os("NO_RIVER").is_some() { None } else { base.river }, ..base }, play_m, play_m);
-        println!("généré en {:?}, affluents {:?}, constructible {:?} %, collines {} cm", start.elapsed(), generator.relief().map(|r| r.tributaries().len()), generator.relief().map(|r| r.buildable_percent((play_m * 100, play_m * 100))), generator.params().play_hill_amplitude_cm);
+        println!(
+            "généré en {:?}, affluents {:?}, constructible {:?} %, collines {} cm",
+            start.elapsed(),
+            generator.relief().map(|r| r.tributaries().len()),
+            generator.relief().map(|r| r.buildable_percent((play_m * 100, play_m * 100))),
+            generator.params().play_hill_amplitude_cm
+        );
         generator
     };
     let pixels = 900i64;
@@ -70,11 +78,7 @@ fn main() {
                 let grass = [0.36, 0.50, 0.25];
                 let trees = [0.16, 0.30, 0.15];
                 let f = if slope < 0.9 { forest } else { 0.0 };
-                [
-                    grass[0] + (trees[0] - grass[0]) * f,
-                    grass[1] + (trees[1] - grass[1]) * f,
-                    grass[2] + (trees[2] - grass[2]) * f,
-                ]
+                [grass[0] + (trees[0] - grass[0]) * f, grass[1] + (trees[1] - grass[1]) * f, grass[2] + (trees[2] - grass[2]) * f]
             };
             if h > 1_650.0 {
                 color = [0.93, 0.94, 0.96];
@@ -94,9 +98,5 @@ fn main() {
     file.write_all(&image).expect("écriture");
     let max = heights.iter().max().copied().unwrap_or(0);
     let water = heights.iter().filter(|&&h| h <= 0).count();
-    println!(
-        "{out} : {size_km} km, altitude max {:.0} m, eau {:.1} %",
-        max as f32 / 100.0,
-        water as f32 * 100.0 / heights.len() as f32
-    );
+    println!("{out} : {size_km} km, altitude max {:.0} m, eau {:.1} %", max as f32 / 100.0, water as f32 * 100.0 / heights.len() as f32);
 }

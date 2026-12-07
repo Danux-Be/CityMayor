@@ -20,7 +20,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::worldgen::{fbm, isqrt, lerp, mul, smoothstep, WorldGen, ONE};
+use crate::worldgen::{ONE, WorldGen, fbm, isqrt, lerp, mul, smoothstep};
 
 /// Maille de la grille (cm) : les centres de tuiles sont des nœuds.
 pub(crate) const CELL_CM: i64 = 800;
@@ -65,7 +65,8 @@ impl Default for ErosionParams {
         Self {
             valley: ErosionPass { passes: 18, strength_q16: 2_300, creep_q16: 5_500 },
             gully: ErosionPass { passes: 8, strength_q16: 160, creep_q16: 5_000 },
-            tributaries: 4, min_buildable_percent: 60,
+            tributaries: 4,
+            min_buildable_percent: 60,
             sloped: false,
         }
     }
@@ -197,12 +198,8 @@ impl Relief {
     pub(crate) fn erode(world: &WorldGen, params: &ErosionParams) -> Self {
         let play = world.play_size_cm();
         let margin = MARGIN_M * 100 / CELL_CM;
-        let mut work = Work::new(
-            world,
-            CELL_CM / 2 - margin * CELL_CM,
-            CELL_CM,
-            (play.0.div_euclid(CELL_CM) + 2 * margin, play.1.div_euclid(CELL_CM) + 2 * margin),
-        );
+        let mut work =
+            Work::new(world, CELL_CM / 2 - margin * CELL_CM, CELL_CM, (play.0.div_euclid(CELL_CM) + 2 * margin, play.1.div_euclid(CELL_CM) + 2 * margin));
         let formula = work.sample(world);
         work.h = formula.iter().map(|h| h * Q).collect();
         if params.sloped {
@@ -243,13 +240,7 @@ impl Relief {
         for _ in params.gully.passes / 2..params.gully.passes {
             work.pass(params.gully);
         }
-        let mut heights: Vec<i32> = work
-            .h
-            .iter()
-            .zip(&formula)
-            .zip(&work.weight)
-            .map(|((h, f), w)| lerp(*f, h.div_euclid(Q), *w) as i32)
-            .collect();
+        let mut heights: Vec<i32> = work.h.iter().zip(&formula).zip(&work.weight).map(|((h, f), w)| lerp(*f, h.div_euclid(Q), *w) as i32).collect();
         work.contain(&mut heights);
         Self { origin_cm: work.origin, width: work.width, height: work.height, heights, levels: work.level, tributaries }
     }
@@ -343,8 +334,19 @@ const AROUND: [(i64, i64); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 
 
 impl Work {
     fn new(world: &WorldGen, origin: i64, cell: i64, size: (i64, i64)) -> Self {
-        let mut work =
-            Self { width: size.0, height: size.1, origin, cell, h: Vec::new(), weight: Vec::new(), soft: Vec::new(), receiver: Vec::new(), order: Vec::new(), area: Vec::new(), level: Vec::new() };
+        let mut work = Self {
+            width: size.0,
+            height: size.1,
+            origin,
+            cell,
+            h: Vec::new(),
+            weight: Vec::new(),
+            soft: Vec::new(),
+            receiver: Vec::new(),
+            order: Vec::new(),
+            area: Vec::new(),
+            level: Vec::new(),
+        };
         work.weight = (0..(size.0 * size.1) as usize)
             .map(|i| {
                 let (x, y) = (i as i64 % work.width, i as i64 / work.width);
@@ -372,9 +374,8 @@ impl Work {
     /// la maille fine, ce serait une rainure.
     fn widen_valleys(&mut self, world: &WorldGen, pass: ErosionPass) {
         let mut coarse = Work::new(world, self.origin, self.cell * COARSE, ((self.width - 1) / COARSE + 1, (self.height - 1) / COARSE + 1));
-        coarse.h = (0..coarse.width * coarse.height)
-            .map(|i| self.h[((i / coarse.width) * COARSE * self.width + (i % coarse.width) * COARSE) as usize])
-            .collect();
+        coarse.h =
+            (0..coarse.width * coarse.height).map(|i| self.h[((i / coarse.width) * COARSE * self.width + (i % coarse.width) * COARSE) as usize]).collect();
         let before = coarse.h.clone();
         for _ in 0..pass.passes {
             coarse.pass(pass);
@@ -613,11 +614,8 @@ impl Work {
         // Vers l'aval, tout droit dans l'eau.
         let (mouth, water) = (self.position(cells[0] as usize), self.position(self.receiver[cells[0] as usize] as usize));
         let step = (water.0 - mouth.0, water.1 - mouth.1);
-        let raw: Vec<(i64, i64)> = (1..=5)
-            .rev()
-            .map(|k| (mouth.0 + step.0 * k, mouth.1 + step.1 * k))
-            .chain(cells.iter().map(|i| self.position(*i as usize)))
-            .collect();
+        let raw: Vec<(i64, i64)> =
+            (1..=5).rev().map(|k| (mouth.0 + step.0 * k, mouth.1 + step.1 * k)).chain(cells.iter().map(|i| self.position(*i as usize))).collect();
         let n = raw.len();
         let mut points: Vec<(i64, i64)> = raw
             .iter()
@@ -908,7 +906,9 @@ mod tests {
             let (lo, hi) = (relief.origin_cm, relief.origin_cm + (relief.width - 1) * CELL_CM);
             for k in 0..600 {
                 let along = lo + (hi - lo) * k / 600;
-                for (a, b) in [((lo, along), (lo - 100, along)), ((hi, along), (hi + 100, along)), ((along, lo), (along, lo - 100)), ((along, hi), (along, hi + 100))] {
+                for (a, b) in
+                    [((lo, along), (lo - 100, along)), ((hi, along), (hi + 100, along)), ((along, lo), (along, lo - 100)), ((along, hi), (along, hi + 100))]
+                {
                     let (a, b) = (world.altitude_cm(a.0, a.1), world.altitude_cm(b.0, b.1));
                     assert!((a - b).abs() < 250, "couture {a} / {b} (graine {seed})");
                 }

@@ -60,9 +60,7 @@ pub struct Zoning {
 impl Zoning {
     #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            grid: Grid::new_filled(width, height, ZoneType::Unzoned),
-        }
+        Self { grid: Grid::new_filled(width, height, ZoneType::Unzoned) }
     }
 
     #[must_use]
@@ -113,14 +111,8 @@ mod tests {
     #[test]
     fn set_returns_previous_value() {
         let mut z = Zoning::new(3, 3);
-        assert_eq!(
-            z.set(TileId::new(4), ZoneType::Residential),
-            Some(ZoneType::Unzoned)
-        );
-        assert_eq!(
-            z.set(TileId::new(4), ZoneType::Commercial),
-            Some(ZoneType::Residential)
-        );
+        assert_eq!(z.set(TileId::new(4), ZoneType::Residential), Some(ZoneType::Unzoned));
+        assert_eq!(z.set(TileId::new(4), ZoneType::Commercial), Some(ZoneType::Residential));
         assert_eq!(z.count(ZoneType::Commercial), 1);
     }
 

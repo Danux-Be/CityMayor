@@ -11,21 +11,14 @@
 
 use std::time::Duration;
 
-use city_ui::{text, Arg, Localizer};
+use city_ui::{Arg, Localizer, text};
 
-use sim_core::{
-    tile_center_m, Command, Fixed, Overlay, Point, Rect, RoadSpec, SimConfig, SimEvent, Terrain,
-    World, ZoneType, TILE_SIZE_M,
-};
+use sim_core::{Command, Fixed, Overlay, Point, Rect, RoadSpec, SimConfig, SimEvent, TILE_SIZE_M, Terrain, World, ZoneType, tile_center_m};
 
 fn main() {
     // Calendrier accéléré pour voir plusieurs règlements budgétaires en 30 s de
     // démo. En jeu : 1200 ticks/jour (60 s de jeu réel) et 30 jours/mois.
-    let config = SimConfig {
-        ticks_per_day: 200,
-        days_per_month: 1,
-        ..SimConfig::default()
-    };
+    let config = SimConfig { ticks_per_day: 200, days_per_month: 1, ..SimConfig::default() };
 
     let terrain = Terrain::flat(48, 48);
     let mut world = World::new(config, 0x0C17_CAFE, terrain);
@@ -34,20 +27,13 @@ fn main() {
     // Une avenue horizontale + une rue verticale : tout le reste dépend de ces
     // deux segments pour être desservi (et donc constructible).
     let road = |world: &mut World, ax: i32, ay: i32, bx: i32, by: i32, spec: RoadSpec| {
-        world.queue(Command::BuildRoad {
-            from: Point::new(tile_center_m(ax), tile_center_m(ay)),
-            to: Point::new(tile_center_m(bx), tile_center_m(by)),
-            spec,
-        });
+        world.queue(Command::BuildRoad { from: Point::new(tile_center_m(ax), tile_center_m(ay)), to: Point::new(tile_center_m(bx), tile_center_m(by)), spec });
     };
     road(&mut world, 2, 10, 44, 10, RoadSpec::AVENUE);
     road(&mut world, 10, 10, 10, 40, RoadSpec::TWO_WAY);
 
     let zone = |world: &mut World, x0: u32, y0: u32, x1: u32, y1: u32, zone: ZoneType| {
-        world.queue(Command::ZoneRect {
-            rect: Rect::new(x0, y0, x1, y1),
-            zone,
-        });
+        world.queue(Command::ZoneRect { rect: Rect::new(x0, y0, x1, y1), zone });
     };
     zone(&mut world, 12, 11, 38, 13, ZoneType::Residential);
     zone(&mut world, 11, 20, 12, 34, ZoneType::Residential);
@@ -161,14 +147,7 @@ fn print_overlay_sample(world: &World, loc: &Localizer) {
     );
     println!(
         "{}",
-        loc.format(
-            "demo-calendar",
-            &[
-                ("day", Arg::from(snapshot.day)),
-                ("month", Arg::from(snapshot.month)),
-                ("hour", Arg::from(snapshot.hour)),
-            ],
-        )
+        loc.format("demo-calendar", &[("day", Arg::from(snapshot.day)), ("month", Arg::from(snapshot.month)), ("hour", Arg::from(snapshot.hour)),],)
     );
 
     let mut implemented = Vec::new();
@@ -187,12 +166,8 @@ fn print_overlay_sample(world: &World, loc: &Localizer) {
     let sample = world.buildings().iter().next().map(|(_, b)| b.tile);
     if let Some(tile) = sample {
         let zone = world.overlay_cell(Overlay::Zone, tile).unwrap_or(Fixed::ZERO);
-        let value = world
-            .overlay_cell(Overlay::LandValue, tile)
-            .unwrap_or(Fixed::ZERO);
-        let access = world
-            .overlay_cell(Overlay::RoadAccess, tile)
-            .unwrap_or(Fixed::ZERO);
+        let value = world.overlay_cell(Overlay::LandValue, tile).unwrap_or(Fixed::ZERO);
+        let access = world.overlay_cell(Overlay::RoadAccess, tile).unwrap_or(Fixed::ZERO);
         println!(
             "{}",
             loc.format(

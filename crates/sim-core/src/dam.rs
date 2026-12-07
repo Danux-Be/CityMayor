@@ -238,7 +238,9 @@ impl World {
         let mut reservoir: Vec<u32> = visited.iter().filter(|(_, i)| ground[*i].max(natural[*i]) < level_cm).map(|(_, i)| *i as u32).collect();
         reservoir.sort_unstable();
         let roads = self.road_tiles();
-        let taken = |i: u32| roads.contains(&i) || self.buildings().at(TileId::new(i)).is_some() || self.dam_at(TileId::new(i)).is_some() || self.service_tile(TileId::new(i));
+        let taken = |i: u32| {
+            roads.contains(&i) || self.buildings().at(TileId::new(i)).is_some() || self.dam_at(TileId::new(i)).is_some() || self.service_tile(TileId::new(i))
+        };
         if wall.iter().chain(&reservoir).any(|i| taken(*i)) {
             return Err(DamError::Blocked);
         }

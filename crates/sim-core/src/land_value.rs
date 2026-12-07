@@ -58,13 +58,7 @@ pub struct LandValueLayer {
 impl LandValueLayer {
     #[must_use]
     pub fn new(width: u32, height: u32, params: LandValueParams) -> Self {
-        Self {
-            values: Grid::new_filled(width, height, Fixed::ZERO),
-            params,
-            cursor: 0,
-            zoned_sum_raw: 0,
-            zoned_count: 0,
-        }
+        Self { values: Grid::new_filled(width, height, Fixed::ZERO), params, cursor: 0, zoned_sum_raw: 0, zoned_count: 0 }
     }
 
     #[must_use]
@@ -198,10 +192,7 @@ mod tests {
         let z = zoned_grid();
         without.update(&z, &[], 100);
         with.update(&z, &[true; 16], 100);
-        assert!(
-            with.get(TileId::new(5)) > without.get(TileId::new(5)),
-            "la desserte routière doit augmenter la valeur"
-        );
+        assert!(with.get(TileId::new(5)) > without.get(TileId::new(5)), "la desserte routière doit augmenter la valeur");
         assert!(with.average() > without.average());
     }
 

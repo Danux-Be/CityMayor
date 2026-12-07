@@ -4,8 +4,7 @@
 //! la simulation sans casser les invariants.
 
 use sim_core::{
-    tile_center_m, Command, CommandError, Fixed, Point, Rect, RoadError, RoadSpec, SimConfig,
-    SimEvent, Terrain, TileId, World, ZoneType, TILE_SIZE_M,
+    Command, CommandError, Fixed, Point, Rect, RoadError, RoadSpec, SimConfig, SimEvent, TILE_SIZE_M, Terrain, TileId, World, ZoneType, tile_center_m,
 };
 
 fn p(tx: i32, ty: i32) -> Point {
@@ -16,28 +15,11 @@ fn p(tx: i32, ty: i32) -> Point {
 /// commercial au nord, de l'industrie le long de la rue verticale.
 fn demo_world() -> World {
     let mut world = World::new(instant_roads(), 0xDEAD_BEEF, Terrain::flat(32, 32));
-    world.queue(Command::BuildRoad {
-        from: p(2, 8),
-        to: p(28, 8),
-        spec: RoadSpec::TWO_WAY,
-    });
-    world.queue(Command::BuildRoad {
-        from: p(8, 8),
-        to: p(8, 28),
-        spec: RoadSpec::TWO_WAY,
-    });
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(4, 9, 24, 11),
-        zone: ZoneType::Residential,
-    });
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(9, 6, 22, 7),
-        zone: ZoneType::Commercial,
-    });
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(9, 12, 10, 24),
-        zone: ZoneType::Industrial,
-    });
+    world.queue(Command::BuildRoad { from: p(2, 8), to: p(28, 8), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::BuildRoad { from: p(8, 8), to: p(8, 28), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::ZoneRect { rect: Rect::new(4, 9, 24, 11), zone: ZoneType::Residential });
+    world.queue(Command::ZoneRect { rect: Rect::new(9, 6, 22, 7), zone: ZoneType::Commercial });
+    world.queue(Command::ZoneRect { rect: Rect::new(9, 12, 10, 24), zone: ZoneType::Industrial });
     world
 }
 
@@ -46,7 +28,6 @@ fn run(world: &mut World, ticks: u32) {
         world.tick();
     }
 }
-
 
 /// Configuration des scénarios : routes ouvertes dès leur tracé, bâtiments
 /// livrés d'emblée. Les chantiers ont leurs propres tests (`road_works_*`,
@@ -58,11 +39,7 @@ fn instant_roads() -> SimConfig {
 #[test]
 fn tile_centers_are_stable_and_tile_sized() {
     assert_eq!(tile_center_m(0), Fixed::from_int(TILE_SIZE_M / 2));
-    assert_eq!(
-        tile_center_m(10) - tile_center_m(9),
-        Fixed::from_int(TILE_SIZE_M),
-        "les centres de tuiles sont espacés d'exactement une tuile"
-    );
+    assert_eq!(tile_center_m(10) - tile_center_m(9), Fixed::from_int(TILE_SIZE_M), "les centres de tuiles sont espacés d'exactement une tuile");
 }
 
 #[test]
@@ -80,19 +57,13 @@ fn commands_are_applied_at_the_tick_boundary() {
     assert_eq!(world.roads().live_segments(), 3);
     assert_eq!(world.zoning().count(ZoneType::Residential), 21 * 3);
     assert_eq!(report.rejects().count(), 0);
-    assert!(report
-        .events
-        .iter()
-        .any(|e| matches!(e, SimEvent::RoadBuilt { .. })));
+    assert!(report.events.iter().any(|e| matches!(e, SimEvent::RoadBuilt { .. })));
 }
 
 #[test]
 fn zoning_without_road_access_builds_nothing() {
     let mut world = World::new(instant_roads(), 1, Terrain::flat(24, 24));
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(2, 2, 16, 16),
-        zone: ZoneType::Residential,
-    });
+    world.queue(Command::ZoneRect { rect: Rect::new(2, 2, 16, 16), zone: ZoneType::Residential });
     run(&mut world, 300);
 
     assert_eq!(world.buildings().live_count(), 0, "pas de route, pas de ville");
@@ -121,30 +92,19 @@ fn out_of_bounds_road_is_rejected_without_side_effects() {
 fn duplicate_road_is_rejected() {
     let mut world = World::new(instant_roads(), 3, Terrain::flat(16, 16));
     for _ in 0..2 {
-        world.queue(Command::BuildRoad {
-            from: p(1, 1),
-            to: p(10, 1),
-            spec: RoadSpec::TWO_WAY,
-        });
+        world.queue(Command::BuildRoad { from: p(1, 1), to: p(10, 1), spec: RoadSpec::TWO_WAY });
     }
 
     let report = world.tick();
 
     assert_eq!(world.roads().live_segments(), 1);
-    assert_eq!(
-        report.rejects().collect::<Vec<_>>(),
-        vec![&CommandError::Road(RoadError::DuplicateSegment)]
-    );
+    assert_eq!(report.rejects().collect::<Vec<_>>(), vec![&CommandError::Road(RoadError::DuplicateSegment)]);
 }
 
 #[test]
 fn roads_snap_onto_existing_nodes() {
     let mut world = World::new(instant_roads(), 4, Terrain::flat(16, 16));
-    world.queue(Command::BuildRoad {
-        from: p(2, 2),
-        to: p(12, 2),
-        spec: RoadSpec::TWO_WAY,
-    });
+    world.queue(Command::BuildRoad { from: p(2, 2), to: p(12, 2), spec: RoadSpec::TWO_WAY });
     world.tick();
     // Nouveau segment dont le départ est à 30 cm d'un nœud existant : il doit
     // se souder dessus pour former une intersection.
@@ -172,16 +132,9 @@ fn city_grows_fills_homes_and_creates_jobs() {
     assert!(snapshot.population > 50, "population: {}", snapshot.population);
     assert!(snapshot.jobs > 0, "des commerces/industries doivent apparaître");
     assert!(snapshot.employed > 0, "population active employée");
-    assert!(
-        snapshot.population <= snapshot.housing_capacity,
-        "les occupants ne dépassent jamais la capacité"
-    );
+    assert!(snapshot.population <= snapshot.housing_capacity, "les occupants ne dépassent jamais la capacité");
     assert!(snapshot.average_land_value > Fixed::ZERO);
-    for demand in [
-        snapshot.demand.residential,
-        snapshot.demand.commercial,
-        snapshot.demand.industrial,
-    ] {
+    for demand in [snapshot.demand.residential, snapshot.demand.commercial, snapshot.demand.industrial] {
         assert!(demand >= Fixed::ZERO && demand <= Fixed::ONE);
     }
 }
@@ -189,26 +142,12 @@ fn city_grows_fills_homes_and_creates_jobs() {
 #[test]
 fn industrial_and_commercial_wait_for_residents() {
     let mut world = World::new(instant_roads(), 5, Terrain::flat(24, 24));
-    world.queue(Command::BuildRoad {
-        from: p(2, 6),
-        to: p(20, 6),
-        spec: RoadSpec::TWO_WAY,
-    });
+    world.queue(Command::BuildRoad { from: p(2, 6), to: p(20, 6), spec: RoadSpec::TWO_WAY });
     // Seulement du commerce et de l'industrie : sans habitants, pas de clients.
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(4, 7, 10, 9),
-        zone: ZoneType::Commercial,
-    });
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(12, 7, 18, 9),
-        zone: ZoneType::Industrial,
-    });
+    world.queue(Command::ZoneRect { rect: Rect::new(4, 7, 10, 9), zone: ZoneType::Commercial });
+    world.queue(Command::ZoneRect { rect: Rect::new(12, 7, 18, 9), zone: ZoneType::Industrial });
     run(&mut world, 400);
-    assert_eq!(
-        world.buildings().live_count(),
-        0,
-        "pas de commerce sans client : c'est la règle anti-économie absurde"
-    );
+    assert_eq!(world.buildings().live_count(), 0, "pas de commerce sans client : c'est la règle anti-économie absurde");
 }
 
 #[test]
@@ -237,15 +176,8 @@ fn different_seeds_do_not_change_a_deterministic_pipeline() {
     let mut a = World::new(instant_roads(), 111, Terrain::flat(24, 24));
     let mut b = World::new(instant_roads(), 222, Terrain::flat(24, 24));
     for world in [&mut a, &mut b] {
-        world.queue(Command::BuildRoad {
-            from: p(2, 6),
-            to: p(20, 6),
-            spec: RoadSpec::TWO_WAY,
-        });
-        world.queue(Command::ZoneRect {
-            rect: Rect::new(4, 7, 18, 9),
-            zone: ZoneType::Residential,
-        });
+        world.queue(Command::BuildRoad { from: p(2, 6), to: p(20, 6), spec: RoadSpec::TWO_WAY });
+        world.queue(Command::ZoneRect { rect: Rect::new(4, 7, 18, 9), zone: ZoneType::Residential });
     }
     run(&mut a, 300);
     run(&mut b, 300);
@@ -258,31 +190,19 @@ fn bulldoze_removes_buildings_and_dezones() {
     run(&mut world, 400);
     assert!(world.buildings().live_count() > 0);
 
-    world.queue(Command::BulldozeRect {
-        rect: Rect::new(0, 0, 31, 31),
-    });
+    world.queue(Command::BulldozeRect { rect: Rect::new(0, 0, 31, 31) });
     let report = world.tick();
 
     assert_eq!(world.buildings().live_count(), 0);
     assert_eq!(world.zoning().count(ZoneType::Residential), 0);
-    assert!(report
-        .events
-        .iter()
-        .any(|e| matches!(e, SimEvent::BuildingsBulldozed { removed, .. } if *removed > 0)));
+    assert!(report.events.iter().any(|e| matches!(e, SimEvent::BuildingsBulldozed { removed, .. } if *removed > 0)));
 }
 
 #[test]
 fn zoning_never_overwrites_a_built_tile() {
     let mut world = World::new(instant_roads(), 6, Terrain::flat(16, 16));
-    world.queue(Command::BuildRoad {
-        from: p(1, 4),
-        to: p(14, 4),
-        spec: RoadSpec::TWO_WAY,
-    });
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(2, 5, 13, 6),
-        zone: ZoneType::Residential,
-    });
+    world.queue(Command::BuildRoad { from: p(1, 4), to: p(14, 4), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::ZoneRect { rect: Rect::new(2, 5, 13, 6), zone: ZoneType::Residential });
     run(&mut world, 300);
 
     let Some((_, building)) = world.buildings().iter().next() else {
@@ -290,10 +210,7 @@ fn zoning_never_overwrites_a_built_tile() {
     };
     let built_tile = building.tile;
 
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(2, 5, 13, 6),
-        zone: ZoneType::Industrial,
-    });
+    world.queue(Command::ZoneRect { rect: Rect::new(2, 5, 13, 6), zone: ZoneType::Industrial });
     world.tick();
 
     // La tuile bâtie est figée : même bâtiment, même type, même zone.
@@ -312,31 +229,16 @@ fn built_tile_to_id(tile: TileId) -> sim_core::BuildingId {
 
 #[test]
 fn budget_settles_at_month_boundaries() {
-    let config = SimConfig {
-        ticks_per_day: 10,
-        days_per_month: 1,
-        ..instant_roads()
-    };
+    let config = SimConfig { ticks_per_day: 10, days_per_month: 1, ..instant_roads() };
     let mut world = World::new(config, 8, Terrain::flat(16, 16));
 
-    world.queue(Command::BuildRoad {
-        from: p(1, 4),
-        to: p(14, 4),
-        spec: RoadSpec::TWO_WAY,
-    });
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(2, 5, 13, 6),
-        zone: ZoneType::Residential,
-    });
+    world.queue(Command::BuildRoad { from: p(1, 4), to: p(14, 4), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::ZoneRect { rect: Rect::new(2, 5, 13, 6), zone: ZoneType::Residential });
 
     let mut settlements = 0;
     for _ in 0..30 {
         let report = world.tick();
-        settlements += report
-            .events
-            .iter()
-            .filter(|e| matches!(e, SimEvent::BudgetSettled { .. }))
-            .count();
+        settlements += report.events.iter().filter(|e| matches!(e, SimEvent::BudgetSettled { .. })).count();
     }
 
     assert_eq!(settlements, 3, "un règlement à chaque frontière de mois");
@@ -344,10 +246,7 @@ fn budget_settles_at_month_boundaries() {
     assert!(world.treasury().last_income_cents > 0, "les habitants paient des impôts");
     assert!(world.treasury().last_expenses_cents > 0, "routes et bâtiments coûtent");
     // La trésorerie est exactement la somme des règlements : pas de fuite.
-    assert_ne!(
-        world.treasury().funds_cents,
-        SimConfig::default().budget.start_funds_cents
-    );
+    assert_ne!(world.treasury().funds_cents, SimConfig::default().budget.start_funds_cents);
     let snapshot = world.snapshot();
     assert!(snapshot.population > 0, "la démo doit avoir des habitants");
 }
@@ -355,9 +254,7 @@ fn budget_settles_at_month_boundaries() {
 #[test]
 fn unhoused_city_keeps_zero_population() {
     let mut world = demo_world();
-    world.queue(Command::BulldozeRect {
-        rect: Rect::new(0, 0, 31, 31),
-    });
+    world.queue(Command::BulldozeRect { rect: Rect::new(0, 0, 31, 31) });
     world.tick();
     run(&mut world, 200);
     assert_eq!(world.snapshot().population, 0);
@@ -371,19 +268,9 @@ fn scale_smoke_test_a_bigger_map_stays_consistent() {
     let mut world = World::new(instant_roads(), 9, Terrain::flat(128, 128));
     for row in 0..6 {
         let y = 8 + row * 12;
-        world.queue(Command::BuildRoad {
-            from: p(4, y),
-            to: p(120, y),
-            spec: RoadSpec::AVENUE,
-        });
-        world.queue(Command::ZoneRect {
-            rect: Rect::new(6, (y + 1) as u32, 118, (y + 5) as u32),
-            zone: ZoneType::Residential,
-        });
-        world.queue(Command::ZoneRect {
-            rect: Rect::new(6, (y - 3) as u32, 118, (y - 1) as u32),
-            zone: ZoneType::Commercial,
-        });
+        world.queue(Command::BuildRoad { from: p(4, y), to: p(120, y), spec: RoadSpec::AVENUE });
+        world.queue(Command::ZoneRect { rect: Rect::new(6, (y + 1) as u32, 118, (y + 5) as u32), zone: ZoneType::Residential });
+        world.queue(Command::ZoneRect { rect: Rect::new(6, (y - 3) as u32, 118, (y - 1) as u32), zone: ZoneType::Commercial });
     }
     run(&mut world, 500);
 
@@ -399,15 +286,8 @@ fn jobless_city_does_not_collapse() {
     // Anti "death wave" : une ville résidentielle sans un seul emploi doit se
     // stabiliser avec un bonheur bas mais non nul, pas se vider.
     let mut world = World::new(instant_roads(), 10, Terrain::flat(24, 24));
-    world.queue(Command::BuildRoad {
-        from: p(2, 6),
-        to: p(20, 6),
-        spec: RoadSpec::TWO_WAY,
-    });
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(4, 7, 18, 9),
-        zone: ZoneType::Residential,
-    });
+    world.queue(Command::BuildRoad { from: p(2, 6), to: p(20, 6), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::ZoneRect { rect: Rect::new(4, 7, 18, 9), zone: ZoneType::Residential });
 
     run(&mut world, 600);
     let settled = world.snapshot().population;
@@ -417,10 +297,7 @@ fn jobless_city_does_not_collapse() {
     let later = world.snapshot().population;
 
     assert!(later > 0, "la ville ne se vide pas complètement");
-    assert!(
-        later >= settled * 9 / 10,
-        "la population doit rester stable : {settled} -> {later}"
-    );
+    assert!(later >= settled * 9 / 10, "la population doit rester stable : {settled} -> {later}");
     assert!(world.snapshot().happiness >= Fixed::from_permille(300));
 }
 
@@ -443,20 +320,10 @@ fn long_run_keeps_every_invariant() {
         }
         assert!(s.happiness >= Fixed::ZERO && s.happiness <= Fixed::ONE);
 
-        let zoned = world.zoning().count(ZoneType::Residential)
-            + world.zoning().count(ZoneType::Commercial)
-            + world.zoning().count(ZoneType::Industrial);
-        assert!(
-            s.buildings <= zoned,
-            "plus de bâtiments ({}) que de tuiles zonées ({zoned})",
-            s.buildings
-        );
+        let zoned = world.zoning().count(ZoneType::Residential) + world.zoning().count(ZoneType::Commercial) + world.zoning().count(ZoneType::Industrial);
+        assert!(s.buildings <= zoned, "plus de bâtiments ({}) que de tuiles zonées ({zoned})", s.buildings);
 
-        assert!(world
-            .land_value_view()
-            .as_slice()
-            .iter()
-            .all(|v| *v >= Fixed::ZERO && *v <= Fixed::ONE));
+        assert!(world.land_value_view().as_slice().iter().all(|v| *v >= Fixed::ZERO && *v <= Fixed::ONE));
     }
 }
 
@@ -469,25 +336,14 @@ fn growth_scales_to_a_million_inhabitant_map() {
     let mut world = World::new(instant_roads(), 11, Terrain::flat(256, 256));
     for row in 0..31u32 {
         let y = 6 + row * 8;
-        world.queue(Command::BuildRoad {
-            from: p(4, y as i32),
-            to: p(252, y as i32),
-            spec: RoadSpec::AVENUE,
-        });
+        world.queue(Command::BuildRoad { from: p(4, y as i32), to: p(252, y as i32), spec: RoadSpec::AVENUE });
         // Mixte : 2 rangs de logements, 1 de commerces, 1 d'industrie. Un
         // zonage 100 % résidentiel stagne par construction (pas d'emplois →
         // pas de demande R) : c'est la règle RCI, pas un bug.
         // Un seul rang de parcelles de chaque côté : logements au nord,
         // commerces et industrie côte à côte au sud.
-        for (x0, x1, band, zone) in [
-            (4, 252, y + 2, ZoneType::Residential),
-            (4, 140, y - 2, ZoneType::Commercial),
-            (141, 252, y - 2, ZoneType::Industrial),
-        ] {
-            world.queue(Command::ZoneRect {
-                rect: Rect::new(x0, band, x1, band),
-                zone,
-            });
+        for (x0, x1, band, zone) in [(4, 252, y + 2, ZoneType::Residential), (4, 140, y - 2, ZoneType::Commercial), (141, 252, y - 2, ZoneType::Industrial)] {
+            world.queue(Command::ZoneRect { rect: Rect::new(x0, band, x1, band), zone });
         }
     }
     // 3 000 ticks = 150 s de simulation à 20 Hz. La croissance est
@@ -497,21 +353,14 @@ fn growth_scales_to_a_million_inhabitant_map() {
     run(&mut world, 3_000);
 
     let s = world.snapshot();
-    assert!(
-        s.population > 150_000,
-        "population: {} (croissance bridée ?)",
-        s.population
-    );
+    assert!(s.population > 150_000, "population: {} (croissance bridée ?)", s.population);
     assert!(s.buildings > 9_000, "bâtiments: {}", s.buildings);
     assert_eq!(s.road_segments, 31);
     assert!(s.population <= s.housing_capacity, "occupants > capacité");
     assert!(s.jobs > 10_000, "emplois: {}", s.jobs);
     assert!(s.vacancy < Fixed::from_permille(100), "vacance: {}", s.vacancy);
     assert!(s.average_land_value > Fixed::ZERO);
-    println!(
-        "échelle: {} bâtiments, {} habitants, {} logements, {} emplois après 3000 ticks",
-        s.buildings, s.population, s.housing_capacity, s.jobs
-    );
+    println!("échelle: {} bâtiments, {} habitants, {} logements, {} emplois après 3000 ticks", s.buildings, s.population, s.housing_capacity, s.jobs);
 }
 
 #[test]
@@ -529,18 +378,11 @@ fn curved_road_command_serves_the_bulge() {
 
     let (_, seg) = world.roads().segments().next().expect("un segment");
     let chord = seg.curve.p0.distance(seg.curve.p1);
-    assert!(
-        seg.length_m > chord + Fixed::from_int(10),
-        "la route courbe ({}) doit dépasser sa corde ({chord})",
-        seg.length_m
-    );
+    assert!(seg.length_m > chord + Fixed::from_int(10), "la route courbe ({}) doit dépasser sa corde ({chord})", seg.length_m);
 
     // Le sommet du bombement est desservi ; la corde, elle, passe plus bas.
     let mid = seg.curve.eval(Fixed::HALF);
-    let (mx, my) = (
-        (mid.x.raw() / (TILE_SIZE_M as i64 * 65536)) as usize,
-        (mid.y.raw() / (TILE_SIZE_M as i64 * 65536)) as usize,
-    );
+    let (mx, my) = ((mid.x.raw() / (TILE_SIZE_M as i64 * 65536)) as usize, (mid.y.raw() / (TILE_SIZE_M as i64 * 65536)) as usize);
     let access = world.road_access_view();
     assert!(access[my * 32 + mx], "tuile au sommet desservie");
     assert!(!access[10 * 32 + mx], "la corde ne dessert pas ce rang");
@@ -553,14 +395,9 @@ fn bulldozed_tiles_become_buildable_again_after_rezoning() {
     let before = world.buildings().live_count();
     assert!(before > 0);
 
-    world.queue(Command::BulldozeRect {
-        rect: Rect::new(4, 9, 24, 11),
-    });
+    world.queue(Command::BulldozeRect { rect: Rect::new(4, 9, 24, 11) });
     world.tick();
-    world.queue(Command::ZoneRect {
-        rect: Rect::new(4, 9, 24, 11),
-        zone: ZoneType::Residential,
-    });
+    world.queue(Command::ZoneRect { rect: Rect::new(4, 9, 24, 11), zone: ZoneType::Residential });
     world.tick();
     let after_bulldoze = world.buildings().live_count();
     run(&mut world, 600);
@@ -592,16 +429,9 @@ fn generated_world_grows_on_dry_land_only() {
     let mut world = World::generated(instant_roads(), 3, WorldGenParams::default(), 96, 96);
     assert!(world.worldgen().is_some());
     // Une avenue en travers de la carte, zonage résidentiel/commercial/industriel.
-    world.queue(Command::BuildRoad {
-        from: p(2, 48),
-        to: p(93, 48),
-        spec: RoadSpec::AVENUE,
-    });
+    world.queue(Command::BuildRoad { from: p(2, 48), to: p(93, 48), spec: RoadSpec::AVENUE });
     for (row, zone) in [(49, ZoneType::Residential), (50, ZoneType::Residential), (47, ZoneType::Commercial), (46, ZoneType::Industrial)] {
-        world.queue(Command::ZoneRect {
-            rect: Rect::new(2, row, 93, row),
-            zone,
-        });
+        world.queue(Command::ZoneRect { rect: Rect::new(2, row, 93, row), zone });
     }
     run(&mut world, 1_500);
     assert!(world.buildings().live_count() > 0);

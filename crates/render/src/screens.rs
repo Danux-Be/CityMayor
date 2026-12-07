@@ -25,8 +25,8 @@ use city_ui::Arg;
 use sim_core::{MapType, SaveGame};
 
 use crate::hud::{self, HudFont};
-use crate::progress::Stage;
 use crate::map_preview::{self, MapPreview, MapStats};
+use crate::progress::Stage;
 use crate::session::{self, Session, Settings, UI_SCALES};
 use crate::viewer::{Graphics, Sim, Texts};
 use bevy::render::renderer::RenderAdapterInfo;
@@ -267,18 +267,13 @@ impl Plugin for ScreensPlugin {
             .add_systems(OnEnter(AppState::MainMenu), (ensure_menu_camera, refresh_saves, spawn_main_menu, report_stage(Stage::Menu)).chain())
             .add_systems(
                 Update,
-                (menu_hover, menu_clicks, new_game_page, rebuild_page, animate_backdrop, show_error)
-                    .chain()
-                    .run_if(in_state(AppState::MainMenu)),
+                (menu_hover, menu_clicks, new_game_page, rebuild_page, animate_backdrop, show_error).chain().run_if(in_state(AppState::MainMenu)),
             )
             .add_systems(OnEnter(AppState::Loading), (ensure_menu_camera, start_loading, report_stage(Stage::Loading)).chain())
             .add_systems(Update, loading.run_if(in_state(AppState::Loading)))
             .add_systems(OnEnter(AppState::InGame), (remove_menu_camera, report_stage(Stage::Game)))
             .add_systems(OnExit(AppState::InGame), cleanup_game)
-            .add_systems(
-                Update,
-                (pause_menu, menu_hover, menu_clicks).chain().run_if(in_state(AppState::InGame)),
-            )
+            .add_systems(Update, (pause_menu, menu_hover, menu_clicks).chain().run_if(in_state(AppState::InGame)))
             .add_systems(Update, apply_settings.run_if(resource_changed::<PlayerSettings>))
             // Avant `apply_graphics` et `setup` : le bon préréglage dès la
             // première image de la partie.
@@ -390,7 +385,13 @@ fn spawn_splash(mut commands: Commands, ui_font: Res<HudFont>, texts: Res<Texts>
             root.spawn((SplashText, Text::new(texts.text("splash-studio")), font(&ui_font, 92.0, 800), TextColor(TEXT.with_alpha(0.0))));
             root.spawn((SplashLine, Node { width: Val::Px(260.0), height: Val::Px(2.0), ..default() }, BackgroundColor(ACCENT.with_alpha(0.0))));
             root.spawn((SplashText, Text::new(texts.text("splash-studio-sub")), font(&ui_font, 22.0, 300), TextColor(TEXT.with_alpha(0.0))));
-            root.spawn((SplashText, Text::new(texts.text("splash-presents")), font(&ui_font, 14.0, 400), TextColor(TEXT_DIM.with_alpha(0.0)), Node { margin: UiRect::top(Val::Px(40.0)), ..default() }));
+            root.spawn((
+                SplashText,
+                Text::new(texts.text("splash-presents")),
+                font(&ui_font, 14.0, 400),
+                TextColor(TEXT_DIM.with_alpha(0.0)),
+                Node { margin: UiRect::top(Val::Px(40.0)), ..default() },
+            ));
         });
 }
 
@@ -416,7 +417,11 @@ fn splash(
         // La ligne se dessine de gauche à droite.
         node.width = Val::Px(260.0 * ((t - 0.3) / 0.9).clamp(0.0, 1.0));
     }
-    let skip = t > 0.4 && (mouse.just_pressed(MouseButton::Left) || keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::Space) || keys.just_pressed(KeyCode::Enter));
+    let skip = t > 0.4
+        && (mouse.just_pressed(MouseButton::Left)
+            || keys.just_pressed(KeyCode::Escape)
+            || keys.just_pressed(KeyCode::Space)
+            || keys.just_pressed(KeyCode::Enter));
     if t >= SPLASH_S || skip {
         *elapsed = 0.0;
         next.set(AppState::MainMenu);
@@ -467,11 +472,7 @@ fn game_date(texts: &Texts, tick: u64) -> String {
     let hour = (tick % config.ticks_per_day) * 24 / config.ticks_per_day;
     texts.format(
         "hud-date-value",
-        &[
-            ("month", Arg::from(day / config.days_per_month + 1)),
-            ("day", Arg::from(day % config.days_per_month + 1)),
-            ("hour", Arg::from(hour)),
-        ],
+        &[("month", Arg::from(day / config.days_per_month + 1)), ("day", Arg::from(day % config.days_per_month + 1)), ("hour", Arg::from(hour))],
     )
 }
 
@@ -479,15 +480,7 @@ fn menu_button(parent: &mut ChildSpawnerCommands, ui_font: &HudFont, label: Stri
     menu_button_tinted(parent, ui_font, label, detail, action, size, TEXT);
 }
 
-fn menu_button_tinted(
-    parent: &mut ChildSpawnerCommands,
-    ui_font: &HudFont,
-    label: String,
-    detail: Option<String>,
-    action: MenuAction,
-    size: f32,
-    tint: Color,
-) {
+fn menu_button_tinted(parent: &mut ChildSpawnerCommands, ui_font: &HudFont, label: String, detail: Option<String>, action: MenuAction, size: f32, tint: Color) {
     parent
         .spawn((
             MenuButton { action, hovered: false },
@@ -513,7 +506,11 @@ fn spawn_main_menu(mut commands: Commands, ui_font: Res<HudFont>, texts: Res<Tex
     *page = MenuPage::None;
     let t = |key: &str| texts.text(key);
     commands
-        .spawn((DespawnOnExit(AppState::MainMenu), Node { width: Val::Percent(100.0), height: Val::Percent(100.0), overflow: Overflow::clip(), ..default() }, BackgroundColor(Color::BLACK)))
+        .spawn((
+            DespawnOnExit(AppState::MainMenu),
+            Node { width: Val::Percent(100.0), height: Val::Percent(100.0), overflow: Overflow::clip(), ..default() },
+            BackgroundColor(Color::BLACK),
+        ))
         .with_children(|root| {
             // Vue de la ville, en lent travelling avant.
             root.spawn((
@@ -537,26 +534,52 @@ fn spawn_main_menu(mut commands: Commands, ui_font: Res<HudFont>, texts: Res<Tex
             ))
             .with_children(|col| {
                 col.spawn((Text::new(t("app-title")), font(&ui_font, 64.0, 800), TextColor(TEXT)));
-                col.spawn((Node { width: Val::Px(120.0), height: Val::Px(3.0), margin: UiRect::vertical(Val::Px(10.0)), ..default() }, BackgroundColor(ACCENT)));
-                col.spawn((Text::new(t("app-tagline")), font(&ui_font, 16.0, 400), TextColor(TEXT_DIM), Node { margin: UiRect::bottom(Val::Px(56.0)), ..default() }));
+                col.spawn((
+                    Node { width: Val::Px(120.0), height: Val::Px(3.0), margin: UiRect::vertical(Val::Px(10.0)), ..default() },
+                    BackgroundColor(ACCENT),
+                ));
+                col.spawn((
+                    Text::new(t("app-tagline")),
+                    font(&ui_font, 16.0, 400),
+                    TextColor(TEXT_DIM),
+                    Node { margin: UiRect::bottom(Val::Px(56.0)), ..default() },
+                ));
                 if let Some((_, save)) = saves.0.first() {
-                    let detail = texts.format("menu-continue-detail", &[("name", Arg::from(save.name.clone())), ("date", Arg::from(saved_date(&texts, save.saved_at)))]);
+                    let detail =
+                        texts.format("menu-continue-detail", &[("name", Arg::from(save.name.clone())), ("date", Arg::from(saved_date(&texts, save.saved_at)))]);
                     menu_button(col, &ui_font, t("menu-continue"), Some(detail), MenuAction::Continue, 30.0);
                 }
                 menu_button(col, &ui_font, t("menu-new-game"), None, MenuAction::NewGame, 30.0);
                 menu_button(col, &ui_font, t("menu-load-game"), None, MenuAction::LoadPage, 30.0);
                 menu_button(col, &ui_font, t("menu-settings"), None, MenuAction::SettingsPage, 30.0);
                 menu_button(col, &ui_font, t("menu-quit"), None, MenuAction::Quit, 30.0);
-                col.spawn((ErrorText, Text::new(""), font(&ui_font, 14.0, 500), TextColor(Color::srgb(1.0, 0.5, 0.45)), Node { margin: UiRect::top(Val::Px(18.0)), max_width: Val::Px(400.0), ..default() }));
+                col.spawn((
+                    ErrorText,
+                    Text::new(""),
+                    font(&ui_font, 14.0, 500),
+                    TextColor(Color::srgb(1.0, 0.5, 0.45)),
+                    Node { margin: UiRect::top(Val::Px(18.0)), max_width: Val::Px(400.0), ..default() },
+                ));
                 col.spawn(Node { flex_grow: 1.0, ..default() });
-                col.spawn((Text::new(texts.format("menu-version", &[("version", Arg::from(env!("CARGO_PKG_VERSION")))])), font(&ui_font, 12.0, 400), TextColor(TEXT_DIM)));
+                col.spawn((
+                    Text::new(texts.format("menu-version", &[("version", Arg::from(env!("CARGO_PKG_VERSION")))])),
+                    font(&ui_font, 12.0, 400),
+                    TextColor(TEXT_DIM),
+                ));
             });
             // Bord de la colonne fondu dans l'image (pas d'arête franche).
             let shade = SHADE.to_srgba();
             for i in 0..12 {
                 let fade = 1.0 - (i as f32 + 1.0) / 13.0;
                 root.spawn((
-                    Node { position_type: PositionType::Absolute, left: Val::Px(520.0 + i as f32 * 14.0), top: Val::Px(0.0), bottom: Val::Px(0.0), width: Val::Px(14.0), ..default() },
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(520.0 + i as f32 * 14.0),
+                        top: Val::Px(0.0),
+                        bottom: Val::Px(0.0),
+                        width: Val::Px(14.0),
+                        ..default()
+                    },
                     BackgroundColor(Color::srgba(shade.red, shade.green, shade.blue, shade.alpha * fade * fade)),
                 ));
             }
@@ -651,10 +674,9 @@ fn rebuild_page(
             p.spawn((Text::new(t("settings-title")), font(&ui_font, 28.0, 700), TextColor(TEXT), Node { margin: UiRect::bottom(Val::Px(12.0)), ..default() }));
             let integrated = integrated_gpu(adapter.as_deref());
             let quality = match s.quality {
-                session::Quality::Auto => texts.format(
-                    "quality-auto",
-                    &[("resolved", Arg::from(t(&format!("quality-{}", s.quality.resolve(integrated).name()))))],
-                ),
+                session::Quality::Auto => {
+                    texts.format("quality-auto", &[("resolved", Arg::from(t(&format!("quality-{}", s.quality.resolve(integrated).name()))))])
+                }
                 q => t(&format!("quality-{}", q.name())),
             };
             let gpu_name = adapter.as_ref().map_or_else(String::new, |a| a.name.clone());
@@ -692,7 +714,14 @@ fn new_game_panel(p: &mut ChildSpawnerCommands, ui_font: &HudFont, texts: &Texts
             let side = Val::Px(320.0);
             let Some((image, stats)) = game.ready() else {
                 col.spawn((
-                    Node { width: side, height: side, justify_content: JustifyContent::Center, align_items: AlignItems::Center, border_radius: BorderRadius::all(Val::Px(8.0)), ..default() },
+                    Node {
+                        width: side,
+                        height: side,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        ..default()
+                    },
                     BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.06)),
                 ))
                 .with_children(|b| {
@@ -716,23 +745,19 @@ fn new_game_panel(p: &mut ChildSpawnerCommands, ui_font: &HudFont, texts: &Texts
                 ("new-tributaries", stats.tributaries.to_string()),
             ];
             for (label, value) in rows {
-                col.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, width: side, ..default() }).with_children(|line| {
-                    line.spawn((Text::new(t(label)), font(ui_font, 14.0, 400), TextColor(TEXT_DIM)));
-                    line.spawn((Text::new(value), font(ui_font, 14.0, 600), TextColor(TEXT)));
-                });
+                col.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, width: side, ..default() }).with_children(
+                    |line| {
+                        line.spawn((Text::new(t(label)), font(ui_font, 14.0, 400), TextColor(TEXT_DIM)));
+                        line.spawn((Text::new(value), font(ui_font, 14.0, 600), TextColor(TEXT)));
+                    },
+                );
             }
         });
     });
 }
 
 /// Saisie de la graine au clavier et préparation de l'aperçu.
-fn new_game_page(
-    page: Res<MenuPage>,
-    time: Res<Time>,
-    keys: Res<ButtonInput<Key>>,
-    mut game: ResMut<NewGame>,
-    mut images: ResMut<Assets<Image>>,
-) {
+fn new_game_page(page: Res<MenuPage>, time: Res<Time>, keys: Res<ButtonInput<Key>>, mut game: ResMut<NewGame>, mut images: ResMut<Assets<Image>>) {
     if *page != MenuPage::NewGame {
         return;
     }
@@ -815,10 +840,7 @@ fn spawn_preview(map: MapType, seed: u64, build: impl FnOnce() -> MapPreview + S
     job
 }
 
-fn menu_hover(
-    windows: Query<&Window>,
-    mut buttons: Query<(&mut MenuButton, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor)>,
-) {
+fn menu_hover(windows: Query<&Window>, mut buttons: Query<(&mut MenuButton, &ComputedNode, &UiGlobalTransform, &mut BackgroundColor, &mut BorderColor)>) {
     let cursor = windows.iter().next().and_then(Window::physical_cursor_position);
     for (mut button, node, transform, mut color, mut border) in &mut buttons {
         let hovered = cursor.is_some_and(|c| node.size().x > 0.0 && node.contains_point(*transform, c));
@@ -962,7 +984,10 @@ fn start_loading(mut commands: Commands, request: Option<Res<LoadRequest>>, ui_f
     commands
         .spawn((DespawnOnExit(AppState::Loading), Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)))
         .with_children(|root| {
-            root.spawn((ImageNode::new(art.loading.clone()), Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }));
+            root.spawn((
+                ImageNode::new(art.loading.clone()),
+                Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+            ));
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -982,11 +1007,24 @@ fn start_loading(mut commands: Commands, request: Option<Res<LoadRequest>>, ui_f
                     row.spawn((LoadingLabel, Text::new(t("loading-generating")), font(&ui_font, 16.0, 500), TextColor(TEXT_DIM)));
                     row.spawn((LoadingPercent, Text::new("0%"), font(&ui_font, 16.0, 700), TextColor(TEXT)));
                 });
-                band.spawn((Node { width: Val::Percent(100.0), height: Val::Px(6.0), border_radius: BorderRadius::all(Val::Px(3.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.14))))
-                    .with_children(|track| {
-                        track.spawn((LoadingBar, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), border_radius: BorderRadius::all(Val::Px(3.0)), ..default() }, BackgroundColor(ACCENT)));
-                    });
-                band.spawn((LoadingTip, Text::new(t("tip-1")), font(&ui_font, 14.0, 400), TextColor(TEXT_DIM), Node { margin: UiRect::top(Val::Px(8.0)), ..default() }));
+                band.spawn((
+                    Node { width: Val::Percent(100.0), height: Val::Px(6.0), border_radius: BorderRadius::all(Val::Px(3.0)), ..default() },
+                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.14)),
+                ))
+                .with_children(|track| {
+                    track.spawn((
+                        LoadingBar,
+                        Node { width: Val::Percent(0.0), height: Val::Percent(100.0), border_radius: BorderRadius::all(Val::Px(3.0)), ..default() },
+                        BackgroundColor(ACCENT),
+                    ));
+                });
+                band.spawn((
+                    LoadingTip,
+                    Text::new(t("tip-1")),
+                    font(&ui_font, 14.0, 400),
+                    TextColor(TEXT_DIM),
+                    Node { margin: UiRect::top(Val::Px(8.0)), ..default() },
+                ));
             });
         });
 }
@@ -1118,11 +1156,23 @@ fn pause_menu(
         ))
         .with_children(|root| {
             root.spawn((
-                Node { flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(30.0)), row_gap: Val::Px(4.0), min_width: Val::Px(360.0), border_radius: BorderRadius::all(Val::Px(16.0)), ..default() },
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(Val::Px(30.0)),
+                    row_gap: Val::Px(4.0),
+                    min_width: Val::Px(360.0),
+                    border_radius: BorderRadius::all(Val::Px(16.0)),
+                    ..default()
+                },
                 BackgroundColor(SHADE),
             ))
             .with_children(|panel| {
-                panel.spawn((Text::new(t("pause-title")), font(&ui_font, 34.0, 800), TextColor(TEXT), Node { margin: UiRect::bottom(Val::Px(16.0)), ..default() }));
+                panel.spawn((
+                    Text::new(t("pause-title")),
+                    font(&ui_font, 34.0, 800),
+                    TextColor(TEXT),
+                    Node { margin: UiRect::bottom(Val::Px(16.0)), ..default() },
+                ));
                 menu_button(panel, &ui_font, t("pause-resume"), None, MenuAction::Resume, 22.0);
                 menu_button(panel, &ui_font, t("pause-save"), None, MenuAction::Save, 22.0);
                 menu_button(panel, &ui_font, t("pause-main-menu"), None, MenuAction::MainMenu, 22.0);

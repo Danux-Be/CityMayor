@@ -39,10 +39,7 @@ pub fn construction(loc: &Localizer, stage: ConstructionStage, progress: Fixed) 
         return loc.text(stage.message_key());
     }
     let percent = (progress.to_f32() * 100.0).round() as i32;
-    loc.format(
-        "construction-progress",
-        &[("stage", Arg::from(loc.text(stage.message_key()))), ("percent", Arg::from(percent))],
-    )
+    loc.format("construction-progress", &[("stage", Arg::from(loc.text(stage.message_key()))), ("percent", Arg::from(percent))])
 }
 
 /// Entier avec séparateur de milliers de la langue (`number-group-separator`).
@@ -63,10 +60,7 @@ pub fn number(loc: &Localizer, value: i64) -> String {
 /// Nombre d'habitants, pluriel et séparateurs compris.
 #[must_use]
 pub fn inhabitants(loc: &Localizer, count: u32) -> String {
-    loc.format(
-        "unit-inhabitants",
-        &[("count", Arg::from(count)), ("formatted", Arg::from(number(loc, i64::from(count))))],
-    )
+    loc.format("unit-inhabitants", &[("count", Arg::from(count)), ("formatted", Arg::from(number(loc, i64::from(count))))])
 }
 
 /// Somme en dollars (centimes → unités entières).
@@ -80,24 +74,16 @@ pub fn money(loc: &Localizer, cents: i64) -> String {
 #[must_use]
 pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
     Some(match event {
-        SimEvent::ZoneRectApplied { zone: z, changed, .. } => loc.format(
-            "event-zone-applied",
-            &[("changed", Arg::from(*changed)), ("zone", Arg::from(zone(loc, *z)))],
-        ),
-        SimEvent::BuildingsBulldozed { removed, .. } => {
-            loc.format("event-bulldozed", &[("removed", Arg::from(*removed))])
+        SimEvent::ZoneRectApplied { zone: z, changed, .. } => {
+            loc.format("event-zone-applied", &[("changed", Arg::from(*changed)), ("zone", Arg::from(zone(loc, *z)))])
         }
-        SimEvent::RoadBuilt { length_m, .. } => {
-            loc.format("event-road-built", &[("length", Arg::from(length_m.to_f32().round()))])
+        SimEvent::BuildingsBulldozed { removed, .. } => loc.format("event-bulldozed", &[("removed", Arg::from(*removed))]),
+        SimEvent::RoadBuilt { length_m, .. } => loc.format("event-road-built", &[("length", Arg::from(length_m.to_f32().round()))]),
+        SimEvent::BuildingBuilt { kind, capacity, .. } => {
+            loc.format("event-building-built", &[("kind", Arg::from(building_kind(loc, *kind).to_lowercase())), ("capacity", Arg::from(*capacity))])
         }
-        SimEvent::BuildingBuilt { kind, capacity, .. } => loc.format(
-            "event-building-built",
-            &[("kind", Arg::from(building_kind(loc, *kind).to_lowercase())), ("capacity", Arg::from(*capacity))],
-        ),
         SimEvent::HouseholdEmptied { .. } => loc.text("event-household-emptied"),
-        SimEvent::BuildingCompleted { kind, .. } => {
-            loc.format("event-building-completed", &[("kind", Arg::from(building_kind(loc, *kind)))])
-        }
+        SimEvent::BuildingCompleted { kind, .. } => loc.format("event-building-completed", &[("kind", Arg::from(building_kind(loc, *kind)))]),
         SimEvent::BudgetSettled { report } => loc.format(
             "event-budget-settled",
             &[
@@ -107,9 +93,7 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
                 ("funds", Arg::from(report.funds_cents / 100)),
             ],
         ),
-        SimEvent::CommandRejected { error } => {
-            loc.format("error-command-rejected", &[("reason", Arg::from(command_error(loc, error)))])
-        }
+        SimEvent::CommandRejected { error } => loc.format("error-command-rejected", &[("reason", Arg::from(command_error(loc, error)))]),
         SimEvent::RoundaboutBuilt { .. } => loc.text("event-roundabout-built"),
         SimEvent::RoadsRemoved { count } => loc.format("event-roads-removed", &[("count", Arg::from(*count))]),
         SimEvent::TerrainChanged { cost_cents, .. } => loc.format("event-terrain-changed", &[("cost", Arg::from(money(loc, *cost_cents)))]),
@@ -236,19 +220,11 @@ mod tests {
     #[test]
     fn events_read_naturally() {
         let en = Localizer::english();
-        let built = SimEvent::BuildingBuilt {
-            id: sim_core::BuildingId::new(0),
-            tile: sim_core::TileId::new(0),
-            kind: BuildingKind::Shop,
-            capacity: 12,
-        };
+        let built = SimEvent::BuildingBuilt { id: sim_core::BuildingId::new(0), tile: sim_core::TileId::new(0), kind: BuildingKind::Shop, capacity: 12 };
         assert_eq!(event(&en, &built, 1).unwrap(), "Construction started: shop (12 capacity)");
         assert_eq!(construction(&en, ConstructionStage::Structure, Fixed::from_permille(420)), "Structural work (42%)");
         let rejected = SimEvent::CommandRejected { error: CommandError::OutOfBounds };
-        assert_eq!(
-            event(&en, &rejected, 1).unwrap(),
-            "Action refused: You can't build outside the city limits."
-        );
+        assert_eq!(event(&en, &rejected, 1).unwrap(), "Action refused: You can't build outside the city limits.");
         assert_eq!(money(&en, 123_456), "$1,234");
         assert_eq!(money(&en, 500_000_000), "$5,000,000");
         assert_eq!(inhabitants(&en, 16_242), "16,242 inhabitants");

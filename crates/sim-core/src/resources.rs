@@ -110,11 +110,7 @@ impl Resources {
     /// La plus riche des ressources industrielles d'une tuile.
     #[must_use]
     pub fn best_industrial(&self, tile_x: u32, tile_y: u32) -> Option<(Resource, Fixed)> {
-        Resource::INDUSTRIAL
-            .into_iter()
-            .map(|r| (r, self.richness(r, tile_x, tile_y)))
-            .filter(|(_, v)| *v > Fixed::ZERO)
-            .max_by_key(|(_, v)| *v)
+        Resource::INDUSTRIAL.into_iter().map(|r| (r, self.richness(r, tile_x, tile_y))).filter(|(_, v)| *v > Fixed::ZERO).max_by_key(|(_, v)| *v)
     }
 }
 

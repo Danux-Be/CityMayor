@@ -9,7 +9,7 @@
 use crate::fixed::Fixed;
 use crate::history::HeightChange;
 use crate::ids::TileId;
-use crate::lots::{distance_to_chord, Lot};
+use crate::lots::{Lot, distance_to_chord};
 use crate::road::{Point, RoadClass};
 use crate::world::World;
 
@@ -280,7 +280,9 @@ impl Plot {
         // Axes séparateurs : ceux des deux rectangles.
         let apart = |a: &Self, b: &Self| {
             let corners = b.corners().map(|c| a.local(c));
-            let outside = |v: &dyn Fn(&(Fixed, Fixed)) -> Fixed, half: Fixed| corners.iter().all(|c| v(c) >= half - slack) || corners.iter().all(|c| v(c) <= slack - half);
+            let outside = |v: &dyn Fn(&(Fixed, Fixed)) -> Fixed, half: Fixed| {
+                corners.iter().all(|c| v(c) >= half - slack) || corners.iter().all(|c| v(c) <= slack - half)
+            };
             outside(&|c| c.0, a.half_width) || outside(&|c| c.1, a.half_depth)
         };
         !apart(self, other) && !apart(other, self)
@@ -349,7 +351,11 @@ impl World {
         // Une autoroute ne dessert rien : la rue derrière elle compte (les
         // règles 1 renonçaient si l'autoroute était la plus proche).
         let reach = Fixed::from_int(ROAD_REACH_M);
-        let found = if self.rules() < 2 { self.roads().nearest_on_road(cursor, reach) } else { self.roads().nearest_on_road_where(cursor, reach, |s| s.spec.class != RoadClass::Highway) };
+        let found = if self.rules() < 2 {
+            self.roads().nearest_on_road(cursor, reach)
+        } else {
+            self.roads().nearest_on_road_where(cursor, reach, |s| s.spec.class != RoadClass::Highway)
+        };
         let (segment, t, _) = found?;
         let seg = self.roads().segment(segment)?;
         if seg.spec.class == RoadClass::Highway {
@@ -419,13 +425,17 @@ impl World {
         let taken = |tile: TileId| match self.lots().at(tile) {
             Some(lot) => Plot::of_lot(lot).overlaps(&plot),
             // Bâtiment sans parcelle (route disparue) : sa tuile.
-            None => heights.xy(tile).is_some_and(|(x, y)| plot.contains(Point::new(crate::tile_center_in(x as i32, size), crate::tile_center_in(y as i32, size)), half_tile)),
+            None => heights
+                .xy(tile)
+                .is_some_and(|(x, y)| plot.contains(Point::new(crate::tile_center_in(x as i32, size), crate::tile_center_in(y as i32, size)), half_tile)),
         };
         if self.buildings().iter().any(|(_, b)| taken(b.tile)) || self.services().iter().any(|s| s.plot.overlaps(&plot)) {
             return refuse(ServiceError::Blocked);
         }
         // Parcelle à plat, au niveau de la rue devant la façade.
-        let front: Vec<i64> = (-4..=4).map(|k| (self.altitude_at(plot.at(plot.half_width.mul(Fixed::from_ratio(k, 4)), plot.half_depth)).raw() * 100) >> crate::fixed::FRAC_BITS).collect();
+        let front: Vec<i64> = (-4..=4)
+            .map(|k| (self.altitude_at(plot.at(plot.half_width.mul(Fixed::from_ratio(k, 4)), plot.half_depth)).raw() * 100) >> crate::fixed::FRAC_BITS)
+            .collect();
         let level = (front.iter().sum::<i64>() / front.len() as i64) as i32;
         if level < MIN_LEVEL_CM {
             return refuse(ServiceError::Water);
@@ -548,7 +558,10 @@ mod tests {
         w.tick();
         // L'autoroute (axe à y = 320) est plus proche que la rue (y = 256).
         let cursor = at(200, 290);
-        assert_eq!(w.roads().nearest_on_road(cursor, Fixed::from_int(ROAD_REACH_M)).and_then(|(id, ..)| w.roads().segment(id)).map(|s| s.spec), Some(RoadSpec::HIGHWAY));
+        assert_eq!(
+            w.roads().nearest_on_road(cursor, Fixed::from_int(ROAD_REACH_M)).and_then(|(id, ..)| w.roads().segment(id)).map(|s| s.spec),
+            Some(RoadSpec::HIGHWAY)
+        );
         let plan = w.plan_service(ServiceKind::Playground, cursor).expect("la rue est à portée");
         assert_eq!(plan.plot.front, at(0, -1));
         // Une autoroute seule ne dessert rien.

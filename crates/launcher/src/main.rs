@@ -160,7 +160,9 @@ impl Plan {
 
     /// Le plus lourd des fluides, sinon le plus lourd des jouables, sinon Bas.
     fn conclude(&self) -> Quality {
-        let best = |v: Verdict| self.tested.iter().filter(|(_, b)| b.is_some_and(|b| b.verdict() >= v)).map(|(q, _)| *q).max_by_key(|q| LEVELS.iter().position(|l| l == q));
+        let best = |v: Verdict| {
+            self.tested.iter().filter(|(_, b)| b.is_some_and(|b| b.verdict() >= v)).map(|(q, _)| *q).max_by_key(|q| LEVELS.iter().position(|l| l == q))
+        };
         best(Verdict::Smooth).or_else(|| best(Verdict::Playable)).unwrap_or(Quality::Low)
     }
 }
@@ -298,7 +300,10 @@ impl App {
             self.message = Some((self.t("launcher-update-manual"), false));
             return;
         };
-        let wake = { let ctx = ctx.clone(); move || ctx.request_repaint() };
+        let wake = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
         let rx = update::start(archive.clone(), sum.clone(), dir, wake);
         self.message = None;
         self.install = Some((release.name.clone(), rx, update::Progress::Downloading(0, archive.size)));
@@ -320,7 +325,10 @@ impl App {
             self.message = Some((self.f("launcher-game-missing", &[("path", Arg::from(self.game.display().to_string()))]), true));
             return;
         }
-        let wake = { let ctx = ctx.clone(); move || ctx.request_repaint() };
+        let wake = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
         match game::spawn(&self.game, &[], wake) {
             Ok(run) => {
                 self.message = None;
@@ -345,7 +353,10 @@ impl App {
             return;
         }
         let envs = [("CITYMAYOR_BENCH", "1".to_owned()), ("CITYMAYOR_NOVSYNC", "1".to_owned()), ("CITYMAYOR_CONFIG", path.display().to_string())];
-        let wake = { let ctx = ctx.clone(); move || ctx.request_repaint() };
+        let wake = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
         match game::spawn(&self.game, &envs, wake) {
             Ok(run) => {
                 self.message = None;
@@ -515,7 +526,13 @@ impl App {
             ui.add_space(14.0);
             let width = ui.available_width();
             let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
-            ui.painter().rect(rect, CornerRadius::same(6), if response.hovered() { style::CONTROL_HOVER } else { style::CONTROL }, egui::Stroke::new(1.0, style::LINE), egui::StrokeKind::Inside);
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                if response.hovered() { style::CONTROL_HOVER } else { style::CONTROL },
+                egui::Stroke::new(1.0, style::LINE),
+                egui::StrokeKind::Inside,
+            );
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, self.t("launcher-github"), style::font(15.0), TEXT);
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 system::open(&format!("https://github.com/{}", releases::REPOSITORY));
@@ -577,7 +594,9 @@ impl App {
                 ),
                 update::Progress::Verifying => (self.t("launcher-update-verifying"), None, None),
                 update::Progress::Installing => (self.t("launcher-update-installing"), None, None),
-                update::Progress::Done(_) => (self.f("launcher-update-done", &[("version", Arg::from(version.clone()))]), Some(1.0), Some(self.t("launcher-update-done-detail"))),
+                update::Progress::Done(_) => {
+                    (self.f("launcher-update-done", &[("version", Arg::from(version.clone()))]), Some(1.0), Some(self.t("launcher-update-done-detail")))
+                }
                 update::Progress::Failed(_) => (String::new(), None, None),
             };
             style::label(ui, title, 17.0, TEXT);
@@ -620,7 +639,9 @@ impl App {
         let quality = self.quality_name(self.settings.quality);
         let version = format!("v{VERSION}");
         match self.cfg.last_start_s() {
-            Some(s) => self.f("launcher-ready-detail", &[("version", Arg::from(version)), ("quality", Arg::from(quality)), ("seconds", Arg::from(format!("{s:.1}")))]),
+            Some(s) => {
+                self.f("launcher-ready-detail", &[("version", Arg::from(version)), ("quality", Arg::from(quality)), ("seconds", Arg::from(format!("{s:.1}")))])
+            }
             None => self.f("launcher-ready-first", &[("version", Arg::from(version)), ("quality", Arg::from(quality))]),
         }
     }
@@ -773,7 +794,11 @@ impl App {
     /// Résumé d'un préréglage pour l'accueil.
     fn preset_summary(&self, q: Quality) -> String {
         let p = GraphicsProfile::of(q);
-        let mut parts = vec![if p.shadows.is_some() { self.t("launcher-detail-shadows") } else { format!("{} : {}", self.t("launcher-detail-shadows"), self.t("launcher-detail-shadows-off")) }];
+        let mut parts = vec![if p.shadows.is_some() {
+            self.t("launcher-detail-shadows")
+        } else {
+            format!("{} : {}", self.t("launcher-detail-shadows"), self.t("launcher-detail-shadows-off"))
+        }];
         if p.ssao {
             parts.push(self.t("launcher-detail-ao"));
         }
@@ -831,9 +856,7 @@ impl App {
         style::separator(ui);
         style::section(ui, &self.t("launcher-display"));
         let mut fullscreen = self.settings.fullscreen;
-        style::row(ui, &self.t("settings-fullscreen"), None, |ui| {
-            if style::toggle(ui, &mut fullscreen).changed() {}
-        });
+        style::row(ui, &self.t("settings-fullscreen"), None, |ui| if style::toggle(ui, &mut fullscreen).changed() {});
         if fullscreen != self.settings.fullscreen {
             self.settings.fullscreen = fullscreen;
             self.save_settings();
@@ -876,7 +899,12 @@ impl App {
                             Verdict::TooHeavy => BAD,
                         };
                         style::label(ui, self.t(verdict.key()), 14.5, color);
-                        style::label(ui, self.f("launcher-test-result", &[("fps", Arg::from(format!("{:.0}", b.fps()))), ("p95", Arg::from(format!("{:.0}", b.p95_ms)))]), 13.5, DIM);
+                        style::label(
+                            ui,
+                            self.f("launcher-test-result", &[("fps", Arg::from(format!("{:.0}", b.fps()))), ("p95", Arg::from(format!("{:.0}", b.p95_ms)))]),
+                            13.5,
+                            DIM,
+                        );
                     }
                     None => {
                         style::label(ui, "—", 14.5, FAINT);
@@ -910,7 +938,9 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 style::label(ui, self.f("launcher-test-found", &[("quality", Arg::from(self.quality_name(best)))]), 15.0, TEXT);
-                if self.settings.quality != best && style::primary(ui, &self.f("launcher-test-use", &[("quality", Arg::from(self.quality_name(best)))]), vec2(170.0, 34.0), true).clicked() {
+                if self.settings.quality != best
+                    && style::primary(ui, &self.f("launcher-test-use", &[("quality", Arg::from(self.quality_name(best)))]), vec2(170.0, 34.0), true).clicked()
+                {
                     self.settings.quality = best;
                     self.save_settings();
                 }
@@ -1044,7 +1074,11 @@ impl App {
             (Rect::from_min_max(pos2(rect.left(), rect.bottom() - m), rect.right_bottom()), ResizeDirection::South, egui::CursorIcon::ResizeVertical),
             (Rect::from_min_max(rect.left_top(), pos2(rect.left() + m, rect.bottom())), ResizeDirection::West, egui::CursorIcon::ResizeHorizontal),
             (Rect::from_min_max(pos2(rect.right() - m, rect.top()), rect.right_bottom()), ResizeDirection::East, egui::CursorIcon::ResizeHorizontal),
-            (Rect::from_min_max(pos2(rect.right() - 3.0 * m, rect.bottom() - 3.0 * m), rect.right_bottom()), ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe),
+            (
+                Rect::from_min_max(pos2(rect.right() - 3.0 * m, rect.bottom() - 3.0 * m), rect.right_bottom()),
+                ResizeDirection::SouthEast,
+                egui::CursorIcon::ResizeNwSe,
+            ),
         ];
         for (k, (area, direction, cursor)) in edges.into_iter().enumerate() {
             let response = ui.interact(area, egui::Id::unique(("resize", k)), Sense::drag()).on_hover_cursor(cursor);

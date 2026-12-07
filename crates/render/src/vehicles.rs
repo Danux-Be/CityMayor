@@ -22,8 +22,8 @@ use std::sync::OnceLock;
 
 use sim_core::{BuildingId, BuildingKind, SegmentId, World};
 
-use crate::roads::{light, merge_with_pieces, road_network, Control, EndCap, Light, Path, Profile, CROSSING_GAP_M, CROSSING_WIDTH_M};
 use crate::pedestrians::{CrossingTraffic, WalkNetwork};
+use crate::roads::{CROSSING_GAP_M, CROSSING_WIDTH_M, Control, EndCap, Light, Path, Profile, light, merge_with_pieces, road_network};
 use crate::scene::RoadStrip;
 use crate::urban::UrbanMesh;
 
@@ -106,9 +106,7 @@ impl VehicleModel {
         if body.positions.is_empty() || radius <= 0.0 {
             return Err("modèle incomplet".into());
         }
-        let extent = |axis: usize| {
-            body.positions.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[axis]), b.max(p[axis])))
-        };
+        let extent = |axis: usize| body.positions.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[axis]), b.max(p[axis])));
         let (z0, z1) = extent(2);
         Ok(Self {
             name,
@@ -130,9 +128,8 @@ impl VehicleModel {
 }
 
 /// Couches de texture, dans l'ordre des modèles (`fleet`).
-pub const VEHICLE_NAMES: [&str; 13] = [
-    "citadine", "compacte", "berline", "break", "coupe", "monospace", "suv", "tout_terrain", "pickup", "sportive", "taxi", "fourgon", "camion",
-];
+pub const VEHICLE_NAMES: [&str; 13] =
+    ["citadine", "compacte", "berline", "break", "coupe", "monospace", "suv", "tout_terrain", "pickup", "sportive", "taxi", "fourgon", "camion"];
 const VAN: usize = 11;
 const TRUCK: usize = 12;
 
@@ -626,7 +623,11 @@ fn arrival_s(d: f32, v: f32) -> f32 {
 /// conflits, seulement si les trajectoires se coupent.)
 fn conflict(junctions: &HashMap<u32, Vec<Approach>>, junction: u32, me: usize, from: Leg) -> bool {
     // (un prioritaire arrêté avant le carrefour n'arrive pas : il attend)
-    junctions.get(&junction).into_iter().flatten().any(|a| a.vehicle != me && a.from != from && !a.inside && a.control == Control::Priority && a.speed > 1.0 && a.eta < GAP_S)
+    junctions
+        .get(&junction)
+        .into_iter()
+        .flatten()
+        .any(|a| a.vehicle != me && a.from != from && !a.inside && a.control == Control::Priority && a.speed > 1.0 && a.eta < GAP_S)
 }
 
 /// Attente au bord d'un passage après laquelle une voiture passe (s).
@@ -688,9 +689,8 @@ impl Shape {
             for i in 0..2 {
                 let (p, q) = (poly[i], poly[i + 1]);
                 let axis = [q[1] - p[1], p[0] - q[0]];
-                let span = |x: &[[f32; 2]; 4]| {
-                    x.iter().map(|c| c[0] * axis[0] + c[1] * axis[1]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
-                };
+                let span =
+                    |x: &[[f32; 2]; 4]| x.iter().map(|c| c[0] * axis[0] + c[1] * axis[1]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
                 let (a, b) = (span(&self.corners), span(&o.corners));
                 if a.1 <= b.0 || b.1 <= a.0 {
                     return false;
@@ -881,7 +881,11 @@ impl LaneNetwork {
         let swing = (m.wheelbase * m.wheelbase * curvature * 0.5).min(0.6);
         let mut plan = Plan { axle, tail: [rear, v.back], nose, half_width: m.half_width, swing, occupied: Vec::new(), bounds: [0.0; 4] };
         plan.occupied = simplify(&plan.occupancy().collect::<Vec<_>>(), 4);
-        plan.bounds = plan.occupied.iter().chain(&plan.nose).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, q| [r[0].min(q[0]), r[1].min(q[2]), r[2].max(q[0]), r[3].max(q[2])]);
+        plan.bounds = plan
+            .occupied
+            .iter()
+            .chain(&plan.nose)
+            .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |r, q| [r[0].min(q[0]), r[1].min(q[2]), r[2].max(q[0]), r[3].max(q[2])]);
         plan
     }
 }
@@ -1357,7 +1361,13 @@ impl TrafficView {
             if d > before && d < after {
                 let fits = |x: f32| (lo..=hi).contains(&x);
                 d = match (fits(before), fits(after)) {
-                    (true, true) => if d - before < after - d { before } else { after },
+                    (true, true) => {
+                        if d - before < after - d {
+                            before
+                        } else {
+                            after
+                        }
+                    }
                     (true, false) => before,
                     (false, true) => after,
                     (false, false) => return None,
@@ -1383,7 +1393,13 @@ impl TrafficView {
             let index = self.cumulative.partition_point(|c| *c <= roll);
             let Some(trip) = world.traffic().trips().get(index) else { return };
             // Matin : surtout vers le travail ; soir : surtout le retour.
-            let home_bound = if hour < 11.0 { 0.15 } else if hour < 15.0 { 0.5 } else { 0.85 };
+            let home_bound = if hour < 11.0 {
+                0.15
+            } else if hour < 15.0 {
+                0.5
+            } else {
+                0.85
+            };
             if self.unit() < home_bound { (trip.work, trip.home, None) } else { (trip.home, trip.work, Some(trip.route.clone())) }
         };
         let route = route.or_else(|| sim_core::traffic::route(world.roads(), world.lots(), world.buildings(), from, to, world.current_tick()));
@@ -1432,11 +1448,7 @@ impl TrafficView {
             let weights: Vec<u32> = fleet().iter().enumerate().map(|(i, m)| if i == TRUCK { 0 } else { m.weight }).collect();
             self.weighted(&weights)
         };
-        let paint = if model == TRUCK || (model == VAN && self.unit() < 0.7) {
-            PAINTS[0].0
-        } else {
-            PAINTS[self.weighted(&PAINTS.map(|p| p.1))].0
-        };
+        let paint = if model == TRUCK || (model == VAN && self.unit() < 0.7) { PAINTS[0].0 } else { PAINTS[self.weighted(&PAINTS.map(|p| p.1))].0 };
         let lanes = self.network.lanes(legs[leg]).len() as u8;
         let habit = (self.random() % 8) as u8;
         let lane = if anywhere { habit % lanes.max(1) } else { 0 };
@@ -1451,7 +1463,10 @@ impl TrafficView {
             if v.track() == key {
                 v.d - d < length + 6.0 && d - v.d < length + behind
             } else {
-                v.connector.is_some() && v.legs.get(v.leg + 1) == Some(&legs[leg]) && v.next_lane == lane && d - self.network.range(legs[leg]).0 < length + behind
+                v.connector.is_some()
+                    && v.legs.get(v.leg + 1) == Some(&legs[leg])
+                    && v.next_lane == lane
+                    && d - self.network.range(legs[leg]).0 < length + behind
             }
         }) {
             return;
@@ -1622,7 +1637,13 @@ impl TrafficView {
                     let entry = network.entry(from);
                     let rank = match entry.control {
                         Control::Priority => 2,
-                        Control::Lights => if light(self.clock, entry.light) == Light::Red { 1 } else { 2 },
+                        Control::Lights => {
+                            if light(self.clock, entry.light) == Light::Red {
+                                1
+                            } else {
+                                2
+                            }
+                        }
                         Control::Stop | Control::GiveWay => 1,
                     };
                     let turn = v.legs.get(v.leg + 1).map_or(0.0, |n| network.turn(from, *n));
@@ -1633,7 +1654,17 @@ impl TrafficView {
             // Impatience : après une longue attente, on force le passage (les
             // autres, pas encore engagés, peuvent s'arrêter).
             let (rank, left) = if v.stuck > IMPATIENT_S { (3, false) } else { (rank, left) };
-            Side { s_in: c.s_in, s_out: c.s_out + models[v.model].length(), speed: v.speed, rank, left, from, serial: v.serial, blocked: c.body, entered: v.connector.is_some() || from.is_none() }
+            Side {
+                s_in: c.s_in,
+                s_out: c.s_out + models[v.model].length(),
+                speed: v.speed,
+                rank,
+                left,
+                from,
+                serial: v.serial,
+                blocked: c.body,
+                entered: v.connector.is_some() || from.is_none(),
+            }
         };
         let margin = 3.0;
         for x in 0..members.len() {
@@ -1675,7 +1706,13 @@ impl TrafficView {
             let v = &self.vehicles[k];
             let rank = from.map_or(3, |f| match network.entry(f).control {
                 Control::Priority => 2,
-                Control::Lights => if light(self.clock, network.entry(f).light) == Light::Red { 1 } else { 2 },
+                Control::Lights => {
+                    if light(self.clock, network.entry(f).light) == Light::Red {
+                        1
+                    } else {
+                        2
+                    }
+                }
                 Control::Stop | Control::GiveWay => 1,
             });
             let left = from.zip(v.legs.get(v.leg + 1)).is_some_and(|(f, n)| network.turn(f, *n) < -0.5);
@@ -1773,7 +1810,8 @@ impl TrafficView {
                 let leg = v.legs[v.leg];
                 let lanes = network.lanes(leg);
                 if lanes.get(v.lane as usize).is_some_and(|l| (v.lat - l).abs() > 0.3) {
-                    let other = (0..lanes.len()).filter(|i| *i != v.lane as usize).min_by(|a, b| (v.lat - lanes[*a]).abs().total_cmp(&(v.lat - lanes[*b]).abs()));
+                    let other =
+                        (0..lanes.len()).filter(|i| *i != v.lane as usize).min_by(|a, b| (v.lat - lanes[*a]).abs().total_cmp(&(v.lat - lanes[*b]).abs()));
                     if let Some(other) = other {
                         queues.entry(Track::Lane(leg, other as u8)).or_default().push((v.d + m.front, v.d - m.wheelbase - m.rear, v.speed));
                     }
@@ -1818,7 +1856,8 @@ impl TrafficView {
             if v.connector.is_none() {
                 let lanes = network.lanes(leg);
                 if lanes.get(v.lane as usize).is_some_and(|l| (v.lat - l).abs() > 0.3) {
-                    let other = (0..lanes.len()).filter(|i| *i != v.lane as usize).min_by(|a, b| (v.lat - lanes[*a]).abs().total_cmp(&(v.lat - lanes[*b]).abs()));
+                    let other =
+                        (0..lanes.len()).filter(|i| *i != v.lane as usize).min_by(|a, b| (v.lat - lanes[*a]).abs().total_cmp(&(v.lat - lanes[*b]).abs()));
                     if let Some((rear, s)) = other.and_then(|o| ahead(&Track::Lane(leg, o as u8), nose)) {
                         if leader.is_none_or(|(g, _)| rear - nose < g) {
                             leader = Some((rear - nose, s));
@@ -2205,7 +2244,7 @@ mod tests {
 
     #[test]
     fn lights_cycle_like_the_shader() {
-        use crate::roads::{light, Light};
+        use crate::roads::{Light, light};
         // Graine 0 : vert 17 s, orange 3 s, rouge 20 s ; l'autre axe décalé.
         assert_eq!(light(0.0, (0, 0.0)), Light::Green);
         assert_eq!(light(16.9, (0, 0.0)), Light::Green);
@@ -2232,7 +2271,8 @@ mod tests {
         let view = drive_demo(180.0, |view, dt| {
             let network = &view.network;
             let junctions = view.junction_traffic();
-            let now: HashMap<u32, (usize, f32, bool, usize, bool)> = view.vehicles.iter().map(|v| (v.serial, (v.leg, v.d + fleet()[v.model].front, v.connector.is_some(), v.legs.len(), v.halted))).collect();
+            let now: HashMap<u32, (usize, f32, bool, usize, bool)> =
+                view.vehicles.iter().map(|v| (v.serial, (v.leg, v.d + fleet()[v.model].front, v.connector.is_some(), v.legs.len(), v.halted))).collect();
             for (k, v) in view.vehicles.iter().enumerate() {
                 let w = waited.entry((v.serial, v.leg)).or_insert(0.0);
                 *w = w.max(v.stuck);
@@ -2265,7 +2305,11 @@ mod tests {
                         unhalted += usize::from(entry.control == Control::Stop && !halted && !v.halted);
                         // Un prioritaire à moins d'une seconde du carrefour.
                         let late = waited.get(&(v.serial, leg)).is_some_and(|w| *w >= GIVE_UP_YIELD_S - 0.1);
-                        let close = junctions.get(&entry.junction).into_iter().flatten().any(|a| a.vehicle != k && a.from != l && a.control == Control::Priority && !a.inside && a.eta < 1.0);
+                        let close = junctions
+                            .get(&entry.junction)
+                            .into_iter()
+                            .flatten()
+                            .any(|a| a.vehicle != k && a.from != l && a.control == Control::Priority && !a.inside && a.eta < 1.0);
                         cut_in += usize::from(close && !late);
                     }
                     Control::Priority => {}
@@ -2273,7 +2317,10 @@ mod tests {
             }
             was = now;
         });
-        eprintln!("{reds} passages au rouge franc, {red_stops} images à l'arrêt au rouge ; {entered} entrées secondaires dont {stops} au stop ({unhalted} sans arrêt), {cut_in} sans créneau ; {moved:.0} m parcourus, {} véhicules", view.vehicles.len());
+        eprintln!(
+            "{reds} passages au rouge franc, {red_stops} images à l'arrêt au rouge ; {entered} entrées secondaires dont {stops} au stop ({unhalted} sans arrêt), {cut_in} sans créneau ; {moved:.0} m parcourus, {} véhicules",
+            view.vehicles.len()
+        );
         assert_eq!(reds, 0, "{reds} passages au rouge");
         assert!(red_stops > 1_000, "personne ne s'arrête au rouge ({red_stops})");
         assert!(entered > 30 && stops > 5, "{entered} entrées, {stops} stops");
@@ -2399,7 +2446,8 @@ mod tests {
             for i in 0..4 {
                 let (p, q) = (poly[i], poly[(i + 1) % 4]);
                 let axis = [q[1] - p[1], p[0] - q[0]];
-                let proj = |x: &[[f32; 2]; 4]| x.iter().map(|c| c[0] * axis[0] + c[1] * axis[1]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                let proj =
+                    |x: &[[f32; 2]; 4]| x.iter().map(|c| c[0] * axis[0] + c[1] * axis[1]).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
                 let (ra, rb) = (proj(a), proj(b));
                 if ra.1 < rb.0 || rb.1 < ra.0 {
                     return false;

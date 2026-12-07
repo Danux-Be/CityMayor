@@ -66,19 +66,8 @@ impl Census {
     /// Recalcule les agrégats. O(1) : lit les sommes que `Buildings` maintient
     /// incrémentalement (le coût du tick ne dépend plus du nombre de bâtiments).
     #[must_use]
-    pub fn recompute(
-        buildings: &Buildings,
-        labor_participation: Fixed,
-        previous_happiness: Fixed,
-        happiness_smoothing: Fixed,
-    ) -> Self {
-        let BuildingTotals {
-            housing_capacity,
-            population,
-            occupied_households: households,
-            commercial_jobs,
-            industrial_jobs,
-        } = buildings.totals();
+    pub fn recompute(buildings: &Buildings, labor_participation: Fixed, previous_happiness: Fixed, happiness_smoothing: Fixed) -> Self {
+        let BuildingTotals { housing_capacity, population, occupied_households: households, commercial_jobs, industrial_jobs } = buildings.totals();
 
         let jobs = commercial_jobs.saturating_add(industrial_jobs);
         // Point fixe : population × participation, sans détour par f32.
@@ -119,10 +108,7 @@ impl Census {
     pub fn happiness_target(&self) -> Fixed {
         let employment_term = Fixed::ONE - self.unemployment_ratio();
         let housing_term = (self.vacancy_ratio().mul(Fixed::from_int(2))).clamp01();
-        (Fixed::from_permille(300)
-            + employment_term.mul(Fixed::from_permille(400))
-            + housing_term.mul(Fixed::from_permille(300)))
-        .clamp01()
+        (Fixed::from_permille(300) + employment_term.mul(Fixed::from_permille(400)) + housing_term.mul(Fixed::from_permille(300))).clamp01()
     }
 
     /// Part des actifs sans emploi, `[0, 1]`.
@@ -174,12 +160,7 @@ mod tests {
 
     #[test]
     fn empty_city_has_no_jobs_and_max_demand_signal() {
-        let census = Census::recompute(
-            &Buildings::new(4),
-            Fixed::from_permille(600),
-            Fixed::HALF,
-            Fixed::from_permille(20),
-        );
+        let census = Census::recompute(&Buildings::new(4), Fixed::from_permille(600), Fixed::HALF, Fixed::from_permille(20));
         assert_eq!(census.population, 0);
         assert_eq!(census.jobs, 0);
         assert_eq!(census.vacancy_ratio(), Fixed::ZERO);
@@ -191,12 +172,7 @@ mod tests {
         let mut b = city();
         let household = b.at(TileId::new(0)).unwrap();
         b.set_occupants(household, 7).unwrap();
-        let census = Census::recompute(
-            &b,
-            Fixed::from_permille(500),
-            Fixed::HALF,
-            Fixed::from_permille(100),
-        );
+        let census = Census::recompute(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::from_permille(100));
         assert_eq!(census.housing_capacity, 20);
         assert_eq!(census.population, 7);
         assert_eq!(census.households, 1);
@@ -213,12 +189,7 @@ mod tests {
         b.spawn(TileId::new(0), BuildingKind::Household, 100).unwrap();
         let household = b.at(TileId::new(0)).unwrap();
         b.set_occupants(household, 40).unwrap();
-        let census = Census::recompute(
-            &b,
-            Fixed::from_permille(500),
-            Fixed::HALF,
-            Fixed::from_permille(100),
-        );
+        let census = Census::recompute(&b, Fixed::from_permille(500), Fixed::HALF, Fixed::from_permille(100));
         assert_eq!(census.labor_force, 20);
         assert_eq!(census.unemployed, 20);
         assert_eq!(census.unemployment_ratio(), Fixed::ONE);

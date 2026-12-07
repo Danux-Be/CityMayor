@@ -26,7 +26,9 @@ use std::sync::OnceLock;
 
 use sim_core::{BuildingKind, ServiceGroup, ServiceKind, World};
 
-use crate::roads::{BenchSpot, Control, sidewalk_span, walk_center, walk_half_band, Path, Profile, RoadNetworkMesh, WalkEnd, CROSSING_GAP_M, CROSSING_WIDTH_M, CURB_M};
+use crate::roads::{
+    BenchSpot, CROSSING_GAP_M, CROSSING_WIDTH_M, CURB_M, Control, Path, Profile, RoadNetworkMesh, WalkEnd, sidewalk_span, walk_center, walk_half_band,
+};
 use crate::vehicles::activity;
 
 // --------------------------------------------------------------------- modèles
@@ -141,20 +143,20 @@ pub const HAIR_TINTS: [[f32; 3]; 8] =
 pub const SHADES: [[f32; 2]; PEOPLE.len()] = [
     [0.0585, 0.0486], // homme_chemise
     [0.0613, 0.0028], // homme_sweat
-    [1.0, 0.0119], // homme_veste
+    [1.0, 0.0119],    // homme_veste
     [0.3822, 0.0602], // homme_decontracte
-    [1.0, 0.0102], // homme_costume
-    [1.0, 0.0107], // ouvrier
+    [1.0, 0.0102],    // homme_costume
+    [1.0, 0.0107],    // ouvrier
     [0.4688, 0.0265], // femme_casual
     [0.2369, 0.0612], // femme_ville
-    [1.0, 0.0033], // femme_tailleur
+    [1.0, 0.0033],    // femme_tailleur
     [0.0889, 0.0537], // femme_sport
     [0.3612, 0.0286], // adolescent
     [0.0796, 0.0123], // adolescente
     [0.1799, 0.0031], // garcon
     [0.2034, 0.0292], // fille
-    [1.0, 0.2452], // senior_homme
-    [1.0, 0.3349], // senior_femme
+    [1.0, 0.2452],    // senior_homme
+    [1.0, 0.3349],    // senior_femme
 ];
 
 #[derive(Clone, Debug)]
@@ -340,16 +342,8 @@ const COAT_HEM: f32 = 0.44;
 const COAT_THICKNESS_M: f32 = 0.022;
 
 /// Couleurs des manteaux ; l'indice 0 veut dire « sans manteau ».
-pub const COAT_TINTS: [[f32; 3]; 8] = [
-    [0.0; 3],
-    [0.10, 0.13, 0.22],
-    [0.06, 0.06, 0.07],
-    [0.22, 0.23, 0.25],
-    [0.55, 0.40, 0.24],
-    [0.36, 0.08, 0.11],
-    [0.25, 0.28, 0.17],
-    [0.62, 0.12, 0.10],
-];
+pub const COAT_TINTS: [[f32; 3]; 8] =
+    [[0.0; 3], [0.10, 0.13, 0.22], [0.06, 0.06, 0.07], [0.22, 0.23, 0.25], [0.55, 0.40, 0.24], [0.36, 0.08, 0.11], [0.25, 0.28, 0.17], [0.62, 0.12, 0.10]];
 
 /// Ajoute au maillage une coque gonflée du haut du corps (os de
 /// `COAT_BONES`, au-dessus de l'ourlet), marquée par `COAT_UV` : le shader
@@ -401,8 +395,22 @@ pub fn people() -> &'static People {
         };
     }
     const FILES: [&[u8]; PEOPLE.len()] = files!(
-        "homme_chemise", "homme_sweat", "homme_veste", "homme_decontracte", "homme_costume", "ouvrier", "femme_casual", "femme_ville",
-        "femme_tailleur", "femme_sport", "adolescent", "adolescente", "garcon", "fille", "senior_homme", "senior_femme",
+        "homme_chemise",
+        "homme_sweat",
+        "homme_veste",
+        "homme_decontracte",
+        "homme_costume",
+        "ouvrier",
+        "femme_casual",
+        "femme_ville",
+        "femme_tailleur",
+        "femme_sport",
+        "adolescent",
+        "adolescente",
+        "garcon",
+        "fille",
+        "senior_homme",
+        "senior_femme",
     );
     LOADED.get_or_init(|| {
         let mut all = People::default();
@@ -575,7 +583,8 @@ impl WalkNetwork {
                     continue;
                 }
                 let (s0, s1) = sidewalk_span(caps, usize::from(right), path.length());
-                let points = path.stations(s0, s1).into_iter().map(|(p, n, _)| ([p[0] + n[0] * offset * side, p[1] + CURB_M, p[2] + n[1] * offset * side], band));
+                let points =
+                    path.stations(s0, s1).into_iter().map(|(p, n, _)| ([p[0] + n[0] * offset * side, p[1] + CURB_M, p[2] + n[1] * offset * side], band));
                 sides.insert((i, right), points.collect());
                 order.push((i, right));
             }
@@ -1294,7 +1303,13 @@ impl CrowdView {
         }
         for w in &self.walkers {
             // Aux feux, on attend son vert : pas de courtoisie à demander.
-            if let Some(state) = w.cross.as_ref().filter(|c| c.waiting && c.waited > PATIENCE_S && !w.leaving).and_then(|c| self.crossings.get_mut(c.id)).filter(|c| c.signal.is_none()) {
+            if let Some(state) = w
+                .cross
+                .as_ref()
+                .filter(|c| c.waiting && c.waited > PATIENCE_S && !w.leaving)
+                .and_then(|c| self.crossings.get_mut(c.id))
+                .filter(|c| c.signal.is_none())
+            {
                 state.waiting = true;
             }
             let Some(on) = w.cross.as_ref().filter(|c| !c.waiting) else { continue };
@@ -1317,7 +1332,14 @@ impl CrowdView {
     /// Quelqu'un sort d'un bâtiment (ou est déjà en chemin : `anywhere`).
     fn spawn(&mut self, hour: f32, anywhere: bool) {
         // Matin : on sort surtout de chez soi ; soir : on y rentre.
-        let from_home = self.unit() < if hour < 11.0 { 0.85 } else if hour < 15.0 { 0.5 } else { 0.35 };
+        let from_home = self.unit()
+            < if hour < 11.0 {
+                0.85
+            } else if hour < 15.0 {
+                0.5
+            } else {
+                0.35
+            };
         // Loisirs : du parc ou vers le parc, en journée, moins sous la pluie.
         let leisure = !self.parks.is_empty() && (9.0..20.5).contains(&hour) && self.unit() < if self.raining { 0.08 } else { LEISURE_SHARE };
         let (origin, target) = match (leisure, from_home) {
@@ -1365,7 +1387,13 @@ impl CrowdView {
             let Door { s, home: h, .. } = self.doors[other];
             let promenade = &self.network.walks[walk];
             let (ahead, back) = if closed { (promenade.ahead(start, s, 1.0), promenade.ahead(start, s, -1.0)) } else { (s - start, start - s) };
-            let (dir, left) = if !closed { if ahead > 0.0 { (1.0, ahead) } else { (-1.0, back) } } else if ahead < back { (1.0, ahead) } else { (-1.0, back) };
+            let (dir, left) = if !closed {
+                if ahead > 0.0 { (1.0, ahead) } else { (-1.0, back) }
+            } else if ahead < back {
+                (1.0, ahead)
+            } else {
+                (-1.0, back)
+            };
             if (TRIP_M[0]..TRIP_M[1]).contains(&left) && (h != home || attempt >= 4) {
                 goal = Some((dir, left));
                 break;
@@ -1375,7 +1403,13 @@ impl CrowdView {
             Some(g) => g,
             None => {
                 let dir = if self.random() % 2 == 0 { 1.0 } else { -1.0 };
-                let room = if closed { length } else if dir > 0.0 { length - start } else { start };
+                let room = if closed {
+                    length
+                } else if dir > 0.0 {
+                    length - start
+                } else {
+                    start
+                };
                 if room < 25.0 {
                     return;
                 }
@@ -1397,7 +1431,16 @@ impl CrowdView {
             roll -= w;
         }
         let fit = matches!(PEOPLE[model].4, Age::Adult | Age::Teen);
-        let jog = self.unit() < if model == SPORTY { 0.6 } else if fit && leisure { 0.2 } else if fit { 0.02 } else { 0.0 };
+        let jog = self.unit()
+            < if model == SPORTY {
+                0.6
+            } else if fit && leisure {
+                0.2
+            } else if fit {
+                0.02
+            } else {
+                0.0
+            };
         let pace = 0.9 + 0.2 * self.unit();
         let cruise = if jog { PEOPLE[model].2 } else { PEOPLE[model].1 } * pace;
         let gone = if anywhere { left * self.unit() * 0.9 } else { 0.0 };
@@ -1588,9 +1631,11 @@ impl CrowdView {
             if speed > 0.0 {
                 // Le plus proche devant, qui gêne.
                 around.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let blocker = around.iter().find(|(gap, o)| *gap > 0.05 && (w.lat - o.lat).abs() < BODY_M && {
-                    let v = o.speed * o.dir * w.dir;
-                    v < w.cruise - 0.05 || *gap < 0.8
+                let blocker = around.iter().find(|(gap, o)| {
+                    *gap > 0.05 && (w.lat - o.lat).abs() < BODY_M && {
+                        let v = o.speed * o.dir * w.dir;
+                        v < w.cruise - 0.05 || *gap < 0.8
+                    }
                 });
                 if let Some(&(gap, o)) = blocker {
                     let v = o.speed * o.dir * w.dir;
@@ -1746,12 +1791,7 @@ impl CrowdView {
             (None, None) => self.network.walks[w.walk].at(w.s, w.lat).0,
         };
         let clip = people().models[w.model].clip(w.motion);
-        WalkerPose {
-            position,
-            direction: [w.heading.sin(), w.heading.cos()],
-            scale: w.scale,
-            row: clip.start as f32 + w.phase * clip.frames as f32,
-        }
+        WalkerPose { position, direction: [w.heading.sin(), w.heading.cos()], scale: w.scale, row: clip.start as f32 + w.phase * clip.frames as f32 }
     }
 }
 
@@ -1786,11 +1826,12 @@ fn cross_step(w: &mut Walker, network: &WalkNetwork, states: &[CrossingTraffic],
     on.t += travel;
     let clip = people().models[w.model].clip(w.motion);
     let person = &PEOPLE[w.model];
-    w.phase = (w.phase + match w.motion {
-        Motion::Walk => travel / (person.1 * clip.seconds),
-        Motion::Run => travel / (person.2 * clip.seconds),
-        Motion::Idle | Motion::Phone | Motion::Sit => dt / clip.seconds,
-    })
+    w.phase = (w.phase
+        + match w.motion {
+            Motion::Walk => travel / (person.1 * clip.seconds),
+            Motion::Run => travel / (person.2 * clip.seconds),
+            Motion::Idle | Motion::Phone | Motion::Sit => dt / clip.seconds,
+        })
     .fract();
     // Face au passage en attendant, dans le sens de la marche ensuite.
     let d = if on.waiting { on.across() } else { on.at(on.t + 0.5).1 };
@@ -1860,7 +1901,9 @@ mod tests {
         };
         let (walkers, vehicles, jammed, busy, roads) = run(sim_core::RULES);
         let (old_walkers, old_vehicles, old_jammed, old_busy, _) = run(2);
-        eprintln!("règles 3 : {walkers} à pied, {vehicles} en voiture, {jammed} routes saturées, {busy} chargées à 75 % ; règles 2 : {old_vehicles} en voiture, {old_jammed} saturées, {old_busy} chargées ; {roads} routes");
+        eprintln!(
+            "règles 3 : {walkers} à pied, {vehicles} en voiture, {jammed} routes saturées, {busy} chargées à 75 % ; règles 2 : {old_vehicles} en voiture, {old_jammed} saturées, {old_busy} chargées ; {roads} routes"
+        );
         assert_eq!(old_walkers, 0);
         assert_eq!(walkers + vehicles, old_vehicles);
         // Médiane des trajets ≈ 500 m : la marche l'emporte, sans tout prendre.
@@ -1903,7 +1946,11 @@ mod tests {
                 let (walk, s) = c.ends[side];
                 let (p, _) = walks.walks[walk].at(s, 0.0);
                 let o = c.across(p);
-                assert!(o.signum() == if side == 0 { -1.0 } else { 1.0 } && (o.abs() - c.half) < 4.5 && o.abs() > c.half, "bout à {o} m, chaussée de {} m", c.half);
+                assert!(
+                    o.signum() == if side == 0 { -1.0 } else { 1.0 } && (o.abs() - c.half) < 4.5 && o.abs() > c.half,
+                    "bout à {o} m, chaussée de {} m",
+                    c.half
+                );
             }
             assert_ne!(c.ends[0].0, c.ends[1].0, "un passage relie deux trottoirs");
         }
@@ -2003,7 +2050,9 @@ mod tests {
     fn cars_stop_for_people_on_crossings_and_people_wait_for_cars() {
         let (crossed, on_road, hits, longest, driven, on_green, signalled) = rush_hour(true);
         let (_, _, ignored, _, free, _, _) = rush_hour(false);
-        eprintln!("{crossed} traversées, {on_road} images-piéton sur la chaussée, {hits} contacts (sans priorité : {ignored}) ; attente la plus longue {longest:.0} s ; voitures : {driven:.0} m contre {free:.0} m ; aux feux : {signalled} images dont {on_green} au vert des voitures");
+        eprintln!(
+            "{crossed} traversées, {on_road} images-piéton sur la chaussée, {hits} contacts (sans priorité : {ignored}) ; attente la plus longue {longest:.0} s ; voitures : {driven:.0} m contre {free:.0} m ; aux feux : {signalled} images dont {on_green} au vert des voitures"
+        );
         // Aux feux, on traverse pendant le rouge des voitures.
         assert!(signalled > 1_000, "{signalled} images aux feux");
         assert!(on_green * 100 <= signalled, "{on_green} images au vert sur {signalled}");
@@ -2111,7 +2160,8 @@ mod tests {
         let json = include_str!("../assets/people/personnages.json");
         for p in PEOPLE {
             let part = json.split(&format!("\"{}\"", p.0)).nth(1).expect("modèle absent");
-            let speeds: Vec<f32> = part.split("\"vitesse_m_s\":").skip(1).take(2).filter_map(|t| t.split([',', '}', '\n']).next()?.trim().parse().ok()).collect();
+            let speeds: Vec<f32> =
+                part.split("\"vitesse_m_s\":").skip(1).take(2).filter_map(|t| t.split([',', '}', '\n']).next()?.trim().parse().ok()).collect();
             assert_eq!(speeds, [p.1, p.2], "{}", p.0);
         }
     }

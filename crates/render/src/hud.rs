@@ -20,15 +20,17 @@ use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource, FontWeight};
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 
-use city_ui::text;
-use city_ui::tools::{Ghost, Tool, ToolController, ROUNDABOUT_RADII_M};
 use city_ui::Arg;
+use city_ui::text;
+use city_ui::tools::{Ghost, ROUNDABOUT_RADII_M, Tool, ToolController};
 use sim_core::terraform::BRUSH_RADII_M;
-use sim_core::{BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, ServiceGroup, ServiceKind, Surface, TerrainPlan, TerrainStroke, TileId, World, ZoneType};
+use sim_core::{
+    BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, ServiceGroup, ServiceKind, Surface, TerrainPlan, TerrainStroke, TileId, World, ZoneType,
+};
 
 use crate::nature::ground_altitude_m;
 use crate::scene::RoadStrip;
-use crate::viewer::{urban_mesh_public, OrbitCamera, Sim, Texts};
+use crate::viewer::{OrbitCamera, Sim, Texts, urban_mesh_public};
 use crate::{contours, roads, urban};
 
 /// Police de l'interface (Inter, OFL — `assets/fonts`).
@@ -74,26 +76,24 @@ impl Plugin for HudPlugin {
         if std::env::var("CITYMAYOR_DISABLE").is_ok_and(|list| list.split(',').any(|f| f.trim() == "hud")) {
             return;
         }
-        app
-            .add_systems(OnEnter(crate::screens::AppState::InGame), setup_hud)
-            .add_systems(
-                Update,
-                (
-                    hud_hover,
-                    hud_buttons,
-                    hud_keys,
-                    tool_input,
-                    tool_test,
-                    update_ghost,
-                    update_stats,
-                    update_feed,
-                    update_tooltip,
-                    update_panels,
-                    (update_overlay, update_contours, update_land),
-                )
-                    .chain()
-                    .run_if(in_state(crate::screens::AppState::InGame)),
-            );
+        app.add_systems(OnEnter(crate::screens::AppState::InGame), setup_hud).add_systems(
+            Update,
+            (
+                hud_hover,
+                hud_buttons,
+                hud_keys,
+                tool_input,
+                tool_test,
+                update_ghost,
+                update_stats,
+                update_feed,
+                update_tooltip,
+                update_panels,
+                (update_overlay, update_contours, update_land),
+            )
+                .chain()
+                .run_if(in_state(crate::screens::AppState::InGame)),
+        );
     }
 }
 
@@ -323,12 +323,7 @@ struct GhostMaterials {
 }
 
 fn font(font: &HudFont, size: f32, weight: u16) -> TextFont {
-    TextFont {
-        font: FontSource::Handle(font.0.clone()),
-        font_size: FontSize::Px(size),
-        weight: FontWeight(weight),
-        ..default()
-    }
+    TextFont { font: FontSource::Handle(font.0.clone()), font_size: FontSize::Px(size), weight: FontWeight(weight), ..default() }
 }
 
 fn ghost_material(materials: &mut Assets<StandardMaterial>, rgb: [f32; 3]) -> Handle<StandardMaterial> {
@@ -389,12 +384,10 @@ fn setup_hud(
 
     // --- barre du haut : statistiques, demande, vitesse
     let stat_block = |commands: &mut ChildSpawnerCommands, label: String, stat: Stat| {
-        commands
-            .spawn(Node { flex_direction: FlexDirection::Column, margin: UiRect::horizontal(Val::Px(14.0)), ..default() })
-            .with_children(|c| {
-                c.spawn((Text::new(label), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
-                c.spawn((Text::new("—"), font(&hud_font, 17.0, 600), TextColor(TEXT), stat));
-            });
+        commands.spawn(Node { flex_direction: FlexDirection::Column, margin: UiRect::horizontal(Val::Px(14.0)), ..default() }).with_children(|c| {
+            c.spawn((Text::new(label), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
+            c.spawn((Text::new("—"), font(&hud_font, 17.0, 600), TextColor(TEXT), stat));
+        });
     };
     commands
         .spawn((
@@ -415,47 +408,57 @@ fn setup_hud(
         ))
         .with_children(|bar| {
             bar.spawn((Text::new(t("app-title")), font(&hud_font, 21.0, 700), TextColor(TEXT)));
-            bar.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, ..default() })
-                .with_children(|stats| {
-                    stat_block(stats, t("hud-population"), Stat::Population);
-                    stat_block(stats, t("hud-funds"), Stat::Funds);
-                    stat_block(stats, t("hud-date"), Stat::Date);
-                    if sim.world.climate().is_some() {
-                        stat_block(stats, t("hud-weather"), Stat::Weather);
-                    }
-                    // Demande R / C / I : trois jauges verticales.
-                    stats
-                        .spawn(Node { flex_direction: FlexDirection::Column, margin: UiRect::horizontal(Val::Px(14.0)), ..default() })
-                        .with_children(|d| {
-                            d.spawn((Text::new(t("hud-demand")), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
-                            d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), align_items: AlignItems::End, ..default() })
-                                .with_children(|row| {
-                                    let colors = [Color::srgb(0.35, 0.85, 0.4), Color::srgb(0.35, 0.6, 1.0), Color::srgb(1.0, 0.78, 0.25)];
-                                    let labels = ["hud-demand-residential", "hud-demand-commercial", "hud-demand-industrial"];
-                                    for i in 0..3 {
-                                        row.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::End, column_gap: Val::Px(3.0), ..default() })
-                                            .with_children(|g| {
-                                                g.spawn((Text::new(t(labels[i])), font(&hud_font, 11.0, 600), TextColor(TEXT_DIM)));
-                                                g.spawn((
-                                                    Node { width: Val::Px(9.0), height: Val::Px(22.0), align_items: AlignItems::End, border_radius: BorderRadius::all(Val::Px(2.0)), ..default() },
-                                                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
-                                                ))
-                                                .with_children(|bar| {
-                                                    bar.spawn((
-                                                        DemandFill(i),
-                                                        Node { width: Val::Percent(100.0), height: Val::Percent(0.0), border_radius: BorderRadius::all(Val::Px(2.0)), ..default() },
-                                                        BackgroundColor(colors[i]),
-                                                    ));
-                                                });
-                                            });
-                                    }
-                                });
-                        });
+            bar.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, ..default() }).with_children(|stats| {
+                stat_block(stats, t("hud-population"), Stat::Population);
+                stat_block(stats, t("hud-funds"), Stat::Funds);
+                stat_block(stats, t("hud-date"), Stat::Date);
+                if sim.world.climate().is_some() {
+                    stat_block(stats, t("hud-weather"), Stat::Weather);
+                }
+                // Demande R / C / I : trois jauges verticales.
+                stats.spawn(Node { flex_direction: FlexDirection::Column, margin: UiRect::horizontal(Val::Px(14.0)), ..default() }).with_children(|d| {
+                    d.spawn((Text::new(t("hud-demand")), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
+                    d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), align_items: AlignItems::End, ..default() }).with_children(
+                        |row| {
+                            let colors = [Color::srgb(0.35, 0.85, 0.4), Color::srgb(0.35, 0.6, 1.0), Color::srgb(1.0, 0.78, 0.25)];
+                            let labels = ["hud-demand-residential", "hud-demand-commercial", "hud-demand-industrial"];
+                            for i in 0..3 {
+                                row.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::End, column_gap: Val::Px(3.0), ..default() })
+                                    .with_children(|g| {
+                                        g.spawn((Text::new(t(labels[i])), font(&hud_font, 11.0, 600), TextColor(TEXT_DIM)));
+                                        g.spawn((
+                                            Node {
+                                                width: Val::Px(9.0),
+                                                height: Val::Px(22.0),
+                                                align_items: AlignItems::End,
+                                                border_radius: BorderRadius::all(Val::Px(2.0)),
+                                                ..default()
+                                            },
+                                            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+                                        ))
+                                        .with_children(|bar| {
+                                            bar.spawn((
+                                                DemandFill(i),
+                                                Node {
+                                                    width: Val::Percent(100.0),
+                                                    height: Val::Percent(0.0),
+                                                    border_radius: BorderRadius::all(Val::Px(2.0)),
+                                                    ..default()
+                                                },
+                                                BackgroundColor(colors[i]),
+                                            ));
+                                        });
+                                    });
+                            }
+                        },
+                    );
                 });
+            });
             bar.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() }).with_children(|speeds| {
                 spawn_button(speeds, &hud_font, t("hud-budget"), Action::ToggleBudget, 90.0);
                 speeds.spawn(Node { width: Val::Px(14.0), ..default() });
-                for (speed, key) in [(0u8, "hud-speed-label-pause"), (1, "hud-speed-label-normal"), (2, "hud-speed-label-fast"), (3, "hud-speed-label-fastest")] {
+                for (speed, key) in [(0u8, "hud-speed-label-pause"), (1, "hud-speed-label-normal"), (2, "hud-speed-label-fast"), (3, "hud-speed-label-fastest")]
+                {
                     spawn_button(speeds, &hud_font, t(key), Action::Speed(speed), 44.0);
                 }
             });
@@ -640,7 +643,12 @@ fn setup_hud(
                     Text::new(""),
                     font(&hud_font, 13.0, 500),
                     TextColor(TEXT),
-                    Node { padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)), border_radius: BorderRadius::all(Val::Px(6.0)), display: Display::None, ..default() },
+                    Node {
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        display: Display::None,
+                        ..default()
+                    },
                     BackgroundColor(PANEL),
                 ));
             }
@@ -661,7 +669,13 @@ fn setup_hud(
                     row.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() })
                         .with_children(|ctl| {
                             spawn_button(ctl, &hud_font, "−".into(), Action::Tax(i, -1), 30.0);
-                            ctl.spawn((TaxValue(i), Text::new(""), font(&hud_font, 14.0, 700), TextColor(TEXT), Node { min_width: Val::Px(38.0), justify_content: JustifyContent::Center, ..default() }));
+                            ctl.spawn((
+                                TaxValue(i),
+                                Text::new(""),
+                                font(&hud_font, 14.0, 700),
+                                TextColor(TEXT),
+                                Node { min_width: Val::Px(38.0), justify_content: JustifyContent::Center, ..default() },
+                            ));
                             spawn_button(ctl, &hud_font, "+".into(), Action::Tax(i, 1), 30.0);
                         });
                 });
@@ -698,21 +712,17 @@ fn setup_hud(
                     row.spawn((LegendSwatch(i), Node { width: Val::Px(34.0), height: Val::Px(10.0), ..default() }, BackgroundColor(Color::NONE)));
                 }
             });
-            legend.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, column_gap: Val::Px(30.0), ..default() }).with_children(|row| {
-                row.spawn((LegendText(1), Text::new(""), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
-                row.spawn((LegendText(2), Text::new(""), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
-            });
+            legend
+                .spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, column_gap: Val::Px(30.0), ..default() })
+                .with_children(|row| {
+                    row.spawn((LegendText(1), Text::new(""), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
+                    row.spawn((LegendText(2), Text::new(""), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
+                });
         });
     commands.spawn((
         OverlayMesh,
         Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            cull_mode: None,
-            ..default()
-        })),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, ..default() })),
         Transform::default(),
         Visibility::Hidden,
         NoFrustumCulling,
@@ -778,7 +788,13 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
         ))
         .with_children(|panel| {
             panel
-                .spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, margin: UiRect::bottom(Val::Px(6.0)), ..default() })
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    margin: UiRect::bottom(Val::Px(6.0)),
+                    ..default()
+                })
                 .with_children(|head| {
                     head.spawn((PanelTitle(kind), Text::new(""), font(hud_font, 17.0, 700), TextColor(TEXT)));
                     let close = if kind == PanelKind::Budget { Action::ToggleBudget } else { Action::CloseInfo };
@@ -786,7 +802,10 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
                 });
             for i in 0..PANEL_ROWS {
                 panel
-                    .spawn((PanelRow(kind, i), Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, display: Display::None, ..default() }))
+                    .spawn((
+                        PanelRow(kind, i),
+                        Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, display: Display::None, ..default() },
+                    ))
                     .with_children(|row| {
                         row.spawn((RowLabel(kind, i), Text::new(""), font(hud_font, 13.0, 500), TextColor(TEXT_DIM)));
                         row.spawn((RowValue(kind, i), Text::new(""), font(hud_font, 13.0, 600), TextColor(TEXT)));
@@ -828,9 +847,7 @@ fn hud_hover(
     mut over: ResMut<PointerOverHud>,
 ) {
     let cursor = physical_cursor(&windows);
-    over.0 = cursor.is_some_and(|c| {
-        blockers.iter().any(|(node, transform, style)| style.display != Display::None && node.contains_point(*transform, c))
-    });
+    over.0 = cursor.is_some_and(|c| blockers.iter().any(|(node, transform, style)| style.display != Display::None && node.contains_point(*transform, c)));
     for (mut button, node, transform) in &mut buttons {
         let hovered = cursor.is_some_and(|c| node.contains_point(*transform, c)) && node.size().x > 0.0;
         if button.hovered != hovered {
@@ -1003,7 +1020,13 @@ fn hud_buttons(
     }
 }
 
-fn hud_keys(keys: Res<ButtonInput<KeyCode>>, letters: Res<ButtonInput<Key>>, mut sim: ResMut<Sim>, mut tools: ResMut<Tools>, mut pause: ResMut<crate::screens::PauseMenu>) {
+fn hud_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    letters: Res<ButtonInput<Key>>,
+    mut sim: ResMut<Sim>,
+    mut tools: ResMut<Tools>,
+    mut pause: ResMut<crate::screens::PauseMenu>,
+) {
     // Échap : d'abord annuler le geste, l'outil, le sous-menu ; sinon pause.
     if keys.just_pressed(KeyCode::Escape) {
         let busy = pause.open || tools.controller.tool != Tool::Select || tools.open.is_some() || tools.selected.is_some();
@@ -1114,9 +1137,10 @@ fn tool_input(
             let pressed = tools.press_at.take();
             if let (Some(from), Some(to)) = (pressed, cursor) {
                 if from.distance(to) < 5.0 && !over.0 {
-                    let ground = cameras.iter().next().and_then(|(camera, transform)| {
-                        camera.viewport_to_world(transform, to).ok().and_then(|ray| ground_under_cursor(&sim.world, ray))
-                    });
+                    let ground = cameras
+                        .iter()
+                        .next()
+                        .and_then(|(camera, transform)| camera.viewport_to_world(transform, to).ok().and_then(|ray| ground_under_cursor(&sim.world, ray)));
                     tools.selected = ground.and_then(|g| pick(&sim.world, g));
                 }
             }
@@ -1229,7 +1253,10 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                 let royalty = world.royalty_cents(b);
                 if let Some((resource, rich)) = world.industrial_resource(tile).filter(|_| royalty > 0) {
                     let name = texts.text(resource.message_key());
-                    rows.push((texts.text("info-resource"), texts.format("info-resource-value", &[("name", Arg::from(name)), ("percent", Arg::from((rich.to_f32() * 100.0).round()))])));
+                    rows.push((
+                        texts.text("info-resource"),
+                        texts.format("info-resource-value", &[("name", Arg::from(name)), ("percent", Arg::from((rich.to_f32() * 100.0).round()))]),
+                    ));
                     rows.push((texts.text("info-royalty"), text::money(texts, royalty)));
                 }
                 Some((texts.text("info-building"), rows))
@@ -1250,7 +1277,10 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                         (texts.text("info-speed"), texts.format("road-speed-limit", &[("speed", Arg::from(seg.spec.speed_kph))])),
                         (
                             texts.text("info-lanes"),
-                            texts.format("info-lanes-value", &[("forward", Arg::from(seg.spec.forward_lanes)), ("backward", Arg::from(seg.spec.backward_lanes))]),
+                            texts.format(
+                                "info-lanes-value",
+                                &[("forward", Arg::from(seg.spec.forward_lanes)), ("backward", Arg::from(seg.spec.backward_lanes))],
+                            ),
                         ),
                     ],
                 ))
@@ -1263,37 +1293,13 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
 fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
     match overlay {
         // Zonage : non zoné (transparent), R, C, I.
-        Overlay::Zone => [
-            [0.0, 0.0, 0.0, 0.0],
-            [0.3, 0.85, 0.35, 0.5],
-            [0.3, 0.55, 1.0, 0.5],
-            [1.0, 0.78, 0.2, 0.5],
-            [0.0, 0.0, 0.0, 0.0],
-        ],
+        Overlay::Zone => [[0.0, 0.0, 0.0, 0.0], [0.3, 0.85, 0.35, 0.5], [0.3, 0.55, 1.0, 0.5], [1.0, 0.78, 0.2, 0.5], [0.0, 0.0, 0.0, 0.0]],
         // Trafic : fluide (vert) → saturé (rouge), seulement sur les routes.
-        Overlay::Traffic => [
-            [0.2, 0.8, 0.35, 0.6],
-            [0.6, 0.85, 0.25, 0.6],
-            [0.98, 0.85, 0.2, 0.65],
-            [0.98, 0.5, 0.15, 0.7],
-            [0.9, 0.15, 0.12, 0.75],
-        ],
+        Overlay::Traffic => [[0.2, 0.8, 0.35, 0.6], [0.6, 0.85, 0.25, 0.6], [0.98, 0.85, 0.2, 0.65], [0.98, 0.5, 0.15, 0.7], [0.9, 0.15, 0.12, 0.75]],
         // Piétons : peu (bleu pâle) → beaucoup (violet), seulement sur les rues.
-        Overlay::Pedestrians => [
-            [0.55, 0.8, 1.0, 0.45],
-            [0.4, 0.65, 1.0, 0.55],
-            [0.45, 0.45, 1.0, 0.62],
-            [0.65, 0.3, 0.95, 0.7],
-            [0.85, 0.2, 0.8, 0.78],
-        ],
+        Overlay::Pedestrians => [[0.55, 0.8, 1.0, 0.45], [0.4, 0.65, 1.0, 0.55], [0.45, 0.45, 1.0, 0.62], [0.65, 0.3, 0.95, 0.7], [0.85, 0.2, 0.8, 0.78]],
         // Crue : sec (transparent) → profond.
-        Overlay::FloodRisk => [
-            [0.35, 0.75, 1.0, 0.0],
-            [0.35, 0.75, 1.0, 0.45],
-            [0.25, 0.55, 1.0, 0.55],
-            [0.25, 0.35, 0.95, 0.62],
-            [0.35, 0.15, 0.8, 0.7],
-        ],
+        Overlay::FloodRisk => [[0.35, 0.75, 1.0, 0.0], [0.35, 0.75, 1.0, 0.45], [0.25, 0.55, 1.0, 0.55], [0.25, 0.35, 0.95, 0.62], [0.35, 0.15, 0.8, 0.7]],
         // Ressources : rien (transparent) → riche.
         o if o.resource().is_some() => {
             let (r, g, b) = match o {
@@ -1304,20 +1310,8 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
             };
             [0.0, 0.35, 0.5, 0.62, 0.75].map(|a| [r * (0.55 + a * 0.6), g * (0.55 + a * 0.6), b * (0.55 + a * 0.6), a])
         }
-        Overlay::RoadAccess => [
-            [0.95, 0.3, 0.25, 0.35],
-            [0.95, 0.3, 0.25, 0.35],
-            [0.95, 0.3, 0.25, 0.35],
-            [0.3, 0.9, 0.4, 0.45],
-            [0.3, 0.9, 0.4, 0.45],
-        ],
-        _ => [
-            [0.85, 0.15, 0.12, 0.5],
-            [0.95, 0.5, 0.15, 0.5],
-            [0.98, 0.85, 0.2, 0.5],
-            [0.55, 0.85, 0.25, 0.5],
-            [0.15, 0.7, 0.3, 0.5],
-        ],
+        Overlay::RoadAccess => [[0.95, 0.3, 0.25, 0.35], [0.95, 0.3, 0.25, 0.35], [0.95, 0.3, 0.25, 0.35], [0.3, 0.9, 0.4, 0.45], [0.3, 0.9, 0.4, 0.45]],
+        _ => [[0.85, 0.15, 0.12, 0.5], [0.95, 0.5, 0.15, 0.5], [0.98, 0.85, 0.2, 0.5], [0.55, 0.85, 0.25, 0.5], [0.15, 0.7, 0.3, 0.5]],
     }
 }
 
@@ -1326,7 +1320,13 @@ fn overlay_color(overlay: Overlay, value: f32) -> [f32; 4] {
     let ramp = overlay_ramp(overlay);
     match overlay {
         Overlay::Zone => ramp[((value * 3.0).round() as usize).min(3)],
-        Overlay::RoadAccess => if value > 0.5 { ramp[4] } else { ramp[0] },
+        Overlay::RoadAccess => {
+            if value > 0.5 {
+                ramp[4]
+            } else {
+                ramp[0]
+            }
+        }
         // Hors des routes (charge nulle) : rien.
         Overlay::Traffic | Overlay::Pedestrians if value <= 0.0 => [0.0, 0.0, 0.0, 0.0],
         _ => {
@@ -1435,11 +1435,7 @@ fn update_panels(
     for (swatch, mut color) in &mut swatches {
         let c = ramp[swatch.0];
         // Zonage : trois cases R, C, I ; les autres vues : un dégradé.
-        let wanted = if overlay == Overlay::Zone && (swatch.0 == 0 || swatch.0 == 4) {
-            Color::NONE
-        } else {
-            Color::srgba(c[0], c[1], c[2], 1.0)
-        };
+        let wanted = if overlay == Overlay::Zone && (swatch.0 == 0 || swatch.0 == 4) { Color::NONE } else { Color::srgba(c[0], c[1], c[2], 1.0) };
         if color.0 != wanted {
             color.0 = wanted;
         }
@@ -1489,11 +1485,7 @@ fn update_overlay(
     } else {
         4
     };
-    let window = if grid.width() <= 2 * VIEW_REACH_TILES {
-        [0, 0, grid.width(), grid.height()]
-    } else {
-        view_window(world, focus, VIEW_REACH_TILES * block)
-    };
+    let window = if grid.width() <= 2 * VIEW_REACH_TILES { [0, 0, grid.width(), grid.height()] } else { view_window(world, focus, VIEW_REACH_TILES * block) };
     state.1 += time.delta_secs();
     if state.0 == tools.overlay && state.1 < 2.0 && (state.2 == window || tools.overlay.is_none()) {
         return;
@@ -1511,10 +1503,7 @@ fn update_overlay(
                 continue;
             }
             // Un bloc montre sa tuile la plus marquée.
-            let value = (0..block * block)
-                .filter_map(|k| grid.tile_at(x + k % block, y + k / block))
-                .filter_map(|tile| world.overlay_cell(kind, tile))
-                .max();
+            let value = (0..block * block).filter_map(|k| grid.tile_at(x + k % block, y + k / block)).filter_map(|tile| world.overlay_cell(kind, tile)).max();
             let Some(value) = value else { continue };
             let color = overlay_color(kind, value.to_f32());
             if color[3] <= 0.0 {
@@ -1561,11 +1550,8 @@ fn update_contours(
     visibility.set_if_neq(Visibility::Visible);
     let terrain = sim.world.terrain();
     let focus = cameras.iter().next().map_or(Vec3::ZERO, |c| c.focus);
-    let window = if terrain.width() <= 2 * VIEW_REACH_TILES {
-        [0, 0, terrain.width(), terrain.height()]
-    } else {
-        view_window(&sim.world, focus, VIEW_REACH_TILES)
-    };
+    let window =
+        if terrain.width() <= 2 * VIEW_REACH_TILES { [0, 0, terrain.width(), terrain.height()] } else { view_window(&sim.world, focus, VIEW_REACH_TILES) };
     let state = Some((sim.world.terrain_revision(), window));
     if *built == state {
         return;
@@ -1716,14 +1702,10 @@ fn terrain_ghost(world: &World, center: [f32; 2], stroke: &TerrainStroke, plan: 
         let natural = heights.get_xy(x, y).copied().unwrap_or(0);
         after.get(&(y * w + x)).copied().unwrap_or(natural) as f32 / 100.0
     };
-    let touched: Vec<(u32, u32)> =
-        plan.changes.iter().map(|c| c.tile).chain(plan.locked.iter().copied()).filter_map(|t| heights.xy(t)).collect();
-    if let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
-        touched.iter().map(|t| t.0).min(),
-        touched.iter().map(|t| t.0).max(),
-        touched.iter().map(|t| t.1).min(),
-        touched.iter().map(|t| t.1).max(),
-    ) {
+    let touched: Vec<(u32, u32)> = plan.changes.iter().map(|c| c.tile).chain(plan.locked.iter().copied()).filter_map(|t| heights.xy(t)).collect();
+    if let (Some(x0), Some(x1), Some(y0), Some(y1)) =
+        (touched.iter().map(|t| t.0).min(), touched.iter().map(|t| t.0).max(), touched.iter().map(|t| t.1).min(), touched.iter().map(|t| t.1).max())
+    {
         let (x0, y0) = (x0.saturating_sub(1), y0.saturating_sub(1));
         let (x1, y1) = ((x1 + 1).min(w - 1), (y1 + 1).min(h - 1));
         let width = x1 - x0 + 1;
@@ -1923,10 +1905,9 @@ fn update_ghost(
         Some(Ghost::Dam { from, to, plan }) => {
             let mut data = urban::UrbanMesh::default();
             let color = if plan.is_ok() { [0.3, 0.95, 0.5, 0.75] } else { [1.0, 0.3, 0.25, 0.6] };
-            let crest = plan.as_ref().map_or_else(
-                |_| ground_altitude_m(world, from[0], from[1]).min(ground_altitude_m(world, to[0], to[1])),
-                |d| d.crest_cm as f32 / 100.0,
-            );
+            let crest = plan
+                .as_ref()
+                .map_or_else(|_| ground_altitude_m(world, from[0], from[1]).min(ground_altitude_m(world, to[0], to[1])), |d| d.crest_cm as f32 / 100.0);
             crate::nature::dam_wall(world, *from, *to, crest, color, &mut data);
             if let Ok(dam) = plan {
                 reservoir_fill(world, dam, &mut data);
@@ -1942,7 +1923,8 @@ fn update_ghost(
             (plot.map_or_else(urban::UrbanMesh::default, |plot| urban::service_model(world, *kind, &plot, 0.1)), handle.clone())
         }
         Some(Ghost::ServiceTarget { id }) => {
-            let data = world.services().iter().find(|s| s.id == *id).map_or_else(urban::UrbanMesh::default, |s| urban::service_model(world, s.kind, &s.plot, 0.15));
+            let data =
+                world.services().iter().find(|s| s.id == *id).map_or_else(urban::UrbanMesh::default, |s| urban::service_model(world, s.kind, &s.plot, 0.15));
             (data, materials.bulldoze.clone())
         }
         Some(Ghost::DamTarget { id }) => {
@@ -1957,9 +1939,7 @@ fn update_ghost(
         Some(Ghost::RoadTarget { segment }) => {
             let strips: Vec<RoadStrip> = crate::scene::roads(world)
                 .into_iter()
-                .filter(|s| {
-                    world.roads().segment(*segment).is_some_and(|seg| s.nodes == [seg.a.raw(), seg.b.raw()])
-                })
+                .filter(|s| world.roads().segment(*segment).is_some_and(|seg| s.nodes == [seg.a.raw(), seg.b.raw()]))
                 .map(|mut s| {
                     for p in &mut s.points {
                         p[1] += 0.6;
@@ -1984,12 +1964,7 @@ fn update_ghost(
     *visibility = Visibility::Visible;
 }
 
-fn update_stats(
-    sim: Res<Sim>,
-    texts: Res<Texts>,
-    mut stats: Query<(&Stat, &mut Text)>,
-    mut fills: Query<(&DemandFill, &mut Node)>,
-) {
+fn update_stats(sim: Res<Sim>, texts: Res<Texts>, mut stats: Query<(&Stat, &mut Text)>, mut fills: Query<(&DemandFill, &mut Node)>) {
     let snapshot = sim.world.snapshot();
     let days_per_month = sim.world.config().days_per_month.max(1);
     for (stat, mut text) in &mut stats {
@@ -2010,11 +1985,7 @@ fn update_stats(
             // Le calendrier compte depuis 0 ; on affiche mois et jour du mois depuis 1.
             Stat::Date => texts.format(
                 "hud-date-value",
-                &[
-                    ("month", Arg::from(snapshot.month + 1)),
-                    ("day", Arg::from(snapshot.day % days_per_month + 1)),
-                    ("hour", Arg::from(snapshot.hour)),
-                ],
+                &[("month", Arg::from(snapshot.month + 1)), ("day", Arg::from(snapshot.day % days_per_month + 1)), ("hour", Arg::from(snapshot.hour))],
             ),
         };
         if text.0 != value {
@@ -2069,10 +2040,7 @@ fn update_tooltip(
     let hint = texts.text(tools.controller.tool.hint_key(tools.controller.step()));
     let (message, error) = match &tools.ghost {
         Some(Ghost::Road { spec, length_m, validity, .. }) => {
-            let details = texts.format(
-                "tool-road-details",
-                &[("name", Arg::from(text::road_type(&texts, *spec))), ("length", Arg::from(length_m.round()))],
-            );
+            let details = texts.format("tool-road-details", &[("name", Arg::from(text::road_type(&texts, *spec))), ("length", Arg::from(length_m.round()))]);
             match validity {
                 Ok(()) => (format!("{details}\n{hint}"), false),
                 Err(key) => (format!("{details}\n{}", texts.text(key)), true),
@@ -2137,10 +2105,7 @@ fn update_tooltip(
             )];
             if stroke.kind == BrushKind::Slope && stroke.points.len() > 1 {
                 let max = sim_core::terraform::SLOPE_MAX_PERCENT[usize::from(stroke.strength).min(2)];
-                lines.push(texts.format(
-                    "terrain-grade",
-                    &[("grade", Arg::from(f64::from(plan.grade_permille) / 10.0)), ("max", Arg::from(max))],
-                ));
+                lines.push(texts.format("terrain-grade", &[("grade", Arg::from(f64::from(plan.grade_permille) / 10.0)), ("max", Arg::from(max))]));
             }
             if !plan.changes.is_empty() {
                 lines.push(texts.format(
@@ -2239,7 +2204,11 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("9-infos-batiment", Tool::Select, vec![]),
         ("10-vue-trafic", Tool::Select, vec![]),
         // Terrassement : fantôme puis résultat, rue habitée comprise.
-        ("11-terrain-monter-fantome", brush(BrushKind::Raise), vec![(true, false, p(-60.0, 60.0)), (false, false, p(-60.0, 60.0)), (false, false, p(60.0, 60.0))]),
+        (
+            "11-terrain-monter-fantome",
+            brush(BrushKind::Raise),
+            vec![(true, false, p(-60.0, 60.0)), (false, false, p(-60.0, 60.0)), (false, false, p(60.0, 60.0))],
+        ),
         ("12-terrain-monte", brush(BrushKind::Raise), vec![(false, true, p(60.0, 60.0))]),
         ("13-terrain-verrous", brush(BrushKind::Raise), vec![(true, false, p(0.0, -100.0)), (false, false, p(0.0, -100.0))]),
         ("14-terrain-baisse", brush(BrushKind::Lower), vec![(true, false, p(120.0, 110.0)), (false, false, p(120.0, 110.0)), (false, true, p(120.0, 110.0))]),
@@ -2247,7 +2216,11 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("16-terrain-pente", brush(BrushKind::Slope), vec![(false, true, p(-60.0, 66.0))]),
         ("17-terrain-lisse", brush(BrushKind::Smooth), vec![(true, false, p(0.0, 60.0)), (false, false, p(0.0, 60.0)), (false, true, p(30.0, 60.0))]),
         ("18-terrain-niveau", brush(BrushKind::Level), vec![(true, false, p(-120.0, 60.0)), (false, false, p(-120.0, 60.0)), (false, true, p(-70.0, 60.0))]),
-        ("18b-terrain-route", brush(BrushKind::Raise), vec![(true, false, p(0.0, 0.0)), (false, false, p(0.0, 0.0)), (false, true, p(30.0, 0.0)), (false, false, p(0.0, 170.0))]),
+        (
+            "18b-terrain-route",
+            brush(BrushKind::Raise),
+            vec![(true, false, p(0.0, 0.0)), (false, false, p(0.0, 0.0)), (false, true, p(30.0, 0.0)), (false, false, p(0.0, 170.0))],
+        ),
         ("19-terrain-annule", brush(BrushKind::Raise), vec![(false, false, p(0.0, 150.0))]),
         ("20-peinture-fantome", gravel, vec![(true, false, p(-60.0, 90.0)), (false, false, p(-60.0, 90.0)), (false, false, p(60.0, 90.0))]),
         ("21-peinture", gravel, vec![(false, true, p(60.0, 90.0)), (false, false, p(0.0, 180.0))]),

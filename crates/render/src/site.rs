@@ -33,8 +33,7 @@ impl PropModel {
         let positions: Vec<[f32; 3]> = reader.read_positions().ok_or("positions absentes")?.collect();
         let normals: Vec<[f32; 3]> = reader.read_normals().ok_or("normales absentes")?.collect();
         let colors: Vec<[f32; 4]> = reader.read_colors(0).ok_or("couleurs absentes")?.into_rgba_f32().collect();
-        let indices: Vec<u32> =
-            reader.read_indices().map_or_else(|| (0..positions.len() as u32).collect(), |i| i.into_u32().collect());
+        let indices: Vec<u32> = reader.read_indices().map_or_else(|| (0..positions.len() as u32).collect(), |i| i.into_u32().collect());
         if normals.len() != positions.len() || colors.len() != positions.len() {
             return Err("attributs de longueurs différentes".into());
         }
@@ -142,12 +141,9 @@ mod tests {
     #[test]
     fn site_models_load_within_budget() {
         let m = SiteModels::get();
-        for (name, model, max_tris) in [
-            ("mât", &m.crane_mast, 400),
-            ("tête", &m.crane_top, 3000),
-            ("pelleteuse", &m.excavator, 600),
-            ("bungalow", &m.cabin, 300),
-        ] {
+        for (name, model, max_tris) in
+            [("mât", &m.crane_mast, 400), ("tête", &m.crane_top, 3000), ("pelleteuse", &m.excavator, 600), ("bungalow", &m.cabin, 300)]
+        {
             let tris = model.indices.len() / 3;
             assert!(tris > 10 && tris <= max_tris, "{name} : {tris} triangles");
             assert!(model.positions.iter().flatten().all(|v| v.is_finite()));

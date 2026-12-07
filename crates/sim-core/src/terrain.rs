@@ -52,10 +52,7 @@ impl Terrain {
     /// Terrain plat à une altitude donnée (`WATER_LEVEL_CM` = plan d'eau).
     #[must_use]
     pub fn at_altitude(width: u32, height: u32, altitude_cm: i32) -> Self {
-        Self {
-            heights: Grid::new_filled(width, height, altitude_cm),
-            water: None,
-        }
+        Self { heights: Grid::new_filled(width, height, altitude_cm), water: None }
     }
 
     /// Terrain à partir d'un buffer d'altitudes (cm).
@@ -65,10 +62,7 @@ impl Terrain {
     pub fn from_heights(width: u32, height: u32, heights: Vec<i32>) -> Result<Self, TerrainError> {
         let expected = (width as usize) * (height as usize);
         if heights.len() != expected {
-            return Err(TerrainError::HeightsMismatch {
-                expected,
-                got: heights.len(),
-            });
+            return Err(TerrainError::HeightsMismatch { expected, got: heights.len() });
         }
         let heights = Grid::from_vec(width, height, heights).map_err(TerrainError::Grid)?;
         Ok(Self { heights, water: None })
@@ -122,7 +116,7 @@ impl Terrain {
     /// centres de tuiles, prolongée à plat jusqu'au bord.
     #[must_use]
     pub fn altitude_at(&self, p: crate::road::Point, tile_size_m: i32) -> crate::fixed::Fixed {
-        use crate::fixed::{Fixed, FRAC_BITS, ONE_RAW};
+        use crate::fixed::{FRAC_BITS, Fixed, ONE_RAW};
         // Indice (entier, fraction Q16) le long d'un axe de `n` tuiles.
         let axis = |v: Fixed, n: u32| {
             let t = v.raw().div_euclid(i64::from(tile_size_m)) - ONE_RAW / 2;
@@ -203,12 +197,6 @@ mod tests {
     #[test]
     fn heightmap_size_is_validated() {
         let err = Terrain::from_heights(2, 2, vec![0; 3]).unwrap_err();
-        assert_eq!(
-            err,
-            TerrainError::HeightsMismatch {
-                expected: 4,
-                got: 3
-            }
-        );
+        assert_eq!(err, TerrainError::HeightsMismatch { expected: 4, got: 3 });
     }
 }

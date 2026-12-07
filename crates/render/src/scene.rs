@@ -20,10 +20,7 @@
 
 use std::collections::HashMap;
 
-use sim_core::{
-    tile_center_m, BuildingKind, Command, Fixed, Point, Rect, RoadSpec, SimConfig, World,
-    MapType, Terrain, Territory, WorldGenParams, ZoneType,
-};
+use sim_core::{BuildingKind, Command, Fixed, MapType, Point, Rect, RoadSpec, SimConfig, Terrain, Territory, World, WorldGenParams, ZoneType, tile_center_m};
 
 /// Taille de la carte de démonstration (tuiles de 8 m → 2 048 m de côté,
 /// l'ordre de grandeur d'une case de *Cities: Skylines*).
@@ -379,7 +376,8 @@ fn best_entry(world: &World) -> Entry {
             .flat_map(|dy| (-3i32..=9).map(move |dx| (dx, dy)))
             .filter(|&(dx, dy)| dry(x1.saturating_add_signed(dx * 5), y.saturating_add_signed(dy * 5)))
             .count() as i64;
-        let score = room + i64::from((x1 - x0).min(LONGEST)) + i64::from(street.abs()) * 4 - penalty - rough / 2 - (i64::from(y) - i64::from(rows / 2)).abs() / 4;
+        let score =
+            room + i64::from((x1 - x0).min(LONGEST)) + i64::from(street.abs()) * 4 - penalty - rough / 2 - (i64::from(y) - i64::from(rows / 2)).abs() / 4;
         if best.is_none_or(|(s, _)| score > s) {
             best = Some((score, Entry { y, x0, x1, street: if street.abs() > 3 { street } else { 0 } }));
         }
@@ -391,9 +389,7 @@ fn new_map(params: WorldGenParams) -> World {
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, params, DEMO_MAP_TILES, DEMO_MAP_TILES);
     let max_slope = world.config().max_slope_cm;
-    let dry = |world: &World, x: u32, y: u32| {
-        world.zoning().grid().tile_at(x, y).is_some_and(|tile| world.terrain().is_buildable(tile, max_slope))
-    };
+    let dry = |world: &World, x: u32, y: u32| world.zoning().grid().tile_at(x, y).is_some_and(|tile| world.terrain().is_buildable(tile, max_slope));
     let at = |x: u32, y: u32| Point::new(tile_center_m(x as i32), tile_center_m(y as i32));
     // Premier tronçon sec de la rangée de l'autoroute, depuis le bord ouest.
     let hy = DEMO_HIGHWAY_ROW;
@@ -615,7 +611,12 @@ pub fn junction_nodes(world: &World) -> Vec<(String, [f32; 3])> {
         if segs.len() == 2 && segs[0].spec == segs[1].spec {
             // Continuité sans changement de type : seulement si coude.
             let dir = |s: &sim_core::RoadSegment| {
-                let d = if s.a == id { s.curve.derivative(Fixed::ZERO) } else { let d = s.curve.derivative(Fixed::ONE); sim_core::Point::new(-d.x, -d.y) };
+                let d = if s.a == id {
+                    s.curve.derivative(Fixed::ZERO)
+                } else {
+                    let d = s.curve.derivative(Fixed::ONE);
+                    sim_core::Point::new(-d.x, -d.y)
+                };
                 let l = (d.x.to_f32().powi(2) + d.y.to_f32().powi(2)).sqrt().max(1e-4);
                 [d.x.to_f32() / l, d.y.to_f32() / l]
             };
@@ -643,11 +644,7 @@ pub struct BuildingBlock {
 impl BuildingBlock {
     #[must_use]
     pub fn center(&self) -> [f32; 3] {
-        [
-            (self.min[0] + self.max[0]) * 0.5,
-            (self.min[1] + self.max[1]) * 0.5,
-            (self.min[2] + self.max[2]) * 0.5,
-        ]
+        [(self.min[0] + self.max[0]) * 0.5, (self.min[1] + self.max[1]) * 0.5, (self.min[2] + self.max[2]) * 0.5]
     }
 }
 
@@ -722,11 +719,7 @@ pub fn buildings(world: &World) -> Vec<BuildingBlock> {
         let foundation = FOUNDATION_DEPTH_M;
         let cx = (x as f32 + 0.5) * tile_size;
         let cz = (y as f32 + 0.5) * tile_size;
-        blocks.push(BuildingBlock {
-            min: [cx - half, ground - foundation, cz - half],
-            max: [cx + half, ground + height, cz + half],
-            kind: building.kind,
-        });
+        blocks.push(BuildingBlock { min: [cx - half, ground - foundation, cz - half], max: [cx + half, ground + height, cz + half], kind: building.kind });
     }
     blocks
 }
@@ -734,7 +727,7 @@ pub fn buildings(world: &World) -> Vec<BuildingBlock> {
 /// Rubans de chaussée, un par segment routier.
 #[must_use]
 pub fn roads(world: &World) -> Vec<RoadStrip> {
-    use crate::profile::{cross, densify, OVERPASS_CLEARANCE_M};
+    use crate::profile::{OVERPASS_CLEARANCE_M, cross, densify};
     // Plans (axe au sol, densifié) de chaque segment.
     let mut plans = Vec::with_capacity(world.roads().live_segments() as usize);
     for (id, segment) in world.roads().segments() {
@@ -829,11 +822,7 @@ pub fn terrain(world: &World) -> TerrainMeshData {
             let Some(tile) = world.zoning().grid().tile_at(x, y) else {
                 continue;
             };
-            positions.push([
-                (x as f32 + 0.5) * tile_size,
-                altitude_m(world, tile),
-                (y as f32 + 0.5) * tile_size,
-            ]);
+            positions.push([(x as f32 + 0.5) * tile_size, altitude_m(world, tile), (y as f32 + 0.5) * tile_size]);
             normals.push([0.0, 1.0, 0.0]);
         }
     }
@@ -849,11 +838,7 @@ pub fn terrain(world: &World) -> TerrainMeshData {
         }
     }
 
-    TerrainMeshData {
-        positions,
-        normals,
-        indices,
-    }
+    TerrainMeshData { positions, normals, indices }
 }
 
 /// Profondeur des fondations sous l'altitude de la tuile (pentes ≤ 4 m/tuile).
@@ -896,10 +881,7 @@ pub(crate) fn altitude_at(world: &World, x: f32, z: f32) -> f32 {
 
 /// Altitude en mètres d'une tuile (`Fixed` centimètres → f32 mètres).
 fn altitude_m(world: &World, tile: sim_core::TileId) -> f32 {
-    world
-        .terrain()
-        .altitude_cm(tile)
-        .map_or(0.0, |cm| cm as f32 / 100.0)
+    world.terrain().altitude_cm(tile).map_or(0.0, |cm| cm as f32 / 100.0)
 }
 
 /// Couleur d'accent par type de bâtiment (l'overlay de zonage s'y accroche).
@@ -917,20 +899,13 @@ pub fn kind_color(kind: BuildingKind) -> [f32; 3] {
 pub fn map_center(world: &World) -> [f32; 3] {
     let tile_size = world.config().tile_size_m as f32;
     let grid = world.zoning().grid();
-    [
-        grid.width() as f32 * tile_size * 0.5,
-        0.0,
-        grid.height() as f32 * tile_size * 0.5,
-    ]
+    [grid.width() as f32 * tile_size * 0.5, 0.0, grid.height() as f32 * tile_size * 0.5]
 }
 
 /// Vrai si toutes les coordonnées d'un bloc sont finies et non dégénérées.
 #[must_use]
 pub fn block_is_sane(block: &BuildingBlock) -> bool {
-    block.min.iter().chain(block.max.iter()).all(|v| v.is_finite())
-        && block.min[0] < block.max[0]
-        && block.min[1] < block.max[1]
-        && block.min[2] < block.max[2]
+    block.min.iter().chain(block.max.iter()).all(|v| v.is_finite()) && block.min[0] < block.max[0] && block.min[1] < block.max[1] && block.min[2] < block.max[2]
 }
 
 #[cfg(test)]
@@ -998,7 +973,8 @@ mod tests {
         for k in 0..4_000u32 {
             // Dans la carte et 60 m autour.
             let (x, z) = ((k * 37 % 632) as f32 - 59.6, (k * 101 % 632) as f32 - 59.3);
-            let sim = world.altitude_at(Point::new(Fixed::from_ratio((x * 10.0).round() as i32, 10), Fixed::from_ratio((z * 10.0).round() as i32, 10))).to_f32();
+            let sim =
+                world.altitude_at(Point::new(Fixed::from_ratio((x * 10.0).round() as i32, 10), Fixed::from_ratio((z * 10.0).round() as i32, 10))).to_f32();
             let shown = crate::nature::ground_altitude_m(&world, x, z);
             assert!((sim - shown).abs() < 0.03, "({x}, {z}) : {sim} / {shown}");
         }
@@ -1065,14 +1041,8 @@ mod tests {
             to_handle: Point::new(Fixed::from_int(-6), Fixed::from_int(-12)),
             spec: RoadSpec::TWO_WAY,
         });
-        world.queue(Command::ZoneRect {
-            rect: Rect::new(3, 9, 26, 11),
-            zone: ZoneType::Residential,
-        });
-        world.queue(Command::ZoneRect {
-            rect: Rect::new(3, 6, 26, 7),
-            zone: ZoneType::Commercial,
-        });
+        world.queue(Command::ZoneRect { rect: Rect::new(3, 9, 26, 11), zone: ZoneType::Residential });
+        world.queue(Command::ZoneRect { rect: Rect::new(3, 6, 26, 7), zone: ZoneType::Commercial });
         for _ in 0..400 {
             world.tick();
         }
@@ -1104,10 +1074,7 @@ mod tests {
         let world = demo();
         let strips = roads(&world);
         assert_eq!(strips.len(), world.roads().live_segments() as usize);
-        let curved = strips
-            .iter()
-            .find(|s| s.points.len() > 16)
-            .expect("un segment courbe doit produire une longue polyligne");
+        let curved = strips.iter().find(|s| s.points.len() > 16).expect("un segment courbe doit produire une longue polyligne");
         assert!(curved.points.iter().flatten().all(|v| v.is_finite()));
         assert!(curved.half_width_m > 0.0);
     }

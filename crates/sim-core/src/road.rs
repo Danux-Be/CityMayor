@@ -61,10 +61,7 @@ impl Point {
 
     #[must_use]
     pub fn lerp(self, other: Self, t: Fixed) -> Self {
-        Self {
-            x: Fixed::lerp(self.x, other.x, t),
-            y: Fixed::lerp(self.y, other.y, t),
-        }
+        Self { x: Fixed::lerp(self.x, other.x, t), y: Fixed::lerp(self.y, other.y, t) }
     }
 }
 
@@ -416,10 +413,7 @@ impl RoadNetwork {
     }
 
     pub fn segments(&self) -> impl Iterator<Item = (SegmentId, &RoadSegment)> + '_ {
-        self.segments
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| s.as_ref().map(|s| (SegmentId::new(i as u32), s)))
+        self.segments.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (SegmentId::new(i as u32), s)))
     }
 
     /// Ronds-points construits.
@@ -497,10 +491,7 @@ impl RoadNetwork {
             (Fixed::ZERO, Fixed::ONE),
             (half_sqrt2, half_sqrt2),
         ];
-        let nodes: Vec<NodeId> = units
-            .iter()
-            .map(|(ux, uy)| self.add_node(Point::new(center.x + ux.mul(radius_m), center.y + uy.mul(radius_m))))
-            .collect();
+        let nodes: Vec<NodeId> = units.iter().map(|(ux, uy)| self.add_node(Point::new(center.x + ux.mul(radius_m), center.y + uy.mul(radius_m)))).collect();
         let handle_len = arc_handle.mul(radius_m);
         // Tangente dans le sens de marche au point d'angle θ décroissant : (uy, -ux).
         let tangent = |i: usize| {
@@ -624,18 +615,12 @@ impl RoadNetwork {
     }
 
     pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &RoadNode)> + '_ {
-        self.nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (NodeId::new(i as u32), n))
+        self.nodes.iter().enumerate().map(|(i, n)| (NodeId::new(i as u32), n))
     }
 
     pub fn add_node(&mut self, pos: Point) -> NodeId {
         let id = NodeId::new(self.nodes.len() as u32);
-        self.nodes.push(RoadNode {
-            pos,
-            handle: Point::default(),
-        });
+        self.nodes.push(RoadNode { pos, handle: Point::default() });
         self.adjacency_stale = true;
         id
     }
@@ -684,9 +669,7 @@ impl RoadNetwork {
     pub fn curve_between(&self, a: NodeId, b: NodeId) -> Option<BezierCubic> {
         let na = self.node(a)?;
         let nb = self.node(b)?;
-        Some(BezierCubic::from_handles(
-            na.pos, na.handle, nb.pos, nb.handle,
-        ))
+        Some(BezierCubic::from_handles(na.pos, na.handle, nb.pos, nb.handle))
     }
 
     /// Polyligne pour le mesh et les agents : `steps + 1` points.
@@ -707,9 +690,7 @@ impl RoadNetwork {
         if a == b {
             return Err(RoadError::SelfLoop);
         }
-        let curve = self
-            .curve_between(a, b)
-            .ok_or(RoadError::UnknownNode(a))?;
+        let curve = self.curve_between(a, b).ok_or(RoadError::UnknownNode(a))?;
         if self.pair_index.contains_key(&pair_key(a, b)) {
             return Err(RoadError::DuplicateSegment);
         }
@@ -719,15 +700,7 @@ impl RoadNetwork {
         }
         let length_m = curve.length();
         let id = SegmentId::new(self.segments.len() as u32);
-        self.segments.push(Some(RoadSegment {
-            a,
-            b,
-            spec,
-            curve,
-            length_m,
-            opens_at: Tick::ZERO,
-            fixed_curve: false,
-        }));
+        self.segments.push(Some(RoadSegment { a, b, spec, curve, length_m, opens_at: Tick::ZERO, fixed_curve: false }));
         self.live_segments += 1;
         self.pair_index.insert(pair_key(a, b), id);
         self.adjacency_stale = true;
@@ -780,26 +753,10 @@ impl RoadNetwork {
             let Some(seg) = slot else { continue };
             let sid = SegmentId::new(i as u32);
             if seg.spec.forward_lanes > 0 {
-                raw.push((
-                    seg.a.raw(),
-                    sid,
-                    EdgeRef {
-                        segment: sid,
-                        from: seg.a,
-                        to: seg.b,
-                    },
-                ));
+                raw.push((seg.a.raw(), sid, EdgeRef { segment: sid, from: seg.a, to: seg.b }));
             }
             if seg.spec.backward_lanes > 0 {
-                raw.push((
-                    seg.b.raw(),
-                    sid,
-                    EdgeRef {
-                        segment: sid,
-                        from: seg.b,
-                        to: seg.a,
-                    },
-                ));
+                raw.push((seg.b.raw(), sid, EdgeRef { segment: sid, from: seg.b, to: seg.a }));
             }
         }
         raw.sort_unstable_by_key(|(from, sid, _)| (*from, sid.raw()));
@@ -846,14 +803,7 @@ impl RoadNetwork {
     /// `O(échantillons × longueur_du_parcours × (2r+1)²)` ; à remplacer par un
     /// index spatial quand le réseau dépassera quelques milliers de segments.
     #[must_use]
-    pub fn rasterize_access(
-        &self,
-        width: u32,
-        height: u32,
-        radius_tiles: i32,
-        tile_size_m: i32,
-        now: Tick,
-    ) -> Vec<bool> {
+    pub fn rasterize_access(&self, width: u32, height: u32, radius_tiles: i32, tile_size_m: i32, now: Tick) -> Vec<bool> {
         let mut access = vec![false; (width as usize) * (height as usize)];
         if radius_tiles < 0 || tile_size_m <= 0 {
             return access;
@@ -892,11 +842,7 @@ impl RoadNetwork {
 }
 
 fn pair_key(a: NodeId, b: NodeId) -> (u32, u32) {
-    if a.raw() <= b.raw() {
-        (a.raw(), b.raw())
-    } else {
-        (b.raw(), a.raw())
-    }
+    if a.raw() <= b.raw() { (a.raw(), b.raw()) } else { (b.raw(), a.raw()) }
 }
 
 /// Parcourt les tuiles entre deux points entiers (Bresenham) et appelle
@@ -955,18 +901,9 @@ mod tests {
     #[test]
     fn duplicate_and_self_loop_are_rejected() {
         let (mut n, a, b, _) = net();
-        assert_eq!(
-            n.connect(a, b, RoadSpec::TWO_WAY).unwrap_err(),
-            RoadError::DuplicateSegment
-        );
-        assert_eq!(
-            n.connect(b, a, RoadSpec::TWO_WAY).unwrap_err(),
-            RoadError::DuplicateSegment
-        );
-        assert_eq!(
-            n.connect(a, a, RoadSpec::TWO_WAY).unwrap_err(),
-            RoadError::SelfLoop
-        );
+        assert_eq!(n.connect(a, b, RoadSpec::TWO_WAY).unwrap_err(), RoadError::DuplicateSegment);
+        assert_eq!(n.connect(b, a, RoadSpec::TWO_WAY).unwrap_err(), RoadError::DuplicateSegment);
+        assert_eq!(n.connect(a, a, RoadSpec::TWO_WAY).unwrap_err(), RoadError::SelfLoop);
     }
 
     #[test]
@@ -1000,10 +937,7 @@ mod tests {
         assert_eq!(n.live_segments(), 1);
         assert!(n.neighbors(a).is_empty());
         assert_eq!(n.neighbors(b).len(), 1);
-        assert_eq!(
-            n.disconnect(seg).unwrap_err(),
-            RoadError::UnknownSegment(seg)
-        );
+        assert_eq!(n.disconnect(seg).unwrap_err(), RoadError::UnknownSegment(seg));
     }
 
     #[test]
@@ -1012,18 +946,14 @@ mod tests {
         let a = n.add_node(Point::new(Fixed::ZERO, Fixed::ZERO));
         let b = n.add_node(Point::new(Fixed::from_int(100), Fixed::ZERO));
         let c = n.add_node(Point::new(Fixed::from_int(200), Fixed::from_int(100)));
-        n.set_node_handle(b, Point::new(Fixed::from_int(30), Fixed::from_int(30)))
-            .unwrap();
+        n.set_node_handle(b, Point::new(Fixed::from_int(30), Fixed::from_int(30))).unwrap();
 
         let s1 = n.connect(a, b, RoadSpec::TWO_WAY).unwrap();
         let s2 = n.connect(b, c, RoadSpec::TWO_WAY).unwrap();
 
         let incoming = n.segment(s1).unwrap().curve.derivative(Fixed::ONE);
         let outgoing = n.segment(s2).unwrap().curve.derivative(Fixed::ZERO);
-        assert_eq!(
-            incoming, outgoing,
-            "la tangente partagée doit être identique de part et d'autre du nœud"
-        );
+        assert_eq!(incoming, outgoing, "la tangente partagée doit être identique de part et d'autre du nœud");
         assert!(!incoming.x.is_zero() && !incoming.y.is_zero());
     }
 
@@ -1036,28 +966,16 @@ mod tests {
         let straight_len = n.segment(straight_id).unwrap().length_m;
         // Longueur d'arc = somme de cordes : 72 m à ~1 mm près (erreur O(1/n²)).
         let tolerance = Fixed::from_raw(1 << 10); // 1/64 m
-        assert!(
-            (straight_len - Fixed::from_int(72)).abs() < tolerance,
-            "longueur droite: {straight_len}"
-        );
+        assert!((straight_len - Fixed::from_int(72)).abs() < tolerance, "longueur droite: {straight_len}");
 
-        n.set_node_handle(a, Point::new(Fixed::from_int(20), Fixed::from_int(60)))
-            .unwrap();
-        n.set_node_handle(b, Point::new(Fixed::from_int(-20), Fixed::from_int(-60)))
-            .unwrap();
+        n.set_node_handle(a, Point::new(Fixed::from_int(20), Fixed::from_int(60))).unwrap();
+        n.set_node_handle(b, Point::new(Fixed::from_int(-20), Fixed::from_int(-60))).unwrap();
 
         let curved = n.segment(straight_id).unwrap();
         assert!(!curved.curve.is_straight());
-        assert!(
-            curved.length_m > straight_len,
-            "une courbe est plus longue que sa corde: {} vs {}",
-            curved.length_m,
-            straight_len
-        );
+        assert!(curved.length_m > straight_len, "une courbe est plus longue que sa corde: {} vs {}", curved.length_m, straight_len);
         // La corde reste la distance entre les nœuds : la géométrie ne les déplace pas.
-        assert!(
-            (curved.curve.p0.distance(curved.curve.p1) - Fixed::from_int(72)).abs() < tolerance
-        );
+        assert!((curved.curve.p0.distance(curved.curve.p1) - Fixed::from_int(72)).abs() < tolerance);
     }
 
     #[test]
@@ -1069,21 +987,13 @@ mod tests {
         let straight = n.rasterize_access(16, 16, 0, 8, Tick::ZERO);
 
         // Poignées qui font bomber la route vers +y (nord).
-        n.set_node_handle(a, Point::new(Fixed::from_int(20), Fixed::from_int(60)))
-            .unwrap();
-        n.set_node_handle(b, Point::new(Fixed::from_int(-20), Fixed::from_int(-60)))
-            .unwrap();
+        n.set_node_handle(a, Point::new(Fixed::from_int(20), Fixed::from_int(60))).unwrap();
+        n.set_node_handle(b, Point::new(Fixed::from_int(-20), Fixed::from_int(-60))).unwrap();
         let curved = n.rasterize_access(16, 16, 0, 8, Tick::ZERO);
 
-        let mid = n
-            .curve_between(a, b)
-            .unwrap()
-            .eval(Fixed::HALF);
+        let mid = n.curve_between(a, b).unwrap().eval(Fixed::HALF);
         assert!(mid.y > Fixed::from_int(20), "la route doit bomber: {mid:?}");
-        let (mx, my) = (
-            (mid.x.raw() / (8 << 16)) as usize,
-            (mid.y.raw() / (8 << 16)) as usize,
-        );
+        let (mx, my) = ((mid.x.raw() / (8 << 16)) as usize, (mid.y.raw() / (8 << 16)) as usize);
         let bulge_tile = my * 16 + mx;
         assert!(!straight[bulge_tile], "la corde ne passe pas par le bombement");
         assert!(curved[bulge_tile], "la courbe, si");
@@ -1103,10 +1013,7 @@ mod tests {
     fn unknown_node_handle_is_rejected() {
         let mut n = RoadNetwork::new();
         let id = n.add_node(Point::new(Fixed::ZERO, Fixed::ZERO));
-        assert_eq!(
-            n.set_node_handle(NodeId::new(99), Point::default()).unwrap_err(),
-            RoadError::UnknownNode(NodeId::new(99))
-        );
+        assert_eq!(n.set_node_handle(NodeId::new(99), Point::default()).unwrap_err(), RoadError::UnknownNode(NodeId::new(99)));
         assert!(n.set_node_handle(id, Point::default()).is_ok());
     }
 

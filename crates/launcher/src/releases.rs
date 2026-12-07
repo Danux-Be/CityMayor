@@ -29,7 +29,13 @@ pub struct Asset {
 /// Plateforme de ce lanceur, comme dans le nom des archives publiées.
 #[must_use]
 pub fn platform() -> String {
-    let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
     format!("{os}-{}", std::env::consts::ARCH)
 }
 
@@ -57,11 +63,8 @@ pub fn fetch(wake: impl Fn() + Send + 'static) -> Receiver<Result<Vec<Release>, 
 fn fetch_now() -> Result<Vec<Release>, String> {
     // `CITYMAYOR_RELEASES_URL` : une autre liste (essais avec un serveur local).
     let url = std::env::var("CITYMAYOR_RELEASES_URL").unwrap_or_else(|_| format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"));
-    let mut response = ureq::get(&url)
-        .header("User-Agent", "citymayor-launcher")
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| e.to_string())?;
+    let mut response =
+        ureq::get(&url).header("User-Agent", "citymayor-launcher").header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
     let json: serde_json::Value = response.body_mut().read_json().map_err(|e| e.to_string())?;
     Ok(parse(&json))
 }
@@ -88,7 +91,11 @@ pub fn parse(json: &serde_json::Value) -> Vec<Release> {
                     .and_then(serde_json::Value::as_array)
                     .into_iter()
                     .flatten()
-                    .map(|a| Asset { name: text(a, "name"), url: text(a, "browser_download_url"), size: a.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0) })
+                    .map(|a| Asset {
+                        name: text(a, "name"),
+                        url: text(a, "browser_download_url"),
+                        size: a.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    })
                     .collect(),
                 tag,
             }

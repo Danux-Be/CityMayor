@@ -6,7 +6,7 @@
 use crate::grid::Grid;
 use crate::ids::TileId;
 use crate::road::Point;
-use crate::terraform::{TerraformError, BRUSH_RADII_M, MAX_STROKE_POINTS};
+use crate::terraform::{BRUSH_RADII_M, MAX_STROKE_POINTS, TerraformError};
 use crate::world::World;
 
 /// Revêtement peint.
@@ -65,7 +65,8 @@ impl World {
         let radius = i64::from(stroke.radius_m.clamp(8, BRUSH_RADII_M[3]));
         let (w, h) = (i64::from(grid.width()), i64::from(grid.height()));
         // Deux fois les mètres : les centres de tuiles restent entiers.
-        let points: Vec<[i64; 2]> = stroke.points.iter().take(MAX_STROKE_POINTS).map(|p| [i64::from(p.x.floor_to_int()) * 2, i64::from(p.y.floor_to_int()) * 2]).collect();
+        let points: Vec<[i64; 2]> =
+            stroke.points.iter().take(MAX_STROKE_POINTS).map(|p| [i64::from(p.x.floor_to_int()) * 2, i64::from(p.y.floor_to_int()) * 2]).collect();
         let mut hit = std::collections::BTreeSet::new();
         let mut outside = false;
         for [px, py] in points {

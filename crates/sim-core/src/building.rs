@@ -187,11 +187,7 @@ impl Building {
         }
         let (stage, within) = ConstructionStage::from_progress(self.construction_progress(now));
         // Livré seulement par `Buildings::complete_due` : jusque-là, finitions.
-        if stage == ConstructionStage::Complete {
-            (ConstructionStage::Finishing, Fixed::ONE)
-        } else {
-            (stage, within)
-        }
+        if stage == ConstructionStage::Complete { (ConstructionStage::Finishing, Fixed::ONE) } else { (stage, within) }
     }
 }
 
@@ -312,10 +308,7 @@ impl Buildings {
 
     #[must_use]
     pub fn id_at_slot(&self, slot: usize) -> Option<BuildingId> {
-        self.slots
-            .get(slot)
-            .and_then(Option::as_ref)
-            .map(|_| BuildingId::new(slot as u32))
+        self.slots.get(slot).and_then(Option::as_ref).map(|_| BuildingId::new(slot as u32))
     }
 
     #[must_use]
@@ -392,17 +385,7 @@ impl Buildings {
         if slot.is_some() {
             return None;
         }
-        let building = Building {
-            kind,
-            tile,
-            level: 1,
-            capacity,
-            occupants: 0,
-            started_at,
-            ready_at,
-            complete,
-            wealth: 1,
-        };
+        let building = Building { kind, tile, level: 1, capacity, occupants: 0, started_at, ready_at, complete, wealth: 1 };
         *slot = Some(building);
         self.totals.add(&building);
         self.live += 1;
@@ -467,19 +450,13 @@ impl Buildings {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (BuildingId, &Building)> + '_ {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| b.as_ref().map(|b| (BuildingId::new(i as u32), b)))
+        self.slots.iter().enumerate().filter_map(|(i, b)| b.as_ref().map(|b| (BuildingId::new(i as u32), b)))
     }
 
     /// Somme des capacités par catégorie : `(logements, emplois)`, O(1).
     #[must_use]
     pub const fn capacity_totals(&self) -> (u32, u32) {
-        (
-            self.totals.housing_capacity,
-            self.totals.commercial_jobs + self.totals.industrial_jobs,
-        )
+        (self.totals.housing_capacity, self.totals.commercial_jobs + self.totals.industrial_jobs)
     }
 
     /// Recalcule les agrégats par un passage complet. Réservé aux tests et aux
@@ -520,19 +497,14 @@ mod tests {
     #[test]
     fn household_slab_stays_consistent_through_swap_removes() {
         let mut b = Buildings::new(9);
-        let ids: Vec<_> = (0..4)
-            .map(|i| b.spawn(TileId::new(i), BuildingKind::Household, 4).unwrap())
-            .collect();
+        let ids: Vec<_> = (0..4).map(|i| b.spawn(TileId::new(i), BuildingKind::Household, 4).unwrap()).collect();
         b.spawn(TileId::new(5), BuildingKind::Shop, 4).unwrap();
         assert_eq!(b.household_count(), 4);
 
         // Supprimer celui du milieu déplace le dernier à sa place.
         b.remove(ids[1]);
         assert_eq!(b.household_count(), 3);
-        let mut present: Vec<u32> = (0..b.household_count())
-            .filter_map(|i| b.household_at(i))
-            .map(|id| id.raw())
-            .collect();
+        let mut present: Vec<u32> = (0..b.household_count()).filter_map(|i| b.household_at(i)).map(|id| id.raw()).collect();
         present.sort_unstable();
         assert_eq!(present, vec![ids[0].raw(), ids[2].raw(), ids[3].raw()]);
         for i in 0..b.household_count() {
@@ -573,8 +545,7 @@ mod tests {
             let tile = TileId::new(rng.next_u32() % 64);
             match rng.next_u32() % 4 {
                 0 => {
-                    let kind = [BuildingKind::Household, BuildingKind::Shop, BuildingKind::Factory]
-                        [(rng.next_u32() % 3) as usize];
+                    let kind = [BuildingKind::Household, BuildingKind::Shop, BuildingKind::Factory][(rng.next_u32() % 3) as usize];
                     let _ = b.spawn(tile, kind, 1 + rng.next_u32() % 40);
                 }
                 1 => {

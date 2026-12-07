@@ -149,10 +149,7 @@ mod tests {
 
     #[test]
     fn only_real_overlays_are_implemented() {
-        let implemented: Vec<_> = Overlay::ALL
-            .into_iter()
-            .filter(|o| o.is_implemented())
-            .collect();
+        let implemented: Vec<_> = Overlay::ALL.into_iter().filter(|o| o.is_implemented()).collect();
         assert_eq!(
             implemented,
             vec![

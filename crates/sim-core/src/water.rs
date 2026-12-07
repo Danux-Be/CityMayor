@@ -23,8 +23,8 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use crate::relief::DRY;
 use crate::terrain::{Terrain, WATER_LEVEL_CM};
-use crate::worldgen::{hash, smoothstep, ONE};
 use crate::world::World;
+use crate::worldgen::{ONE, hash, smoothstep};
 
 /// Tuiles au plus dans un creux rempli : au-delà, c'est un débordement.
 const FILL_LIMIT: usize = 20_000;
@@ -178,7 +178,9 @@ pub(crate) fn settle(ground: &[i32], w: usize, natural: &[i32]) -> Vec<i32> {
                 continue;
             }
             surface[i] = top;
-            queue.extend(around(i, w, h).filter(|n| ground[*n] <= ground[i] && (natural[*n] == DRY || surface[*n] != natural[*n])).map(|n| (n, depth - SHEET_LOSS_CM)));
+            queue.extend(
+                around(i, w, h).filter(|n| ground[*n] <= ground[i] && (natural[*n] == DRY || surface[*n] != natural[*n])).map(|n| (n, depth - SHEET_LOSS_CM)),
+            );
         }
     }
     surface

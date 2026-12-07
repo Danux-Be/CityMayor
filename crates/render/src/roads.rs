@@ -24,8 +24,8 @@ use std::collections::HashMap;
 
 use sim_core::{RoadClass, RoadSpec, World};
 
-use crate::nature::ground_altitude_m;
 use crate::nature::RoadCarve;
+use crate::nature::ground_altitude_m;
 use crate::profile::Structure;
 use crate::scene::RoadStrip;
 use crate::urban::{Layer, UrbanMesh};
@@ -286,7 +286,19 @@ fn wall(mesh: &mut UrbanMesh, path: &Path, o: f32, s0: f32, s1: f32, dy0: f32, d
 
 /// Talus : du bord `o` (à hauteur `dy`) jusqu'au terrain, légèrement enterré.
 #[allow(clippy::too_many_arguments)]
-fn skirt(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, path: &Path, o: f32, s0: f32, s1: f32, dy: f32, side: f32, layer: Layer, tint: [f32; 3]) {
+fn skirt(
+    world: &World,
+    carve: Option<&RoadCarve>,
+    mesh: &mut UrbanMesh,
+    path: &Path,
+    o: f32,
+    s0: f32,
+    s1: f32,
+    dy: f32,
+    side: f32,
+    layer: Layer,
+    tint: [f32; 3],
+) {
     if s1 - s0 < 0.01 {
         return;
     }
@@ -296,7 +308,8 @@ fn skirt(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, path: &
         let (ta, tb) = (offset(pa, na, o, dy), offset(pb, nb, o, dy));
         // Pied du talus : sur le sol terrassé (petit talus d'herbe, pas de
         // jour sous le trottoir), sinon sur le terrain naturel.
-        let ground = |p: [f32; 3]| carve.map_or_else(|| ground_altitude_m(world, p[0], p[2]) - 0.6, |c| crate::nature::carved_ground_at(world, c, p[0], p[2]) - 0.05);
+        let ground =
+            |p: [f32; 3]| carve.map_or_else(|| ground_altitude_m(world, p[0], p[2]) - 0.6, |c| crate::nature::carved_ground_at(world, c, p[0], p[2]) - 0.05);
         let (ga, gb) = (ground(ta), ground(tb));
         // Déblai (terrain plus haut que la route) : le sol creusé suffit.
         if ga >= ta[1] && gb >= tb[1] {
@@ -366,11 +379,7 @@ fn arrow(mesh: &mut UrbanMesh, path: &Path, o0: f32, o1: f32, s: f32, forward: b
     let dy = PAINT_LIFT_M * 0.5;
     let quad = [offset(pa, na, o0, dy), offset(pa, na, o1, dy), offset(pb, nb, o1, dy), offset(pb, nb, o0, dy)];
     // La flèche de la texture pointe vers v = 0 (haut de l'image).
-    let uv = if forward {
-        [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]]
-    } else {
-        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
-    };
+    let uv = if forward { [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]] } else { [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] };
     mesh.polygon(&quad, &uv, Layer::Arrow, WHITE, UP);
 }
 
@@ -494,8 +503,30 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         wall(mesh, &path, -median_half, m0, m1, 0.0, CURB_M, -1.0, Layer::Concrete, [0.95, 0.95, 0.95]);
         wall(mesh, &path, median_half, m0, m1, 0.0, CURB_M, 1.0, Layer::Concrete, [0.95, 0.95, 0.95]);
         // Nez du terre-plein face au carrefour.
-        wall(mesh, &Path::new(&[offset_point(&path, m0, -median_half), offset_point(&path, m0, median_half)]), 0.0, 0.0, median_half * 2.0, 0.0, CURB_M, -1.0, Layer::Concrete, [0.95, 0.95, 0.95]);
-        wall(mesh, &Path::new(&[offset_point(&path, m1, median_half), offset_point(&path, m1, -median_half)]), 0.0, 0.0, median_half * 2.0, 0.0, CURB_M, -1.0, Layer::Concrete, [0.95, 0.95, 0.95]);
+        wall(
+            mesh,
+            &Path::new(&[offset_point(&path, m0, -median_half), offset_point(&path, m0, median_half)]),
+            0.0,
+            0.0,
+            median_half * 2.0,
+            0.0,
+            CURB_M,
+            -1.0,
+            Layer::Concrete,
+            [0.95, 0.95, 0.95],
+        );
+        wall(
+            mesh,
+            &Path::new(&[offset_point(&path, m1, median_half), offset_point(&path, m1, -median_half)]),
+            0.0,
+            0.0,
+            median_half * 2.0,
+            0.0,
+            CURB_M,
+            -1.0,
+            Layer::Concrete,
+            [0.95, 0.95, 0.95],
+        );
         // Avant le carrefour, la chaussée continue sous le terre-plein.
         band(mesh, &path, -median_half, median_half, s0, m0, 0.0, Layer::Asphalt, WHITE);
         band(mesh, &path, -median_half, median_half, m1, s1, 0.0, Layer::Asphalt, WHITE);
@@ -714,7 +745,8 @@ fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structu
                 }
                 for st in path.stations(a, b).windows(2) {
                     let ((pa, na, _), (pb, nb, _)) = (st[0], st[1]);
-                    let quad = [offset(pa, na, -reach, -DECK_M), offset(pb, nb, -reach, -DECK_M), offset(pb, nb, reach, -DECK_M), offset(pa, na, reach, -DECK_M)];
+                    let quad =
+                        [offset(pa, na, -reach, -DECK_M), offset(pb, nb, -reach, -DECK_M), offset(pb, nb, reach, -DECK_M), offset(pa, na, reach, -DECK_M)];
                     mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, [0.6, 0.6, 0.58], [0.0, -1.0, 0.0]);
                 }
                 // Piles tous les 30 m, avec chevêtre sous le tablier.
@@ -744,7 +776,12 @@ fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structu
                 }
                 for st in path.stations(a, b).windows(2) {
                     let ((pa, na, _), (pb, nb, _)) = (st[0], st[1]);
-                    let quad = [offset(pa, na, -wall_o, TUNNEL_HEIGHT_M), offset(pb, nb, -wall_o, TUNNEL_HEIGHT_M), offset(pb, nb, wall_o, TUNNEL_HEIGHT_M), offset(pa, na, wall_o, TUNNEL_HEIGHT_M)];
+                    let quad = [
+                        offset(pa, na, -wall_o, TUNNEL_HEIGHT_M),
+                        offset(pb, nb, -wall_o, TUNNEL_HEIGHT_M),
+                        offset(pb, nb, wall_o, TUNNEL_HEIGHT_M),
+                        offset(pa, na, wall_o, TUNNEL_HEIGHT_M),
+                    ];
                     mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, [0.18, 0.18, 0.19], [0.0, -1.0, 0.0]);
                 }
                 // Portails aux bouts qui donnent à l'air libre.
@@ -971,9 +1008,10 @@ pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMe
     }
     // Îlots centraux des ronds-points : pelouse surélevée bordée.
     for roundabout in world.roads().roundabouts() {
-        let Some(strip) = strips.iter().find(|s| s.ring_center.is_some_and(|c| {
-            (c[0] - roundabout.center.x.to_f32()).abs() < 0.01 && (c[1] - roundabout.center.y.to_f32()).abs() < 0.01
-        })) else {
+        let Some(strip) = strips
+            .iter()
+            .find(|s| s.ring_center.is_some_and(|c| (c[0] - roundabout.center.x.to_f32()).abs() < 0.01 && (c[1] - roundabout.center.y.to_f32()).abs() < 0.01))
+        else {
             continue;
         };
         let c = [roundabout.center.x.to_f32(), strip.points[0][1], roundabout.center.y.to_f32()];
@@ -1016,9 +1054,8 @@ pub(crate) fn merge_with_pieces(strips: &[RoadStrip]) -> Vec<(RoadStrip, Vec<(us
         ends.entry(strip.nodes[0]).or_default().push((i, true));
         ends.entry(strip.nodes[1]).or_default().push((i, false));
     }
-    let mergeable = |a: &RoadStrip, b: &RoadStrip| {
-        a.spec == b.spec && (a.progress - b.progress).abs() < 1e-6 && a.ring_center.is_none() && b.ring_center.is_none()
-    };
+    let mergeable =
+        |a: &RoadStrip, b: &RoadStrip| a.spec == b.spec && (a.progress - b.progress).abs() < 1e-6 && a.ring_center.is_none() && b.ring_center.is_none();
     // Voisin de continuité de chaque bout : (ruban, son bout).
     let mut link: HashMap<(usize, bool), (usize, bool)> = HashMap::new();
     let mut nodes: Vec<_> = ends.iter().collect();
@@ -1141,11 +1178,7 @@ impl Arm {
         let path = Path::new(&strip.points);
         let length = path.length();
         let probe = (length * 0.5).min(3.0);
-        let (node, far) = if start {
-            (strip.points[0], path.at(probe).0)
-        } else {
-            (strip.points[strip.points.len() - 1], path.at(length - probe).0)
-        };
+        let (node, far) = if start { (strip.points[0], path.at(probe).0) } else { (strip.points[strip.points.len() - 1], path.at(length - probe).0) };
         let d = [far[0] - node[0], far[2] - node[2]];
         let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-6);
         let dir = [d[0] / l, d[1] / l];
@@ -1294,11 +1327,8 @@ fn corner(a: &Arm, b: &Arm) -> Corner {
         // nœud − rb·hb + db·u. Intersection des deux droites.
         let rhs = [-(rb[0] * b.half + ra[0] * a.half), -(rb[1] * b.half + ra[1] * a.half)];
         let det = -a.dir[0] * b.dir[1] + b.dir[0] * a.dir[1];
-        let (t, u) = if det.abs() < 1e-6 {
-            (0.0, 0.0)
-        } else {
-            ((rhs[0] * -b.dir[1] + b.dir[0] * rhs[1]) / det, (a.dir[0] * rhs[1] - a.dir[1] * rhs[0]) / det)
-        };
+        let (t, u) =
+            if det.abs() < 1e-6 { (0.0, 0.0) } else { ((rhs[0] * -b.dir[1] + b.dir[0] * rhs[1]) / det, (a.dir[0] * rhs[1] - a.dir[1] * rhs[0]) / det) };
         let walk = a.walk[1].max(b.walk[0]);
         let half_tan = (delta * 0.5).tan().max(1e-3);
         let mut r = corner_radius(a, b, walk);
@@ -1379,25 +1409,34 @@ fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], lift: f32) -> V
     let (steps, pts): (usize, CornerCurve) = match cn.shape {
         CornerShape::Fillet { c, r, r_end, a0, sweep } => {
             let steps = ((sweep.abs().to_degrees() / 9.0).ceil() as usize).max(2);
-            (steps, Box::new(move |f: f32| {
-                let ang = a0 + sweep * f;
-                let k = inset[0] + (inset[1] - inset[0]) * f;
-                let rr = (r + (r_end - r) * f - k).max(0.3);
-                ([c[0] + rr * ang.cos(), c[1] + rr * ang.sin()], [-ang.cos(), -ang.sin()])
-            }))
+            (
+                steps,
+                Box::new(move |f: f32| {
+                    let ang = a0 + sweep * f;
+                    let k = inset[0] + (inset[1] - inset[0]) * f;
+                    let rr = (r + (r_end - r) * f - k).max(0.3);
+                    ([c[0] + rr * ang.cos(), c[1] + rr * ang.sin()], [-ang.cos(), -ang.sin()])
+                }),
+            )
         }
-        CornerShape::Straight { pa, pb, out } => (1, Box::new(move |f: f32| {
-            let k = inset[0] + (inset[1] - inset[0]) * f;
-            ([pa[0] + (pb[0] - pa[0]) * f + out[0] * k, pa[1] + (pb[1] - pa[1]) * f + out[1] * k], out)
-        })),
+        CornerShape::Straight { pa, pb, out } => (
+            1,
+            Box::new(move |f: f32| {
+                let k = inset[0] + (inset[1] - inset[0]) * f;
+                ([pa[0] + (pb[0] - pa[0]) * f + out[0] * k, pa[1] + (pb[1] - pa[1]) * f + out[1] * k], out)
+            }),
+        ),
         CornerShape::Around { a0, sweep } => {
             let steps = ((sweep.to_degrees() / 9.0).ceil() as usize).max(1);
             let (node, ha, hb) = ([a.node[0], a.node[2]], a.half, b.half);
-            (steps, Box::new(move |f: f32| {
-                let ang = a0 + sweep * f;
-                let rr = ha + (hb - ha) * f + inset[0] + (inset[1] - inset[0]) * f;
-                ([node[0] + rr * ang.cos(), node[1] + rr * ang.sin()], [ang.cos(), ang.sin()])
-            }))
+            (
+                steps,
+                Box::new(move |f: f32| {
+                    let ang = a0 + sweep * f;
+                    let rr = ha + (hb - ha) * f + inset[0] + (inset[1] - inset[0]) * f;
+                    ([node[0] + rr * ang.cos(), node[1] + rr * ang.sin()], [ang.cos(), ang.sin()])
+                }),
+            )
         }
     };
     (0..=steps)
@@ -1412,7 +1451,16 @@ fn corner_points(cn: &Corner, a: &Arm, b: &Arm, inset: [f32; 2], lift: f32) -> V
 /// Carrefour : polygone de chaussée, coins de trottoir arrondis, raccords
 /// des bras (`caps`).
 #[allow(clippy::too_many_arguments)]
-fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm], ring_node: bool, id: u32, caps: &mut [[EndCap; 2]], joints: &mut Vec<WalkJoint>) {
+fn junction(
+    world: &World,
+    carve: &RoadCarve,
+    mesh: &mut UrbanMesh,
+    arms: &[Arm],
+    ring_node: bool,
+    id: u32,
+    caps: &mut [[EndCap; 2]],
+    joints: &mut Vec<WalkJoint>,
+) {
     let mut arms = arms.to_vec();
     arms.sort_by(|a, b| a.angle.total_cmp(&b.angle));
     let n = arms.len();
@@ -1479,10 +1527,8 @@ fn junction(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, arms: &[Arm]
         if walks[0] > 0.0 && walks[1] > 0.0 && a.open && b.open {
             // Droite du bras `a` et gauche du bras `b`, en s'éloignant.
             let middle = corner_points(&corners[k], a, b, [walk_center(walks[0]), walk_center(walks[1])], CURB_M);
-            joints.push(WalkJoint {
-                ends: [(a.strip, a.start, !a.start), (b.strip, !b.start, !b.start)],
-                points: middle.into_iter().map(|(p, _)| p).collect(),
-            });
+            joints
+                .push(WalkJoint { ends: [(a.strip, a.start, !a.start), (b.strip, !b.start, !b.start)], points: middle.into_iter().map(|(p, _)| p).collect() });
         }
         let lift = |p: [f32; 3]| [p[0], p[1] + CURB_M, p[2]];
         for w in 0..curb.len() - 1 {
@@ -1753,7 +1799,11 @@ fn signal_head(mesh: &mut UrbanMesh, base: [f32; 3], facing: [f32; 2], optics: u
     for i in 0..4 {
         let j = (i + 1) % 4;
         let quad = [f[i], f[j], b[j], b[i]];
-        let mid = [(f[i][0] + f[j][0]) * 0.5 - (base[0] + facing[0] * d / 2.0), (f[i][1] + f[j][1]) * 0.5 - (base[1] + h / 2.0), (f[i][2] + f[j][2]) * 0.5 - (base[2] + facing[1] * d / 2.0)];
+        let mid = [
+            (f[i][0] + f[j][0]) * 0.5 - (base[0] + facing[0] * d / 2.0),
+            (f[i][1] + f[j][1]) * 0.5 - (base[1] + h / 2.0),
+            (f[i][2] + f[j][2]) * 0.5 - (base[2] + facing[1] * d / 2.0),
+        ];
         mesh.polygon(&quad, &plain, Layer::Concrete, dark, mid);
     }
 }
@@ -1908,7 +1958,12 @@ mod tests {
         };
         use std::f32::consts::{FRAC_PI_2, PI};
         // Croisement de rues : l'axe le plus droit passe, les autres s'arrêtent.
-        let cross = [arm(0.0, RoadClass::Street, false), arm(FRAC_PI_2, RoadClass::Street, false), arm(PI, RoadClass::Street, false), arm(-FRAC_PI_2, RoadClass::Street, false)];
+        let cross = [
+            arm(0.0, RoadClass::Street, false),
+            arm(FRAC_PI_2, RoadClass::Street, false),
+            arm(PI, RoadClass::Street, false),
+            arm(-FRAC_PI_2, RoadClass::Street, false),
+        ];
         let c = controls(&cross, false);
         assert_eq!(c.iter().filter(|c| **c == Control::Priority).count(), 2);
         assert_eq!(c.iter().filter(|c| **c == Control::Stop).count(), 2);
@@ -2026,7 +2081,13 @@ mod tests {
         let walks = triangles(&roads.mesh, Layer::Sidewalk);
         let points = crate::pedestrians::WalkNetwork::build(&roads).samples();
         let off: Vec<_> = points.iter().filter(|p| !covered(&walks, [p[0], p[2]])).collect();
-        assert!(points.len() > 5_000 && off.len() * 200 < points.len(), "{} points hors trottoir sur {}, ex. {:?}", off.len(), points.len(), &off[..off.len().min(6)]);
+        assert!(
+            points.len() > 5_000 && off.len() * 200 < points.len(),
+            "{} points hors trottoir sur {}, ex. {:?}",
+            off.len(),
+            points.len(),
+            &off[..off.len().min(6)]
+        );
     }
 
     #[test]

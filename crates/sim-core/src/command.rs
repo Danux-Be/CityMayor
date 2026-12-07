@@ -14,12 +14,12 @@
 //! comprend immédiatement pourquoi c'est rouge.
 
 use crate::dam::DamError;
-use crate::service::{ServiceError, ServiceKind};
 use crate::fixed::Fixed;
 use crate::ids::{SegmentId, TileId};
 use crate::road::{Point, RoadError, RoadSpec};
-use crate::territory::LandError;
+use crate::service::{ServiceError, ServiceKind};
 use crate::terraform::{TerraformError, TerrainStroke};
+use crate::territory::LandError;
 use crate::zoning::ZoneType;
 
 /// Rectangle inclusif de tuiles, normalisé à la construction.
@@ -44,12 +44,7 @@ impl Rect {
 
     #[must_use]
     pub const fn single(x: u32, y: u32) -> Self {
-        Self {
-            min_x: x,
-            min_y: y,
-            max_x: x,
-            max_y: y,
-        }
+        Self { min_x: x, min_y: y, max_x: x, max_y: y }
     }
 
     /// Tuiles du rectangle, **découpées** aux bornes de la carte.
@@ -58,16 +53,8 @@ impl Rect {
     /// balayage de zonage qui déborde de la carte doit zoner ce qui est valide,
     /// pas échouer entièrement.
     pub fn tiles(self, width: u32, height: u32) -> impl Iterator<Item = TileId> {
-        let (x0, x1) = if width == 0 {
-            (1, 0)
-        } else {
-            (self.min_x, self.max_x.min(width - 1))
-        };
-        let (y0, y1) = if height == 0 {
-            (1, 0)
-        } else {
-            (self.min_y.min(height - 1), self.max_y.min(height - 1))
-        };
+        let (x0, x1) = if width == 0 { (1, 0) } else { (self.min_x, self.max_x.min(width - 1)) };
+        let (y0, y1) = if height == 0 { (1, 0) } else { (self.min_y.min(height - 1), self.max_y.min(height - 1)) };
         (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| TileId::new(y * width + x)))
     }
 
@@ -88,30 +75,16 @@ pub enum Command {
     /// Construit une route droite entre deux points (mètres, coordonnées
     /// monde). Les extrémités sont *snappées* sur un nœud existant si elles
     /// sont à moins de `road_snap_radius_m`.
-    BuildRoad {
-        from: Point,
-        to: Point,
-        spec: RoadSpec,
-    },
+    BuildRoad { from: Point, to: Point, spec: RoadSpec },
     /// Construit une route courbe : les poignées sont les tangentes sortantes
     /// des extrémités (équivalent à tirer les poignées dans l'outil de
     /// construction). Des poignées nulles produisent une droite, donc l'UI n'a
     /// qu'un seul chemin de code pour les deux cas.
-    BuildCurve {
-        from: Point,
-        to: Point,
-        from_handle: Point,
-        to_handle: Point,
-        spec: RoadSpec,
-    },
+    BuildCurve { from: Point, to: Point, from_handle: Point, to_handle: Point, spec: RoadSpec },
     /// Pose un rond-point de rayon `radius_m` (axe de l'anneau) centré sur
     /// `center`. Les rues qui y aboutissent se raccordent à ses 8 nœuds
     /// (aux points cardinaux et diagonaux) par l'accroche habituelle.
-    BuildRoundabout {
-        center: Point,
-        radius_m: Fixed,
-        spec: RoadSpec,
-    },
+    BuildRoundabout { center: Point, radius_m: Fixed, spec: RoadSpec },
     /// Démolit un segment de route. Un arc de rond-point emporte tout
     /// l'anneau (un rond-point ouvert n'a pas de sens).
     BulldozeRoad { segment: SegmentId },

@@ -32,11 +32,7 @@ impl SeasonLook {
         let cold = ramp(16.0, 10.0, climate.params().mean_dc as f32 / 10.0);
         let autumn = ramp(0.70, 0.80, year) * (1.0 - ramp(0.87, 0.95, year));
         let winter = ramp(0.87, 0.95, year).max(1.0 - ramp(0.17, 0.27, year));
-        Self {
-            snow: climate.snow_mm().map(|mm| (mm as f32 / FULL_SNOW_MM).min(1.0)),
-            autumn: autumn * cold,
-            winter: winter * cold,
-        }
+        Self { snow: climate.snow_mm().map(|mm| (mm as f32 / FULL_SNOW_MM).min(1.0)), autumn: autumn * cold, winter: winter * cold }
     }
 
     /// Aspect forcé par `CITYMAYOR_SEASON=winter` (ou `autumn`), pour les

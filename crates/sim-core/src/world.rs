@@ -19,30 +19,30 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use crate::dam::{flood_cut_percent, Dam};
-use crate::service::{Service, ServiceError, ServiceKind};
-use crate::water;
 use crate::building::{Building, BuildingKind, Buildings};
 use crate::climate::{Climate, Season};
 use crate::command::{Command, CommandError, Rect};
+use crate::dam::{Dam, flood_cut_percent};
 use crate::demand::{self, Demand, DemandParams};
 use crate::economy::{BudgetParams, BudgetReport, NatureBudget, Treasury};
 use crate::fixed::Fixed;
 use crate::grid::Grid;
+use crate::history::{Change, Edit, HeightChange, History};
 use crate::ids::{BuildingId, NodeId, SegmentId, TileId};
 use crate::land_value::{LandValueLayer, LandValueParams};
 use crate::metrics::{Overlay, Snapshot};
 use crate::paint::Surface;
 use crate::population::Census;
-use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
-use crate::spline::BezierCubic;
-use crate::resources::{Resource, Resources, ROYALTY_PER_JOB_CENTS};
+use crate::resources::{ROYALTY_PER_JOB_CENTS, Resource, Resources};
 use crate::rng::Pcg32;
-use crate::history::{Change, Edit, HeightChange, History};
-use crate::territory::Territory;
+use crate::road::{Point, RoadClass, RoadError, RoadNetwork, RoadSpec};
+use crate::service::{Service, ServiceError, ServiceKind};
+use crate::spline::BezierCubic;
 use crate::terraform::{TerraformError, TerrainPlan};
 use crate::terrain::Terrain;
+use crate::territory::Territory;
 use crate::time::{Calendar, Tick};
+use crate::water;
 use crate::worldgen::{WorldGen, WorldGenParams};
 use crate::zoning::{ZoneType, Zoning};
 
@@ -260,10 +260,7 @@ impl TickReport {
 
     #[must_use]
     pub fn built(&self) -> u32 {
-        self.events
-            .iter()
-            .filter(|e| matches!(e, SimEvent::BuildingBuilt { .. }))
-            .count() as u32
+        self.events.iter().filter(|e| matches!(e, SimEvent::BuildingBuilt { .. })).count() as u32
     }
 }
 
@@ -381,25 +378,14 @@ impl World {
         // tick (plafond dur de 65 536 tuiles).
         let tiles = (width as usize) * (height as usize);
         let config = SimConfig {
-            land_value_budget_per_tick: config
-                .land_value_budget_per_tick
-                .max(tiles / 400)
-                .min(65_536),
-            population_budget_per_tick: config
-                .population_budget_per_tick
-                .max(tiles / 400)
-                .min(32_768),
+            land_value_budget_per_tick: config.land_value_budget_per_tick.max(tiles / 400).min(65_536),
+            population_budget_per_tick: config.population_budget_per_tick.max(tiles / 400).min(32_768),
             ..config
         };
         let zoning = Zoning::new(width, height);
         let land_value = LandValueLayer::new(width, height, config.land_value);
         let buildings = Buildings::new(terrain.tile_count());
-        let census = Census::recompute(
-            &buildings,
-            config.labor_participation,
-            Fixed::HALF,
-            config.happiness_smoothing,
-        );
+        let census = Census::recompute(&buildings, config.labor_participation, Fixed::HALF, config.happiness_smoothing);
         let demand = demand::compute(&census, &config.demand);
         let treasury = Treasury::new(&config.budget);
         let road_access = vec![false; terrain.tile_count()];
@@ -466,9 +452,7 @@ impl World {
     pub fn generated(config: SimConfig, seed: u64, params: WorldGenParams, width: u32, height: u32) -> Self {
         let tile = config.tile_size_m;
         let generator = WorldGen::new(params, i64::from(width) * i64::from(tile), i64::from(height) * i64::from(tile));
-        let terrain = generator
-            .terrain(width.max(1), height.max(1), tile)
-            .unwrap_or_else(|_| Terrain::flat(width.max(1), height.max(1)));
+        let terrain = generator.terrain(width.max(1), height.max(1), tile).unwrap_or_else(|_| Terrain::flat(width.max(1), height.max(1)));
         let mut world = Self::new(config, seed, terrain);
         world.worldgen = Some(generator);
         world.natural_water = world.natural_levels().unwrap_or_default();
@@ -644,7 +628,8 @@ impl World {
         if building.kind != BuildingKind::Factory || !building.complete {
             return 0;
         }
-        self.industrial_resource(building.tile).map_or(0, |(_, rich)| rich.mul(Fixed::from_int(building.capacity as i32)).raw() * ROYALTY_PER_JOB_CENTS / Fixed::ONE.raw())
+        self.industrial_resource(building.tile)
+            .map_or(0, |(_, rich)| rich.mul(Fixed::from_int(building.capacity as i32)).raw() * ROYALTY_PER_JOB_CENTS / Fixed::ONE.raw())
     }
 
     /// Meilleure ressource exploitable par l'industrie sur une tuile.
@@ -736,8 +721,7 @@ impl World {
         self.refresh_road_access();
 
         let land_value_budget = self.config.land_value_budget_per_tick;
-        self.land_value
-            .update(&self.zoning, &self.road_access, land_value_budget);
+        self.land_value.update(&self.zoning, &self.road_access, land_value_budget);
 
         self.step_flood();
         self.move_population();
@@ -749,12 +733,7 @@ impl World {
             self.walk_tiles = self.traffic.tile_walking(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
         }
 
-        self.census = Census::recompute(
-            &self.buildings,
-            self.config.labor_participation,
-            self.census.happiness,
-            self.config.happiness_smoothing,
-        );
+        self.census = Census::recompute(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing);
         self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
 
         self.tick = executed.next();
@@ -763,20 +742,11 @@ impl World {
         // que le premier règlement tombe après un mois complet de jeu.
         if self.calendar.is_month_start(self.tick) {
             let nature = self.nature_budget();
-            let report = self.treasury.settle_month(
-                &self.census,
-                self.roads.live_segments(),
-                self.buildings.live_count(),
-                nature,
-                &self.config.budget,
-            );
+            let report = self.treasury.settle_month(&self.census, self.roads.live_segments(), self.buildings.live_count(), nature, &self.config.budget);
             self.events.push(SimEvent::BudgetSettled { report });
         }
 
-        TickReport {
-            tick: executed,
-            events: std::mem::take(&mut self.events),
-        }
+        TickReport { tick: executed, events: std::mem::take(&mut self.events) }
     }
 
     // ---------------------------------------------------------- sous-systèmes
@@ -806,8 +776,7 @@ impl World {
                     if changed > 0 {
                         self.growth_candidates_dirty = true;
                     }
-                    self.events
-                        .push(SimEvent::ZoneRectApplied { rect, zone, changed });
+                    self.events.push(SimEvent::ZoneRectApplied { rect, zone, changed });
                 }
                 Command::BulldozeRect { rect } => {
                     let mut removed = 0u32;
@@ -820,19 +789,12 @@ impl World {
                         self.zoning.set(tile, ZoneType::Unzoned);
                     }
                     self.growth_candidates_dirty = true;
-                    self.events
-                        .push(SimEvent::BuildingsBulldozed { rect, removed });
+                    self.events.push(SimEvent::BuildingsBulldozed { rect, removed });
                 }
                 Command::BuildRoad { from, to, spec } => {
                     self.build_road(from, to, Point::default(), Point::default(), spec);
                 }
-                Command::BuildCurve {
-                    from,
-                    to,
-                    from_handle,
-                    to_handle,
-                    spec,
-                } => self.build_road(from, to, from_handle, to_handle, spec),
+                Command::BuildCurve { from, to, from_handle, to_handle, spec } => self.build_road(from, to, from_handle, to_handle, spec),
                 Command::BuildRoundabout { center, radius_m, spec } => {
                     self.build_roundabout(center, radius_m, spec);
                 }
@@ -1153,10 +1115,7 @@ impl World {
 
     fn build_roundabout(&mut self, center: Point, radius_m: Fixed, spec: RoadSpec) {
         let reach = Point::new(radius_m, radius_m);
-        let corners = [
-            Point::new(center.x - reach.x, center.y - reach.y),
-            Point::new(center.x + reach.x, center.y + reach.y),
-        ];
+        let corners = [Point::new(center.x - reach.x, center.y - reach.y), Point::new(center.x + reach.x, center.y + reach.y)];
         if !corners.iter().all(|p| self.point_in_bounds(*p)) {
             self.events.push(SimEvent::CommandRejected { error: CommandError::OutOfBounds });
             return;
@@ -1206,18 +1165,9 @@ impl World {
         self.events.push(SimEvent::RoadsOpened { count });
     }
 
-    fn build_road(
-        &mut self,
-        from: Point,
-        to: Point,
-        from_handle: Point,
-        to_handle: Point,
-        spec: RoadSpec,
-    ) {
+    fn build_road(&mut self, from: Point, to: Point, from_handle: Point, to_handle: Point, spec: RoadSpec) {
         if !self.point_in_bounds(from) || !self.point_in_bounds(to) {
-            self.events.push(SimEvent::CommandRejected {
-                error: CommandError::OutOfBounds,
-            });
+            self.events.push(SimEvent::CommandRejected { error: CommandError::OutOfBounds });
             return;
         }
         let mut samples = Vec::new();
@@ -1317,12 +1267,7 @@ impl World {
             let piece = match (self.roads.node(n0).map(|n| n.pos), self.roads.node(n1).map(|n| n.pos)) {
                 (Some(q0), Some(q1)) => {
                     let (d0, d1) = (Point::new(q0.x - piece.p0.x, q0.y - piece.p0.y), Point::new(q1.x - piece.p1.x, q1.y - piece.p1.y));
-                    BezierCubic {
-                        p0: q0,
-                        c0: Point::new(piece.c0.x + d0.x, piece.c0.y + d0.y),
-                        c1: Point::new(piece.c1.x + d1.x, piece.c1.y + d1.y),
-                        p1: q1,
-                    }
+                    BezierCubic { p0: q0, c0: Point::new(piece.c0.x + d0.x, piece.c0.y + d0.y), c1: Point::new(piece.c1.x + d1.x, piece.c1.y + d1.y), p1: q1 }
                 }
                 _ => piece,
             };
@@ -1403,13 +1348,7 @@ impl World {
             return;
         }
         let (width, height) = (self.zoning.width(), self.zoning.height());
-        self.road_access = self.roads.rasterize_access(
-            width,
-            height,
-            self.config.road_access_radius_tiles,
-            self.config.tile_size_m,
-            self.tick,
-        );
+        self.road_access = self.roads.rasterize_access(width, height, self.config.road_access_radius_tiles, self.config.tile_size_m, self.tick);
         self.lots = crate::lots::LotLayer::build(&self.roads, width, height, self.config.tile_size_m);
         self.road_access_dirty = false;
         self.growth_candidates_dirty = true;
@@ -1455,23 +1394,12 @@ impl World {
         if (vacating && totals.population == 0) || (!vacating && vacant_people == 0) {
             return;
         }
-        let fill = self
-            .config
-            .migration_fill_rate
-            .mul(Fixed::from_int(vacant_people as i32))
-            .ceil_to_int()
-            .max(0) as u32;
+        let fill = self.config.migration_fill_rate.mul(Fixed::from_int(vacant_people as i32)).ceil_to_int().max(0) as u32;
         let inflow_cap = fill.max(self.config.max_inflow_per_tick);
-        let per_tick = if vacating {
-            self.config.max_outflow_per_tick
-        } else {
-            inflow_cap
-        };
+        let per_tick = if vacating { self.config.max_outflow_per_tick } else { inflow_cap };
 
         let requested = rate.mul(Fixed::from_int(per_tick as i32)).ceil_to_int();
-        let mut remaining = requested
-            .clamp(0, self.config.population_budget_per_tick as i32)
-            .min(household_count as i32) as u32;
+        let mut remaining = requested.clamp(0, self.config.population_budget_per_tick as i32).min(household_count as i32) as u32;
         if remaining == 0 {
             return;
         }
@@ -1529,12 +1457,9 @@ impl World {
             // On ne bâtit que sur une tuile qui porte une parcelle (alignée
             // sur sa route).
             // Desservie par sa propre route, une fois celle-ci ouverte.
-            let served = self.lots.at(tile).is_some_and(|lot| !self.lot_under_service(lot) && self.roads.segment(lot.segment).is_some_and(|s| s.is_open(self.tick)));
-            if self.buildings.at(tile).is_none()
-                && served
-                && self.terrain.is_buildable(tile, self.config.max_slope_cm)
-                && self.dam_at(tile).is_none()
-            {
+            let served =
+                self.lots.at(tile).is_some_and(|lot| !self.lot_under_service(lot) && self.roads.segment(lot.segment).is_some_and(|s| s.is_open(self.tick)));
+            if self.buildings.at(tile).is_none() && served && self.terrain.is_buildable(tile, self.config.max_slope_cm) && self.dam_at(tile).is_none() {
                 self.growth_candidates[zone_index].push(index as u32);
             }
         }
@@ -1557,11 +1482,7 @@ impl World {
             if demand <= threshold {
                 continue;
             }
-            let excess = if span.is_zero() {
-                Fixed::ONE
-            } else {
-                (demand - threshold).div(span).clamp01()
-            };
+            let excess = if span.is_zero() { Fixed::ONE } else { (demand - threshold).div(span).clamp01() };
             let Some(kind) = BuildingKind::from_zone(zone) else {
                 continue;
             };
@@ -1602,12 +1523,7 @@ impl World {
                 };
                 if let Some(id) = spawned_id {
                     self.buildings.set_wealth(id, wealth_for(land_value));
-                    self.events.push(SimEvent::BuildingBuilt {
-                        id,
-                        tile,
-                        kind,
-                        capacity,
-                    });
+                    self.events.push(SimEvent::BuildingBuilt { id, tile, kind, capacity });
                     spawned += 1;
                 }
             }
@@ -1669,11 +1585,7 @@ impl World {
             Overlay::LandValue => Some(self.land_value.get(tile)),
             Overlay::Traffic => self.traffic_tiles.get(tile).copied(),
             Overlay::Pedestrians => self.walk_tiles.get(tile).copied(),
-            Overlay::RoadAccess => Some(if self.road_access.get(tile.index()).copied().unwrap_or(false) {
-                Fixed::ONE
-            } else {
-                Fixed::ZERO
-            }),
+            Overlay::RoadAccess => Some(if self.road_access.get(tile.index()).copied().unwrap_or(false) { Fixed::ONE } else { Fixed::ZERO }),
             // Profondeur à la pire crue : pleine échelle à 1,5 m.
             Overlay::FloodRisk => {
                 let ground = *self.water_ground.get(tile.index())?;
@@ -1704,11 +1616,7 @@ impl World {
 /// démarrer, réactive une fois dense, bornée en coût de tick.
 #[must_use]
 pub fn growth_quota(excess: Fixed, stock: u32, config: &SimConfig) -> u32 {
-    let base = config
-        .growth_rate_of_stock
-        .mul(Fixed::from_int(stock as i32))
-        .ceil_to_int()
-        .max(config.growth_min_per_tick_per_zone as i32);
+    let base = config.growth_rate_of_stock.mul(Fixed::from_int(stock as i32)).ceil_to_int().max(config.growth_min_per_tick_per_zone as i32);
     let quota = excess.mul(Fixed::from_int(base)).ceil_to_int().max(0);
     (quota as u32).min(config.growth_max_per_tick_per_zone)
 }
@@ -1905,10 +1813,7 @@ mod tests {
         assert_eq!(growth_quota(Fixed::ONE, 3_000, &c), 30);
         // Le plafond mord dès ~6 400 bâtiments par zone (1 % = 64).
         assert_eq!(growth_quota(Fixed::ONE, 10_000, &c), 64);
-        assert_eq!(
-            growth_quota(Fixed::ONE, 1_000_000, &c),
-            c.growth_max_per_tick_per_zone
-        );
+        assert_eq!(growth_quota(Fixed::ONE, 1_000_000, &c), c.growth_max_per_tick_per_zone);
         // Sans excès de demande, rien ne se construit.
         assert_eq!(growth_quota(Fixed::ZERO, 10_000, &c), 0);
     }
@@ -1928,22 +1833,11 @@ mod tests {
     fn populated_world() -> World {
         let mut world = World::new(config(), 1, Terrain::flat(24, 24));
         let m = |t: i32| Fixed::from_int(t * crate::TILE_SIZE_M + crate::TILE_SIZE_M / 2);
-        world.queue(Command::BuildRoad {
-            from: Point::new(m(1), m(10)),
-            to: Point::new(m(22), m(10)),
-            spec: crate::road::RoadSpec::TWO_WAY,
-        });
+        world.queue(Command::BuildRoad { from: Point::new(m(1), m(10)), to: Point::new(m(22), m(10)), spec: crate::road::RoadSpec::TWO_WAY });
         // Un seul rang de parcelles de chaque côté : logements au nord,
         // commerces et industrie côte à côte au sud.
-        for (x0, x1, rows, zone) in [
-            (2, 21, (11, 12), ZoneType::Residential),
-            (2, 11, (9, 9), ZoneType::Commercial),
-            (12, 21, (9, 9), ZoneType::Industrial),
-        ] {
-            world.queue(Command::ZoneRect {
-                rect: Rect::new(x0, rows.0, x1, rows.1),
-                zone,
-            });
+        for (x0, x1, rows, zone) in [(2, 21, (11, 12), ZoneType::Residential), (2, 11, (9, 9), ZoneType::Commercial), (12, 21, (9, 9), ZoneType::Industrial)] {
+            world.queue(Command::ZoneRect { rect: Rect::new(x0, rows.0, x1, rows.1), zone });
         }
         for _ in 0..1_500 {
             world.tick();
@@ -1962,11 +1856,7 @@ mod tests {
         for _ in 0..20 {
             world.tick();
         }
-        assert!(
-            world.census().population < before,
-            "faillite sans effet : {before} -> {}",
-            world.census().population
-        );
+        assert!(world.census().population < before, "faillite sans effet : {before} -> {}", world.census().population);
     }
 
     #[test]
@@ -1976,18 +1866,12 @@ mod tests {
         // en bout de liste et `grow` s'arrête en O(1) au lieu de balayer la carte.
         let residential = ZoneType::Residential.developable_index().unwrap();
         assert!(world.demand.residential > world.config.growth_threshold);
-        assert_eq!(
-            world.growth_cursor[residential],
-            world.growth_candidates[residential].len()
-        );
+        assert_eq!(world.growth_cursor[residential], world.growth_candidates[residential].len());
         assert!(!world.growth_candidates_dirty);
         for _ in 0..50 {
             world.tick();
         }
-        assert_eq!(
-            world.growth_cursor[residential],
-            world.growth_candidates[residential].len()
-        );
+        assert_eq!(world.growth_cursor[residential], world.growth_candidates[residential].len());
     }
 
     #[test]

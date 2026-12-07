@@ -85,11 +85,7 @@ impl FixedStepClock {
     #[must_use]
     pub fn from_hz(hz: u32) -> Self {
         assert!(hz > 0, "FixedStepClock: frequence nulle");
-        Self {
-            step_ns: 1_000_000_000 / u64::from(hz),
-            accumulator_ns: 0,
-            max_catch_up: 5,
-        }
+        Self { step_ns: 1_000_000_000 / u64::from(hz), accumulator_ns: 0, max_catch_up: 5 }
     }
 
     /// Nombre maximal de ticks rattrapables dans une même frame.
@@ -131,9 +127,7 @@ impl FixedStepClock {
             ticks = self.max_catch_up;
             // On jette aussi le temps correspondant, sinon la dette revient
             // indéfiniment et la simulation ne rattrape jamais.
-            self.accumulator_ns = self
-                .accumulator_ns
-                .saturating_sub(u64::from(dropped) * self.step_ns);
+            self.accumulator_ns = self.accumulator_ns.saturating_sub(u64::from(dropped) * self.step_ns);
         }
         self.accumulator_ns -= u64::from(ticks) * self.step_ns;
 
@@ -165,10 +159,7 @@ impl Calendar {
     pub fn new(ticks_per_day: u64, days_per_month: u64) -> Self {
         assert!(ticks_per_day > 0, "Calendar: jour de 0 tick");
         assert!(days_per_month > 0, "Calendar: mois de 0 jour");
-        Self {
-            ticks_per_day,
-            days_per_month,
-        }
+        Self { ticks_per_day, days_per_month }
     }
 
     #[must_use]

@@ -23,13 +23,13 @@
 //! cmd 0 road 1234 5678 9012 3456 0 0 0 0 1 1 50 1
 //! ```
 
-use crate::service::ServiceKind;
 use crate::command::{Command, Rect};
 use crate::fixed::Fixed;
 use crate::ids::SegmentId;
-use crate::road::{Point, RoadClass, RoadSpec};
 use crate::paint::{PaintStroke, Surface};
-use crate::terraform::{BrushKind, TerrainStroke, MAX_STROKE_POINTS};
+use crate::road::{Point, RoadClass, RoadSpec};
+use crate::service::ServiceKind;
+use crate::terraform::{BrushKind, MAX_STROKE_POINTS, TerrainStroke};
 use crate::zoning::ZoneType;
 
 /// Version du format de sauvegarde. La version 1 n'a pas de ligne `rules` :
@@ -161,9 +161,7 @@ pub fn encode(command: &Command) -> String {
     match command {
         Command::ZoneRect { rect: r, zone } => join("zone", &[&rect(r)[..], &[i64::from(zone_index(*zone))]].concat()),
         Command::BulldozeRect { rect: r } => join("bulldoze", &rect(r)),
-        Command::BuildRoad { from, to, spec } => {
-            join("road", &[&point_fields(*from)[..], &point_fields(*to)[..], &spec_fields(*spec)[..]].concat())
-        }
+        Command::BuildRoad { from, to, spec } => join("road", &[&point_fields(*from)[..], &point_fields(*to)[..], &spec_fields(*spec)[..]].concat()),
         Command::BuildCurve { from, to, from_handle, to_handle, spec } => join(
             "curve",
             &[&point_fields(*from)[..], &point_fields(*to)[..], &point_fields(*from_handle)[..], &point_fields(*to_handle)[..], &spec_fields(*spec)[..]]
@@ -173,9 +171,7 @@ pub fn encode(command: &Command) -> String {
             join("roundabout", &[&point_fields(*center)[..], &[radius_m.raw()], &spec_fields(*spec)[..]].concat())
         }
         Command::BulldozeRoad { segment } => join("bulldoze-road", &[i64::from(segment.raw())]),
-        Command::SetTaxes { residential_percent, business_percent } => {
-            join("taxes", &[i64::from(*residential_percent), i64::from(*business_percent)])
-        }
+        Command::SetTaxes { residential_percent, business_percent } => join("taxes", &[i64::from(*residential_percent), i64::from(*business_percent)]),
         Command::Terraform { stroke } => {
             let kind = BrushKind::ALL.iter().position(|k| *k == stroke.kind).unwrap_or(0) as i64;
             let points: Vec<i64> = stroke.points.iter().flat_map(|p| point_fields(*p)).collect();
@@ -233,13 +229,7 @@ pub fn decode(text: &str) -> Result<Command, String> {
         }
         "curve" => {
             need(12)?;
-            Command::BuildCurve {
-                from: point(&f[0..2]),
-                to: point(&f[2..4]),
-                from_handle: point(&f[4..6]),
-                to_handle: point(&f[6..8]),
-                spec: spec(&f[8..12])?,
-            }
+            Command::BuildCurve { from: point(&f[0..2]), to: point(&f[2..4]), from_handle: point(&f[4..6]), to_handle: point(&f[6..8]), spec: spec(&f[8..12])? }
         }
         "roundabout" => {
             need(7)?;

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use sim_core::{BuildingKind, ConstructionStage, TileId, World};
 
 use crate::nature::ground_altitude_m;
-use crate::urban::{lot_for, neighbour_lot, tile_hash, Lot, RoadIndex, Site, CITY_CHUNK_TILES};
+use crate::urban::{CITY_CHUNK_TILES, Lot, RoadIndex, Site, lot_for, neighbour_lot, tile_hash};
 
 /// Vide maximal entre la parcelle et le trottoir de la rue latérale (m).
 const MAX_GAP_M: f32 = 10.0;
@@ -151,9 +151,7 @@ impl CornerLayer {
                     })
                     .filter_map(|o| {
                         let [r, f] = frame.local(plan(o.center));
-                        let aligned = (r * side - (edge - o.depth.to_f32() * 0.5))
-                            .abs()
-                            < MAX_SKEW_M;
+                        let aligned = (r * side - (edge - o.depth.to_f32() * 0.5)).abs() < MAX_SKEW_M;
                         (aligned && f < -hd).then_some((f, o))
                     })
                     .collect();

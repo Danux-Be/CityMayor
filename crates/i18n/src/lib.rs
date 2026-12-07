@@ -111,10 +111,7 @@ pub struct Localizer {
 
 impl fmt::Debug for Localizer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Localizer")
-            .field("language", &self.language)
-            .field("keys", &self.keys.len())
-            .finish_non_exhaustive()
+        f.debug_struct("Localizer").field("language", &self.language).field("keys", &self.keys.len()).finish_non_exhaustive()
     }
 }
 
@@ -228,9 +225,8 @@ fn build_bundle(language: &str, files: impl IntoIterator<Item = (String, String)
     bundle.set_use_isolating(false);
     let mut keys = BTreeSet::new();
     for (name, text) in files {
-        let resource = FluentResource::try_new(text).map_err(|(_, errors)| {
-            I18nError::Syntax(name.clone(), errors.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join("; "))
-        })?;
+        let resource = FluentResource::try_new(text)
+            .map_err(|(_, errors)| I18nError::Syntax(name.clone(), errors.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join("; ")))?;
         for entry in resource.entries() {
             if let fluent_syntax::ast::Entry::Message(message) = entry {
                 keys.insert(message.id.name.to_owned());
@@ -261,10 +257,7 @@ mod tests {
         let en = Localizer::english();
         assert_eq!(en.text("app-title"), "CityMayor");
         assert_eq!(en.format("unit-inhabitants", &[("count", 1.into()), ("formatted", "1".into())]), "1 inhabitant");
-        assert_eq!(
-            en.format("unit-inhabitants", &[("count", 1250.into()), ("formatted", "1,250".into())]),
-            "1,250 inhabitants"
-        );
+        assert_eq!(en.format("unit-inhabitants", &[("count", 1250.into()), ("formatted", "1,250".into())]), "1,250 inhabitants");
     }
 
     #[test]
