@@ -56,6 +56,10 @@ pub struct BudgetBreakdown {
     pub snow_clearing_cents: i64,
     /// Entretien des services (centrales).
     pub service_upkeep_cents: i64,
+    /// Électricité vendue à l'extérieur.
+    pub power_sales_cents: i64,
+    /// Électricité achetée à l'extérieur.
+    pub power_purchases_cents: i64,
     /// Travaux déjà payés dans le mois (terrassement), remboursements déduits.
     pub works_cents: i64,
 }
@@ -67,12 +71,14 @@ pub struct NatureBudget {
     pub resource_income_cents: i64,
     pub snow_clearing_cents: i64,
     pub service_upkeep_cents: i64,
+    pub power_sales_cents: i64,
+    pub power_purchases_cents: i64,
 }
 
 impl BudgetBreakdown {
     #[must_use]
     pub const fn income_cents(&self) -> i64 {
-        self.residential_tax_cents.saturating_add(self.business_tax_cents).saturating_add(self.resource_income_cents)
+        self.residential_tax_cents.saturating_add(self.business_tax_cents).saturating_add(self.resource_income_cents).saturating_add(self.power_sales_cents)
     }
 
     #[must_use]
@@ -81,6 +87,7 @@ impl BudgetBreakdown {
             .saturating_add(self.building_upkeep_cents)
             .saturating_add(self.snow_clearing_cents)
             .saturating_add(self.service_upkeep_cents)
+            .saturating_add(self.power_purchases_cents)
             .saturating_add(self.works_cents)
     }
 
@@ -151,6 +158,8 @@ impl Treasury {
             resource_income_cents: nature.resource_income_cents,
             snow_clearing_cents: nature.snow_clearing_cents,
             service_upkeep_cents: nature.service_upkeep_cents,
+            power_sales_cents: nature.power_sales_cents,
+            power_purchases_cents: nature.power_purchases_cents,
             works_cents: self.works_cents,
         }
     }
@@ -232,7 +241,7 @@ mod tests {
     #[test]
     fn nature_adds_to_both_sides_of_the_budget() {
         let params = BudgetParams::default();
-        let nature = NatureBudget { resource_income_cents: 900, snow_clearing_cents: 200, service_upkeep_cents: 300 };
+        let nature = NatureBudget { resource_income_cents: 900, snow_clearing_cents: 200, service_upkeep_cents: 300, ..NatureBudget::default() };
         let b = Treasury::new(&params).estimate(&Census::default(), 0, 0, nature, &params);
         assert_eq!((b.income_cents(), b.expenses_cents(), b.net_cents()), (900, 500, 400));
     }

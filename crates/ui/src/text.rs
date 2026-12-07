@@ -112,6 +112,8 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         }
         SimEvent::ServiceRemoved { kind } => loc.format("event-service-removed", &[("name", Arg::from(loc.text(kind.message_key())))]),
         SimEvent::DamRemoved => loc.text("event-dam-removed"),
+        SimEvent::PowerLineBuilt { cost_cents } => loc.format("event-power-line-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::PowerLineRemoved => loc.text("event-power-line-removed"),
         SimEvent::Undone { refund_cents } => loc.format("event-undone", &[("refund", Arg::from(money(loc, *refund_cents)))]),
         SimEvent::RoadsOpened { count } => loc.format("event-roads-opened", &[("count", Arg::from(*count))]),
         #[allow(unreachable_patterns)]

@@ -46,6 +46,7 @@ tool-bulldoze = Bulldoze
 tool-land = Land
 tool-paint = Paint
 tool-dam = Dam
+tool-power-line = Power line
 tool-services = Services
 tool-terrain = Terrain
 terrain-raise = Raise
@@ -89,9 +90,16 @@ service-details = { $name } · { $width } × { $depth } m
 service-button = { $name } · { $cost }
 tool-hint-dam-start = Click one bank of a river, high above the water.
 tool-hint-dam-end = Click the opposite bank.
+tool-hint-line-start = Click a power plant, a transformer station, a battery or the map edge.
+tool-hint-line-end = Click where the next pylon goes; right-click to finish.
 dam-details = Lake { $area } ha, +{ $rise } m
     Cost: { $cost }
     Floods −{ $cut } %
+line-details = Power line { $length } m · { $cost }
+    { $from } → { $to }
+line-end-outside = outside connection
+line-end-line = existing line
+line-end-free = nothing (connect it to a plant, a transformer, a battery or the map edge)
 tool-hint-terrain = Hold to shape the ground. Right-click to cancel.
 tool-hint-level = Hold to bring the ground to the height where you started.
 tool-hint-slope-start = Press where the slope starts, then drag.
@@ -113,6 +121,8 @@ budget-building-upkeep = Building upkeep
 budget-resources = Resource royalties
 budget-snow = Snow clearing
 budget-services = Power and water upkeep
+budget-power-sales = Electricity sold
+budget-power-purchases = Electricity bought
 budget-works = Works and land
 budget-net = Balance
 budget-last-month = Last month

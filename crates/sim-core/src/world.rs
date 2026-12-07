@@ -42,6 +42,7 @@ use crate::terraform::{TerraformError, TerrainPlan};
 use crate::terrain::Terrain;
 use crate::territory::Territory;
 use crate::time::{Calendar, Tick};
+use crate::transmission::PowerLine;
 use crate::water;
 use crate::worldgen::{WorldGen, WorldGenParams};
 use crate::zoning::{ZoneType, Zoning};
@@ -243,6 +244,10 @@ pub enum SimEvent {
         cost_cents: i64,
     },
     DamRemoved,
+    PowerLineBuilt {
+        cost_cents: i64,
+    },
+    PowerLineRemoved,
     ServiceBuilt {
         kind: ServiceKind,
         cost_cents: i64,
@@ -304,6 +309,8 @@ pub struct World {
     next_dam: u32,
     services: Vec<Service>,
     next_service: u32,
+    power_lines: Vec<PowerLine>,
+    next_power_line: u32,
     /// Tuiles couvertes par un service.
     service_tiles: HashSet<u32>,
     /// Change quand la surface de l'eau change.
@@ -391,7 +398,10 @@ pub struct World {
 /// 6. Pollution : air (sous le vent, lavé par la pluie), sol (cumulé chaque
 ///    mois) et bruit ; le bonheur et la valeur foncière baissent avec
 ///    l'exposition ; un sol pollué gâte les terres fertiles et la nappe.
-pub const RULES: u32 = 6;
+/// 7. Haute tension : lignes posées à la main entre quartiers, centrales et
+///    bord de la carte ; postes de transformation bornés ; batteries ; achat
+///    et vente d'électricité à l'extérieur.
+pub const RULES: u32 = 7;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -401,6 +411,10 @@ pub const WATER_RULES: u32 = 5;
 
 /// Première version des règles où la pollution compte.
 pub const POLLUTION_RULES: u32 = 6;
+
+/// Première version des règles où la haute tension, les batteries et les
+/// échanges avec l'extérieur comptent.
+pub const TRANSMISSION_RULES: u32 = 7;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -445,6 +459,8 @@ impl World {
             dams: Vec::new(),
             services: Vec::new(),
             next_service: 0,
+            power_lines: Vec::new(),
+            next_power_line: 0,
             service_tiles: HashSet::new(),
             next_dam: 0,
             water_revision: 0,
@@ -662,8 +678,18 @@ impl World {
         let resource_income_cents = self.resources.as_ref().map_or(0, |_| self.buildings.iter().map(|(_, b)| self.royalty_cents(b)).sum());
         let power_upkeep: i64 = if self.rules >= POWER_RULES { self.services.iter().map(|s| s.kind.upkeep_cents()).sum() } else { 0 };
         let water_upkeep: i64 = if self.rules >= WATER_RULES { self.services.iter().map(|s| s.kind.water_upkeep_cents()).sum() } else { 0 };
-        let service_upkeep_cents = power_upkeep + water_upkeep;
-        NatureBudget { resource_income_cents, snow_clearing_cents, service_upkeep_cents }
+        let line_upkeep: i64 = if self.rules >= TRANSMISSION_RULES { self.power_lines.iter().map(PowerLine::upkeep_cents).sum() } else { 0 };
+        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep;
+        // Échanges : puissance moyenne du mois, au prix d'un mois entier.
+        let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
+        let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
+        NatureBudget {
+            resource_income_cents,
+            snow_clearing_cents,
+            service_upkeep_cents,
+            power_sales_cents: price(sold_kw, crate::transmission::EXPORT_CENTS_PER_MW_MONTH),
+            power_purchases_cents: price(bought_kw, crate::transmission::IMPORT_CENTS_PER_MW_MONTH),
+        }
     }
 
     /// Redevance mensuelle d'un bâtiment : une usine livrée, sur un gisement.
@@ -825,6 +851,7 @@ impl World {
         if self.calendar.is_month_start(self.tick) {
             let nature = self.nature_budget();
             let report = self.treasury.settle_month(&self.census, self.roads.live_segments(), self.buildings.live_count(), nature, &self.config.budget);
+            self.power.reset_ledger();
             self.events.push(SimEvent::BudgetSettled { report });
         }
 
@@ -912,6 +939,22 @@ impl World {
                 Command::RemoveDam { id } => self.remove_dam(id),
                 Command::BuildService { kind, at } => self.build_service(kind, at),
                 Command::RemoveService { id } => self.remove_service(id),
+                Command::BuildPowerLine { from, to } => match self.plan_power_line(from, to) {
+                    Ok(line) => {
+                        self.treasury.pay_works(line.cost_cents);
+                        self.power_lines.push(PowerLine { id: self.next_power_line, ..line });
+                        self.next_power_line += 1;
+                        self.events.push(SimEvent::PowerLineBuilt { cost_cents: line.cost_cents });
+                    }
+                    Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::PowerLine(error) }),
+                },
+                Command::RemovePowerLine { id } => {
+                    let count = self.power_lines.len();
+                    self.power_lines.retain(|l| l.id != id);
+                    if self.power_lines.len() < count {
+                        self.events.push(SimEvent::PowerLineRemoved);
+                    }
+                }
                 Command::Undo => self.undo(),
                 Command::SetTaxes { residential_percent, business_percent } => {
                     self.treasury.set_tax_percent(residential_percent, business_percent);
@@ -1005,6 +1048,64 @@ impl World {
         self.rules >= POWER_RULES && self.config.power_required
     }
 
+    /// Haute tension, batteries et échanges comptent-ils ?
+    fn transmission_on(&self) -> bool {
+        self.power_on() && self.rules >= TRANSMISSION_RULES
+    }
+
+    /// Taille de la carte (m).
+    fn map_size(&self) -> (Fixed, Fixed) {
+        let size = self.config.tile_size_m;
+        (Fixed::from_int(self.zoning.width() as i32 * size), Fixed::from_int(self.zoning.height() as i32 * size))
+    }
+
+    /// Lignes haute tension posées.
+    #[must_use]
+    pub fn power_lines(&self) -> &[PowerLine] {
+        &self.power_lines
+    }
+
+    /// Ligne que donnerait un tracé : extrémités soudées au bout d'une ligne
+    /// proche ou ramenées au bord de la carte, longueur et prix vérifiés.
+    ///
+    /// # Errors
+    /// Hors de la carte, trop courte ou trop longue, fonds insuffisants.
+    pub fn plan_power_line(&self, from: Point, to: Point) -> Result<PowerLine, crate::transmission::LineError> {
+        use crate::transmission::{LINE_COST_CENTS_PER_M, LINE_SNAP_M, LineError, MAX_LINE_M, MIN_LINE_M, to_edge};
+        if !self.point_in_bounds(from) || !self.point_in_bounds(to) {
+            return Err(LineError::OutOfBounds);
+        }
+        let snap = Fixed::from_int(LINE_SNAP_M);
+        let size = self.map_size();
+        let settle = |p: Point| {
+            self.power_lines
+                .iter()
+                .flat_map(|l| [l.from, l.to])
+                .map(|q| (q.distance_squared(p), q))
+                .filter(|(d, _)| *d <= snap.mul(snap))
+                .min_by_key(|(d, _)| *d)
+                .map_or_else(|| to_edge(p, size), |(_, q)| q)
+        };
+        let (from, to) = (settle(from), settle(to));
+        let line = PowerLine { id: 0, from, to, cost_cents: 0 };
+        let length = line.length_m();
+        if !(MIN_LINE_M..=MAX_LINE_M).contains(&length) {
+            return Err(LineError::Length);
+        }
+        let cost_cents = i64::from(length) * LINE_COST_CENTS_PER_M;
+        if cost_cents > self.treasury.funds_cents {
+            return Err(LineError::InsufficientFunds);
+        }
+        Ok(PowerLine { cost_cents, ..line })
+    }
+
+    /// À quoi s'accroche une extrémité de ligne.
+    #[must_use]
+    pub fn line_end(&self, p: Point) -> crate::transmission::LineEnd {
+        use crate::transmission::{LineEnd, on_edge, service_under};
+        if on_edge(p, self.map_size()) { LineEnd::Outside } else { service_under(&self.services, p).map_or(LineEnd::Free, LineEnd::Service) }
+    }
+
     /// Bilan électrique, quand il est dû. Renvoie la part des habitants sans
     /// courant (nulle avant les règles [`POWER_RULES`]).
     fn step_power(&mut self) -> Fixed {
@@ -1013,6 +1114,7 @@ impl World {
         }
         if self.power.due(self.tick) {
             let ticks_per_hour = (self.config.ticks_per_day / 24).max(1);
+            let networks = self.transmission_on().then(|| crate::transmission::networks(&self.power_lines, &self.services, self.map_size()));
             let input = crate::power::PowerInputs {
                 roads: &self.roads,
                 lots: &self.lots,
@@ -1021,6 +1123,8 @@ impl World {
                 now: self.tick,
                 hour: self.calendar.hour_of_day(self.tick),
                 hour_index: self.tick.raw() / ticks_per_hour,
+                transmission: networks.as_deref(),
+                ticks_per_hour,
             };
             self.power.update(&input);
         }
@@ -2320,6 +2424,163 @@ mod tests {
     /// Rue de 64 × 48 tuiles, logements au sud ; pollution seule (courant et
     /// eau offerts). `kinds` : services posés au nord de la rue, à leur
     /// colonne.
+    /// Deux quartiers que les routes ne relient pas : à l'ouest, une rue
+    /// (et ce qu'on y pose) ; à l'est, une rue bordée de logements.
+    fn two_quarters(rules: u32, west: &[(ServiceKind, i32)], east: &[(ServiceKind, i32)]) -> World {
+        let mut config = config();
+        config.budget.start_funds_cents = 1_000_000_000;
+        let mut world = World::new(config, 11, Terrain::flat(96, 48));
+        world.set_rules(rules);
+        world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(34, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::BuildRoad { from: tile_point(50, 20), to: tile_point(92, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::ZoneRect { rect: Rect::new(54, 21, 88, 24), zone: ZoneType::Residential });
+        world.tick();
+        for (kind, x) in west.iter().chain(east) {
+            world.queue(Command::BuildService { kind: *kind, at: tile_point(*x, 16) });
+            world.tick();
+        }
+        assert_eq!(world.services().len(), west.len() + east.len(), "services non posés");
+        world
+    }
+
+    fn line(world: &mut World, from: Point, to: Point) {
+        let before = world.power_lines().len();
+        world.queue(Command::BuildPowerLine { from, to });
+        world.tick();
+        assert_eq!(world.power_lines().len(), before + 1, "ligne refusée : {:?}", world.plan_power_line(from, to));
+    }
+
+    fn center(world: &World, i: usize) -> Point {
+        world.services()[i].plot.center
+    }
+
+    #[test]
+    fn a_line_carries_a_far_plant_to_a_quarter_through_its_transformer() {
+        let gas = [(ServiceKind::GasPlant, 12)];
+        let transformer = [(ServiceKind::TransformerStation, 70)];
+        let mut cut = two_quarters(RULES, &gas, &transformer);
+        let mut linked = two_quarters(RULES, &gas, &transformer);
+        let (a, b) = (center(&linked, 0), center(&linked, 1));
+        line(&mut linked, a, b);
+        live(&mut cut, 3_000);
+        live(&mut linked, 3_000);
+        // Sans ligne, l'est reste dans le noir (les premiers arrivés y
+        // restent, personne ne les rejoint).
+        let dark = cut.power().unwrap();
+        assert!(dark.unpowered_residents > 0 && dark.served_kw == 0);
+        assert!(linked.census().population > 0 && linked.power().unwrap().served_kw > 0);
+        let grid = linked.power().unwrap();
+        assert_eq!(grid.unpowered_residents, 0);
+        assert!(grid.import_kw == 0 && grid.export_kw == 0);
+        // La ligne se paie et s'entretient.
+        assert!(linked.nature_budget().service_upkeep_cents > cut.nature_budget().service_upkeep_cents);
+    }
+
+    #[test]
+    fn a_transformer_caps_what_reaches_the_streets() {
+        // Une centrale nucléaire à l'ouest, mais un seul transformateur.
+        let mut world = two_quarters(RULES, &[(ServiceKind::NuclearPlant, 14)], &[(ServiceKind::TransformerStation, 70)]);
+        let (a, b) = (center(&world, 0), center(&world, 1));
+        line(&mut world, a, b);
+        // Un quartier de 100 MW de besoins, artificiellement.
+        let need = u64::from(crate::transmission::TRANSFORMER_KW) + 40_000;
+        let mut net = std::collections::BTreeMap::from([(0u32, -(need as i64)), (1u32, 400_000i64)]);
+        let mut flow = std::collections::BTreeMap::new();
+        let networks = vec![crate::transmission::HvNetwork { services: vec![0, 1], outside: 0 }];
+        let input = crate::power::PowerInputs {
+            roads: &world.roads,
+            lots: &world.lots,
+            buildings: &world.buildings,
+            services: &world.services,
+            now: world.tick,
+            hour: 12,
+            hour_index: 0,
+            transmission: Some(&networks),
+            ticks_per_hour: 100,
+        };
+        let mut grid = world.power.clone();
+        // Parties : transformateur (indice 1) en 0, centrale (indice 0) en 1.
+        grid.balance(&input, &networks, &[Some(1), Some(0)], &[400_000, 0], &mut net, &mut flow);
+        assert_eq!(flow[&0], i64::from(crate::transmission::TRANSFORMER_KW));
+        assert_eq!(net[&0], -40_000, "le reste manque : le transformateur est plein");
+    }
+
+    #[test]
+    fn a_line_off_the_map_buys_what_is_missing_and_sells_what_is_left() {
+        // L'est n'a pas de centrale : il achète.
+        let mut buyer = two_quarters(RULES, &[], &[(ServiceKind::TransformerStation, 70)]);
+        let b = center(&buyer, 0);
+        line(&mut buyer, b, tile_point(95, 16));
+        assert_eq!(buyer.power_lines()[0].to.x, Fixed::from_int(96 * 8), "extrémité ramenée au bord");
+        let month = buyer.config.ticks_per_day * buyer.config.days_per_month;
+        live(&mut buyer, month as u32 / 2);
+        let grid = buyer.power().unwrap();
+        assert!(buyer.census().population > 0 && grid.unpowered_residents == 0);
+        assert!(grid.import_kw > 0 && grid.export_kw == 0);
+        assert!(buyer.nature_budget().power_purchases_cents > 0);
+        // L'ouest n'a qu'une centrale : il vend tout.
+        let mut seller = two_quarters(RULES, &[(ServiceKind::GasPlant, 12)], &[]);
+        let a = center(&seller, 0);
+        line(&mut seller, a, tile_point(0, 16));
+        live(&mut seller, 400);
+        let grid = seller.power().unwrap();
+        assert_eq!(grid.export_kw, ServiceKind::GasPlant.power_peak_kw());
+        let sales = seller.nature_budget().power_sales_cents;
+        // Moyenne du mois : la ligne n'a pas vendu dès le premier jour.
+        let full = i64::from(ServiceKind::GasPlant.power_peak_kw()) * crate::transmission::EXPORT_CENTS_PER_MW_MONTH / 1_000;
+        assert!(sales > full / 2 && sales <= full, "{sales} / {full}");
+        // Au règlement du mois, la vente entre dans les recettes.
+        live(&mut seller, month as u32);
+        assert!(seller.treasury().last_breakdown.power_sales_cents > 0);
+    }
+
+    #[test]
+    fn a_battery_keeps_the_lights_on_after_sunset() {
+        let solar = [(ServiceKind::SolarStation, 60), (ServiceKind::BatteryStorage, 80)];
+        let mut world = two_quarters(RULES, &[], &solar);
+        let day = world.config.ticks_per_day;
+        let (mut charged, mut night_served) = (false, false);
+        for _ in 0..3 * day {
+            world.tick();
+            let hour = world.calendar.hour_of_day(world.tick);
+            let grid = world.power().unwrap();
+            let (stored, capacity) = grid.stored_kwh();
+            assert!(stored <= capacity);
+            charged |= stored > 0;
+            if !(6..20).contains(&hour) && stored > 0 && world.census().population > 0 && grid.unpowered_residents == 0 {
+                night_served = true;
+            }
+        }
+        assert!(charged, "la batterie ne s'est jamais chargée");
+        assert!(night_served, "personne n'a eu de courant la nuit");
+    }
+
+    #[test]
+    fn old_saves_ignore_power_lines() {
+        let mut world = two_quarters(TRANSMISSION_RULES - 1, &[], &[(ServiceKind::TransformerStation, 70)]);
+        let b = center(&world, 0);
+        line(&mut world, b, tile_point(95, 16));
+        live(&mut world, 2_000);
+        assert!(world.power().unwrap().unpowered_residents > 0);
+        assert_eq!(world.power().unwrap().import_kw, 0);
+        assert_eq!(world.nature_budget().power_purchases_cents, 0);
+    }
+
+    #[test]
+    fn short_or_off_map_lines_are_refused_and_ends_weld_together() {
+        let mut world = two_quarters(RULES, &[], &[]);
+        assert_eq!(world.plan_power_line(tile_point(10, 10), tile_point(11, 10)).unwrap_err(), crate::transmission::LineError::Length);
+        let outside = Point::new(Fixed::from_int(-5), Fixed::from_int(40));
+        assert_eq!(world.plan_power_line(outside, tile_point(11, 10)).unwrap_err(), crate::transmission::LineError::OutOfBounds);
+        line(&mut world, tile_point(10, 10), tile_point(30, 10));
+        // Le départ, à 5 m du bout de la première, s'y soude.
+        let near = Point::new(tile_point(30, 10).x + Fixed::from_int(5), tile_point(30, 10).y);
+        assert_eq!(world.plan_power_line(near, tile_point(40, 12)).unwrap().from, tile_point(30, 10));
+        world.queue(Command::RemovePowerLine { id: 0 });
+        world.tick();
+        assert!(world.power_lines().is_empty());
+    }
+
     fn smog_town(rules: u32, kinds: &[(ServiceKind, i32)]) -> World {
         let config = SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
         let mut world = World::new(config, 9, Terrain::flat(64, 48));
