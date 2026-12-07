@@ -75,6 +75,9 @@ pub struct SimConfig {
     /// plus). `false` : tout est alimenté (scénarios de test qui ne portent
     /// pas sur l'électricité).
     pub power_required: bool,
+    /// Les bâtiments ont besoin d'eau et d'égouts (règles [`WATER_RULES`]
+    /// et plus). `false` : tout est desservi.
+    pub water_required: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -137,6 +140,7 @@ impl Default for SimConfig {
             road_construction: true,
             building_construction: true,
             power_required: true,
+            water_required: true,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -358,6 +362,8 @@ pub struct World {
     events: Vec<SimEvent>,
     /// Bilan électrique (règles [`POWER_RULES`] et plus).
     power: crate::power::PowerGrid,
+    /// Bilan de l'eau et des égouts (règles [`WATER_RULES`] et plus).
+    water: crate::waterworks::WaterGrid,
 }
 
 /// Version des règles de la simulation. À augmenter quand une commande
@@ -372,10 +378,17 @@ pub struct World {
 /// 4. Électricité : les centrales alimentent les bâtiments par les routes ;
 ///    sans courant, un logement n'accueille plus personne et le bonheur
 ///    baisse ; les centrales ont un entretien mensuel.
-pub const RULES: u32 = 4;
+/// 5. Eau et égouts : captages et évacuation par les routes ; sans eau, un
+///    logement n'accueille plus personne ; sans eau, sans égouts ou avec une
+///    eau polluée, le bonheur baisse ; station de pompage et sortie d'égout
+///    au bord de l'eau ; entretien mensuel.
+pub const RULES: u32 = 5;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
+
+/// Première version des règles où l'eau et les égouts comptent.
+pub const WATER_RULES: u32 = 5;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -454,6 +467,7 @@ impl World {
             population_cursor: 0,
             events: Vec::new(),
             power: crate::power::PowerGrid::default(),
+            water: crate::waterworks::WaterGrid::default(),
         }
     }
 
@@ -633,7 +647,9 @@ impl World {
     fn nature_budget(&self) -> NatureBudget {
         let snow_clearing_cents = self.climate.map_or(0, |c| c.plow_cents(self.roads.live_segments(), self.config.days_per_month));
         let resource_income_cents = self.resources.as_ref().map_or(0, |_| self.buildings.iter().map(|(_, b)| self.royalty_cents(b)).sum());
-        let service_upkeep_cents = if self.rules >= POWER_RULES { self.services.iter().map(|s| s.kind.upkeep_cents()).sum() } else { 0 };
+        let power_upkeep: i64 = if self.rules >= POWER_RULES { self.services.iter().map(|s| s.kind.upkeep_cents()).sum() } else { 0 };
+        let water_upkeep: i64 = if self.rules >= WATER_RULES { self.services.iter().map(|s| s.kind.water_upkeep_cents()).sum() } else { 0 };
+        let service_upkeep_cents = power_upkeep + water_upkeep;
         NatureBudget { resource_income_cents, snow_clearing_cents, service_upkeep_cents }
     }
 
@@ -671,6 +687,7 @@ impl World {
         match overlay {
             Overlay::FloodRisk => self.has_rivers(),
             Overlay::Electricity => self.power_on(),
+            Overlay::Water | Overlay::Sewage => self.water_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
         }
@@ -730,6 +747,7 @@ impl World {
         if !self.commands.is_empty() {
             // Routes, services ou démolitions : le réseau électrique a pu changer.
             self.power.mark_dirty();
+            self.water.mark_dirty();
         }
         self.apply_commands();
         self.open_finished_roads();
@@ -737,6 +755,7 @@ impl World {
             if let Some(building) = self.buildings.get(id) {
                 self.events.push(SimEvent::BuildingCompleted { id, kind: building.kind });
                 self.power.mark_dirty();
+                self.water.mark_dirty();
             }
         }
         self.refresh_road_access();
@@ -755,8 +774,10 @@ impl World {
         }
 
         let unpowered = self.step_power();
+        let (dry, undrained, polluted) = self.step_water();
+        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted };
         self.census =
-            Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, unpowered);
+            Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, shortfalls);
         self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
 
         self.tick = executed.next();
@@ -966,6 +987,74 @@ impl World {
             self.power.update(&input);
         }
         self.power.unpowered_share(self.buildings.totals().population)
+    }
+
+    /// L'eau et les égouts comptent-ils ?
+    fn water_on(&self) -> bool {
+        self.rules >= WATER_RULES && self.config.water_required
+    }
+
+    /// Bilan de l'eau, quand il est dû. Renvoie les parts des habitants sans
+    /// eau, sans égouts, et servis en eau polluée (nulles avant les règles
+    /// [`WATER_RULES`]).
+    fn step_water(&mut self) -> (Fixed, Fixed, Fixed) {
+        if !self.water_on() {
+            return (Fixed::ZERO, Fixed::ZERO, Fixed::ZERO);
+        }
+        if self.water.due(self.tick) {
+            let sites: Vec<crate::waterworks::WaterSite> = (0..self.services.len()).map(|i| self.water_site(i)).collect();
+            let input = crate::waterworks::WaterInputs {
+                roads: &self.roads,
+                lots: &self.lots,
+                buildings: &self.buildings,
+                services: &self.services,
+                sites: &sites,
+                now: self.tick,
+            };
+            self.water.update(&input);
+        }
+        self.water.shares(self.buildings.totals().population)
+    }
+
+    /// Ce que l'eau doit savoir du service d'indice `index`.
+    fn water_site(&self, index: usize) -> crate::waterworks::WaterSite {
+        let service = &self.services[index];
+        let kind = service.kind;
+        let powered = !self.power_on() || self.power.service_powered(index);
+        let shore_cm = if kind.needs_shore() { self.shore_level_cm(&service.plot) } else { None };
+        let aquifer = if kind.draws_groundwater() { self.aquifer_under(&service.plot) } else { Fixed::ZERO };
+        crate::waterworks::WaterSite { shore_cm, aquifer, powered }
+    }
+
+    /// Niveau de l'eau de surface la plus haute à portée d'une emprise (cm).
+    pub(crate) fn shore_level_cm(&self, plot: &crate::service::Plot) -> Option<i32> {
+        self.tiles_near(plot, Fixed::from_int(crate::waterworks::SHORE_REACH_M)).into_iter().filter_map(|t| self.terrain().water_level_cm(t)).max()
+    }
+
+    /// Richesse de la nappe au centre d'une emprise ; pleine sur une carte
+    /// sans ressources (nappe uniforme).
+    fn aquifer_under(&self, plot: &crate::service::Plot) -> Fixed {
+        let Some(resources) = &self.resources else { return Fixed::ONE };
+        let size = self.config.tile_size_m;
+        let (x, y) = (plot.center.x.floor_to_int().div_euclid(size), plot.center.y.floor_to_int().div_euclid(size));
+        match (u32::try_from(x), u32::try_from(y)) {
+            (Ok(x), Ok(y)) => resources.richness(Resource::Groundwater, x, y),
+            _ => Fixed::ZERO,
+        }
+    }
+
+    /// Eau et égouts de la ville (règles [`WATER_RULES`] et plus, s'ils sont
+    /// exigés).
+    #[must_use]
+    pub fn water(&self) -> Option<&crate::waterworks::WaterGrid> {
+        self.water_on().then_some(&self.water)
+    }
+
+    /// Eau reçue par le bâtiment de cette tuile ; propre quand l'eau ne
+    /// compte pas.
+    #[must_use]
+    pub fn tap(&self, tile: TileId) -> crate::waterworks::Tap {
+        if self.water_on() { self.water.tap(tile.index()) } else { crate::waterworks::Tap::Clean }
     }
 
     /// Électricité de la ville (règles [`POWER_RULES`] et plus, si elle est
@@ -1497,6 +1586,10 @@ impl World {
                 if self.power_on() && !self.power.is_powered(id.index()) {
                     continue;
                 }
+                // Ni sans eau.
+                if self.water_on() && self.water.tap(id.index()) == crate::waterworks::Tap::Dry {
+                    continue;
+                }
                 (occupied + 1).min(capacity)
             };
 
@@ -1660,6 +1753,21 @@ impl World {
                 self.buildings.get(id).filter(|b| b.complete && self.power_on())?;
                 Some(if self.power.is_powered(id.index()) { Fixed::ONE } else { Fixed::ZERO })
             }
+            // Eau : propre (1), polluée (1/2), aucune (0) ; égouts : évacués
+            // (1) ou non (0). Bâtiments livrés seulement.
+            Overlay::Water | Overlay::Sewage => {
+                let id = self.buildings.at(tile)?;
+                self.buildings.get(id).filter(|b| b.complete && self.water_on())?;
+                Some(if overlay == Overlay::Sewage {
+                    if self.water.is_drained(id.index()) { Fixed::ONE } else { Fixed::ZERO }
+                } else {
+                    match self.water.tap(id.index()) {
+                        crate::waterworks::Tap::Clean => Fixed::ONE,
+                        crate::waterworks::Tap::Polluted => Fixed::from_ratio(1, 2),
+                        crate::waterworks::Tap::Dry => Fixed::ZERO,
+                    }
+                })
+            }
             // Profondeur à la pire crue : pleine échelle à 1,5 m.
             Overlay::FloodRisk => {
                 let ground = *self.water_ground.get(tile.index())?;
@@ -1736,8 +1844,9 @@ mod tests {
     use crate::dam::DamError;
 
     /// Scénarios instantanés : les chantiers ont leurs propres tests.
+    /// L'eau a ses propres essais (`tests/vertical_slice.rs`).
     fn config() -> SimConfig {
-        SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() }
+        SimConfig { road_construction: false, building_construction: false, water_required: false, ..SimConfig::default() }
     }
 
     /// Vallée en V de 64 × 64 tuiles : une rivière descend vers l'est, 20 cm
@@ -1960,5 +2069,159 @@ mod tests {
         assert_eq!(big.config().land_value_budget_per_tick, 2048 * 2048 / 400);
         let seconds = (2048 * 2048) as f64 / (big.config().land_value_budget_per_tick as f64 * 20.0);
         assert!(seconds <= 45.0, "balayage complet en {seconds} s");
+    }
+
+    /// Rue au bord de deux lacs, 48 × 40 tuiles : le lac ouest (eau à
+    /// 9,50 m) est en amont du lac est (9,00 m). La rue longe les lacs à la
+    /// rangée 28 ; logements au nord.
+    fn lake_world(water_rules: bool) -> World {
+        const W: i32 = 48;
+        const H: i32 = 40;
+        let (mut heights, mut natural) = (Vec::new(), Vec::new());
+        for y in 0..H {
+            for x in 0..W {
+                let (bed, level) = match (y >= 33, x) {
+                    (true, 0..=21) => (940, 950),
+                    (true, 26..) => (890, 900),
+                    _ => (1_000, crate::relief::DRY),
+                };
+                heights.push(bed);
+                natural.push(level);
+            }
+        }
+        let config = SimConfig { road_construction: false, building_construction: false, power_required: false, ..SimConfig::default() };
+        let mut world = World::new(config, 5, Terrain::from_heights(W as u32, H as u32, heights).unwrap());
+        world.flood_sources = natural.iter().enumerate().filter(|(_, l)| **l != crate::relief::DRY).map(|(i, _)| (i as u32, 65_536)).collect();
+        world.natural_water = natural;
+        world.settle_water();
+        if !water_rules {
+            world.set_rules(WATER_RULES - 1);
+        }
+        world.queue(Command::BuildRoad { from: tile_point(1, 28), to: tile_point(46, 28), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::BuildRoad { from: tile_point(10, 28), to: tile_point(10, 4), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::ZoneRect { rect: Rect::new(11, 6, 14, 25), zone: ZoneType::Residential });
+        world.queue(Command::ZoneRect { rect: Rect::new(6, 6, 9, 25), zone: ZoneType::Commercial });
+        world.tick();
+        world
+    }
+
+    /// Pose un service au sud de la rue du lac, à la colonne `x` (au nord
+    /// pour une station d'épuration, trop profonde) ; renvoie son erreur s'il
+    /// est refusé.
+    fn build_by_the_lake(world: &mut World, kind: ServiceKind, x: i32) -> Result<(), ServiceError> {
+        let before = world.services().len();
+        let at = tile_point(x, if kind == ServiceKind::WastewaterPlant { 24 } else { 30 });
+        let refusal = world.plan_service(kind, at).err().map(|(e, _)| e);
+        world.queue(Command::BuildService { kind, at });
+        world.tick();
+        match refusal {
+            Some(e) => Err(e),
+            None => {
+                assert_eq!(world.services().len(), before + 1, "{kind:?} non posé");
+                Ok(())
+            }
+        }
+    }
+
+    fn live(world: &mut World, ticks: u32) {
+        for _ in 0..ticks {
+            world.tick();
+        }
+    }
+
+    #[test]
+    fn nobody_moves_in_without_water_or_drains_and_both_bring_people() {
+        let mut dry = lake_world(true);
+        live(&mut dry, 2_000);
+        assert!(dry.buildings().live_count() > 0);
+        assert_eq!(dry.census().population, 0, "pas d'eau : personne");
+        assert!(dry.has_overlay(Overlay::Water) && dry.has_overlay(Overlay::Sewage));
+
+        let mut town = lake_world(true);
+        build_by_the_lake(&mut town, ServiceKind::GroundwaterPump, 4).unwrap();
+        build_by_the_lake(&mut town, ServiceKind::SewageOutlet, 40).unwrap();
+        live(&mut town, 2_000);
+        let water = town.water().unwrap();
+        assert!(town.census().population > 0);
+        assert!(water.supply_l > 0 && water.sewage_capacity_l > 0, "{water:?}");
+        assert_eq!((water.dry_residents, water.undrained_residents, water.polluted_residents), (0, 0, 0));
+        assert!(water.untreated_l > 0, "la sortie rejette");
+        let homes: Vec<_> = town.buildings().iter().filter(|(_, b)| b.complete && b.is_household()).map(|(_, b)| b.tile).collect();
+        assert!(homes.iter().all(|t| town.tap(*t) == crate::waterworks::Tap::Clean));
+        assert!(homes.iter().all(|t| town.overlay_cell(Overlay::Sewage, *t) == Some(Fixed::ONE)));
+        let upkeep = ServiceKind::GroundwaterPump.water_upkeep_cents() + ServiceKind::SewageOutlet.water_upkeep_cents();
+        assert_eq!(town.budget_estimate().service_upkeep_cents, upkeep);
+    }
+
+    #[test]
+    fn an_outlet_pollutes_intakes_at_its_level_or_below_but_not_upstream() {
+        // Sortie d'égout et station de pompage sur le même lac : eau polluée.
+        let mut same = lake_world(true);
+        build_by_the_lake(&mut same, ServiceKind::WaterPumpingStation, 30).unwrap();
+        build_by_the_lake(&mut same, ServiceKind::SewageOutlet, 40).unwrap();
+        live(&mut same, 2_000);
+        let water = same.water().unwrap();
+        assert!(same.census().population > 0);
+        assert!(water.intake_polluted(0) && water.polluted_residents > 0, "{water:?}");
+        assert!(same.census().polluted_share > Fixed::ZERO);
+
+        // Station sur le lac amont : l'eau reste propre.
+        let mut upstream = lake_world(true);
+        build_by_the_lake(&mut upstream, ServiceKind::WaterPumpingStation, 16).unwrap();
+        build_by_the_lake(&mut upstream, ServiceKind::SewageOutlet, 40).unwrap();
+        live(&mut upstream, 2_000);
+        let water = upstream.water().unwrap();
+        assert!(!water.intake_polluted(0) && water.polluted_residents == 0, "{water:?}");
+
+        // Une station d'épuration à la place de la sortie : rien n'est rejeté.
+        let mut treated = lake_world(true);
+        build_by_the_lake(&mut treated, ServiceKind::WaterPumpingStation, 30).unwrap();
+        build_by_the_lake(&mut treated, ServiceKind::WastewaterPlant, 40).unwrap();
+        live(&mut treated, 2_000);
+        let water = treated.water().unwrap();
+        assert_eq!((water.untreated_l, water.polluted_residents), (0, 0), "{water:?}");
+        assert!(treated.census().population > 0);
+    }
+
+    #[test]
+    fn pumps_and_outlets_need_the_shore_and_pumps_need_power() {
+        let mut w = lake_world(true);
+        // Au nord de la rue, loin des lacs.
+        let inland = tile_point(30, 26);
+        assert_eq!(w.plan_service(ServiceKind::WaterPumpingStation, inland).err().map(|(e, _)| e), Some(ServiceError::NoShore));
+        assert_eq!(w.plan_service(ServiceKind::SewageOutlet, inland).err().map(|(e, _)| e), Some(ServiceError::NoShore));
+        assert!(w.plan_service(ServiceKind::GroundwaterPump, inland).is_ok());
+        // Avant les règles 5 : posée n'importe où.
+        let old = lake_world(false);
+        assert!(old.plan_service(ServiceKind::WaterPumpingStation, inland).is_ok());
+        assert!(old.water().is_none() && !old.has_overlay(Overlay::Water));
+
+        // Sans centrale, une pompe ne pompe rien.
+        w.config.power_required = true;
+        build_by_the_lake(&mut w, ServiceKind::GroundwaterPump, 4).unwrap();
+        live(&mut w, 200);
+        assert_eq!(w.water().unwrap().supply_l, 0);
+    }
+
+    #[test]
+    fn old_saves_ignore_water() {
+        let mut old = lake_world(false);
+        live(&mut old, 2_000);
+        assert!(old.census().population > 0, "avant l'eau, on emménage sans pompe");
+        assert_eq!(old.budget_estimate().service_upkeep_cents, 0);
+    }
+
+    #[test]
+    fn the_water_balance_is_deterministic() {
+        let run = || {
+            let mut w = lake_world(true);
+            build_by_the_lake(&mut w, ServiceKind::WaterTower, 4).unwrap();
+            build_by_the_lake(&mut w, ServiceKind::SewageOutlet, 40).unwrap();
+            live(&mut w, 3_000);
+            (w.water().unwrap().clone(), w.snapshot())
+        };
+        let (water, snapshot) = run();
+        assert!(snapshot.population > 0 && water.supply_l > 0, "{water:?}");
+        assert_eq!(run(), (water, snapshot));
     }
 }

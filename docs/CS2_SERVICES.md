@@ -105,6 +105,35 @@ des correctifs ont changé la pollution depuis [7].
   rend les habitants malades.
 - Vues « Eau » et « Égouts ».
 
+#### Ce qui a été fait (règles 5)
+- `sim-core/src/waterworks.rs` : un bilan par partie connexe des routes
+  ouvertes, au même rythme que l'électricité.
+- Captages (par jour) : château d'eau 1 000 m³, pompe à nappe 4 000 m³ (selon
+  la richesse de la nappe ; pleine sur une carte sans ressources), station de
+  pompage 12 000 m³ (eau de surface). Station d'épuration 10 000 m³, sortie
+  d'égout 8 000 m³.
+- Station de pompage et sortie d'égout : à 24 m au plus de l'eau, sinon la
+  pose est refusée (« Must be built next to a river or lake »).
+- Les pompes et la station d'épuration ont besoin de courant.
+- Consommation par jour : 150 l par habitant, 50 l par emploi de commerce,
+  120 l par emploi d'industrie, 100 l par case de service ; chaque bâtiment
+  rejette autant aux égouts. Les eaux usées sont traitées d'abord, rejetées
+  ensuite.
+- Pollution : une sortie d'égout qui rejette pollue les stations de pompage
+  à moins de 800 m dont l'eau est au même niveau ou plus bas (en aval) ;
+  l'eau propre est servie d'abord, la polluée ensuite.
+- Effets : un logement sans eau ne reçoit plus d'habitants ; le bonheur
+  perd jusqu'à 0,30 sans eau, 0,20 avec une eau polluée et 0,15 sans égouts
+  (sans passer sous 0,30, électricité comprise) ; l'entretien s'ajoute au
+  budget (ligne « Power and water upkeep »).
+- Vues « Eau » (vert propre, jaune polluée, rouge à sec) et « Égouts » ; la
+  légende donne les volumes.
+- Pas encore fait : la santé (eau polluée → maladies), l'épuisement des
+  nappes, le château d'eau comme réserve, l'eau polluée visible sur la
+  rivière (avec le lot 3).
+- Les anciennes sauvegardes (règles 1 à 4) se rejouent sans eau ; la ville de
+  démo d'alors, sans pompes ni station d'épuration.
+
 ### Lot 3 : pollution
 - Air : émise par l'industrie et les centrales, poussée par le vent, lavée par
   la pluie.

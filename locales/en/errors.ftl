@@ -19,6 +19,7 @@ error-dam-blocked = A road, building or dam is in the way of the wall or its lak
 error-service-no-road = Point near a road (not a highway).
 error-service-blocked = A road, building or service is in the way.
 error-service-water = Services need dry land.
+error-service-no-shore = Must be built next to a river or lake.
 error-service-too-steep = The ground is too steep here.
 error-service-under-road = A service building is in the way of the road.
 error-terrain-no-effect = Nothing to change here.

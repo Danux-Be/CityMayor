@@ -159,17 +159,41 @@ pub struct PowerGrid {
     dirty: bool,
 }
 
-/// Union-find sur les nœuds du réseau routier.
-struct Components {
+/// Union-find sur les nœuds du réseau routier (partagé avec l'eau).
+pub(crate) struct Components {
     parent: Vec<u32>,
 }
 
 impl Components {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         Self { parent: (0..n as u32).collect() }
     }
 
-    fn find(&mut self, mut i: u32) -> u32 {
+    /// Parties connexes des routes ouvertes à `now`.
+    pub(crate) fn of_open_roads(roads: &RoadNetwork, now: Tick) -> Self {
+        let mut parts = Self::new(roads.node_count() as usize);
+        for (_, seg) in roads.segments() {
+            if seg.is_open(now) {
+                parts.union(seg.a.raw(), seg.b.raw());
+            }
+        }
+        parts
+    }
+
+    /// Partie d'une route (par un de ses nœuds), si elle est ouverte.
+    pub(crate) fn part_of_segment(&mut self, roads: &RoadNetwork, seg: crate::ids::SegmentId, now: Tick) -> Option<u32> {
+        let s = roads.segment(seg)?;
+        s.is_open(now).then(|| self.find(s.a.raw()))
+    }
+
+    /// Partie de la route devant la façade d'un service.
+    pub(crate) fn part_of_service(&mut self, roads: &RoadNetwork, service: &Service, now: Tick) -> Option<u32> {
+        let p = &service.plot;
+        let face = Point::new(p.center.x + p.front.x.mul(p.half_depth), p.center.y + p.front.y.mul(p.half_depth));
+        roads.nearest_on_road(face, Fixed::from_int(SERVICE_REACH_M)).and_then(|(seg, ..)| self.part_of_segment(roads, seg, now))
+    }
+
+    pub(crate) fn find(&mut self, mut i: u32) -> u32 {
         while self.parent[i as usize] != i {
             let up = self.parent[self.parent[i as usize] as usize];
             self.parent[i as usize] = up;
@@ -178,7 +202,7 @@ impl Components {
         i
     }
 
-    fn union(&mut self, a: u32, b: u32) {
+    pub(crate) fn union(&mut self, a: u32, b: u32) {
         let (ra, rb) = (self.find(a), self.find(b));
         if ra != rb {
             // Toujours la plus petite racine : résultat indépendant de l'ordre.
@@ -243,26 +267,14 @@ impl PowerGrid {
     /// Refait le bilan.
     pub fn update(&mut self, input: &PowerInputs<'_>) {
         let roads = input.roads;
-        let mut parts = Components::new(roads.node_count() as usize);
-        for (_, seg) in roads.segments() {
-            if seg.is_open(input.now) {
-                parts.union(seg.a.raw(), seg.b.raw());
-            }
-        }
-        // Partie connexe d'une route (par un de ses nœuds), si elle est ouverte.
-        let mut part_of_segment = |seg: crate::ids::SegmentId| -> Option<u32> {
-            let s = roads.segment(seg)?;
-            s.is_open(input.now).then(|| parts.find(s.a.raw()))
-        };
+        let mut parts = Components::of_open_roads(roads, input.now);
 
         // Production et consommation des services, par partie.
         let mut supply: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
         let mut service_parts: Vec<Option<u32>> = Vec::with_capacity(input.services.len());
         let wind = wind_permille(input.hour_index);
         for service in input.services {
-            let p = &service.plot;
-            let face = Point::new(p.center.x + p.front.x.mul(p.half_depth), p.center.y + p.front.y.mul(p.half_depth));
-            let part = roads.nearest_on_road(face, Fixed::from_int(SERVICE_REACH_M)).and_then(|(seg, ..)| part_of_segment(seg));
+            let part = parts.part_of_service(roads, service, input.now);
             if let Some(part) = part {
                 *supply.entry(part).or_default() += u64::from(output_kw(service.kind, input.hour, wind));
             }
@@ -299,7 +311,7 @@ impl PowerGrid {
             }
             let need = u64::from(building_demand_kw(b));
             demand += need;
-            let part = input.lots.at(b.tile).and_then(|lot| part_of_segment(lot.segment));
+            let part = input.lots.at(b.tile).and_then(|lot| parts.part_of_segment(roads, lot.segment, input.now));
             let ok = part.and_then(|p| left.get_mut(&p)).is_some_and(|room| {
                 if *room >= need {
                     *room -= need;

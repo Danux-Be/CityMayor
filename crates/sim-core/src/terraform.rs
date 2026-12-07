@@ -590,7 +590,9 @@ mod tests {
 
     /// Petite rue habitée.
     fn town() -> World {
-        let config = SimConfig { road_construction: false, building_construction: false, road_access_radius_tiles: 3, ..SimConfig::default() };
+        // L'eau n'est pas le sujet ici.
+        let config =
+            SimConfig { road_construction: false, building_construction: false, road_access_radius_tiles: 3, water_required: false, ..SimConfig::default() };
         let mut w = World::new(config, 7, Terrain::flat(64, 64));
         w.queue(Command::BuildRoad { from: at(100, 256), to: at(480, 256), spec: RoadSpec::TWO_WAY });
         w.queue(Command::BuildService { kind: crate::ServiceKind::SmallCoalPlant, at: at(445, 226) });

@@ -42,11 +42,13 @@ pub fn demo_city() -> World {
 }
 
 /// Ville de démo telle qu'elle était sous les règles `rules` : avant
-/// l'électricité (`POWER_RULES`), sans centrale (les anciennes sauvegardes se
+/// l'électricité (`POWER_RULES`), sans centrale ; avant l'eau
+/// (`WATER_RULES`), sans pompage ni épuration (les anciennes sauvegardes se
 /// rejouent sur le scénario d'alors).
 #[must_use]
 pub fn demo_city_with_rules(rules: u32) -> World {
     let powered = rules >= sim_core::POWER_RULES;
+    let watered = rules >= sim_core::WATER_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -54,6 +56,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let mut budget = sim_core::BudgetParams::default();
     if powered {
         budget.start_funds_cents += DEMO_PLANT.cost_cents();
+    }
+    if watered {
+        budget.start_funds_cents += DEMO_WATERWORKS.iter().map(|(kind, _)| kind.cost_cents()).sum::<i64>();
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -103,6 +108,13 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     if powered {
         world.queue(Command::BuildService { kind: DEMO_PLANT, at: Point::new(m_of(16.0), m_of(114.0)) });
     }
+    // Eau : pompage dans la nappe et épuration près de la centrale (rien
+    // n'est rejeté sans traitement).
+    if watered {
+        for (kind, [x, y]) in DEMO_WATERWORKS {
+            world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
+        }
+    }
 
     // --- autoroute au nord, reliée au rond-point. Le dernier tronçon à
     // l'est est laissé au chantier (`demo_road_works`).
@@ -133,6 +145,14 @@ pub fn demo_city_with_rules(rules: u32) -> World {
 
 /// Centrale de la démo (60 MW).
 const DEMO_PLANT: sim_core::ServiceKind = sim_core::ServiceKind::GasPlant;
+/// Eau de la démo, en tuiles, hors des zones : deux pompes à nappe
+/// (8 000 m³/j) et une station d'épuration (10 000 m³/j), au bout du chemin
+/// de la centrale.
+const DEMO_WATERWORKS: [(sim_core::ServiceKind, [f32; 2]); 3] = [
+    (sim_core::ServiceKind::GroundwaterPump, [12.0, 108.0]),
+    (sim_core::ServiceKind::GroundwaterPump, [12.0, 120.0]),
+    (sim_core::ServiceKind::WastewaterPlant, [6.0, 112.0]),
+];
 
 /// Mètres par tuile (démo).
 const TILE_M: f32 = sim_core::TILE_SIZE_M as f32;
@@ -453,8 +473,8 @@ pub fn start_focus(world: &World) -> [f32; 3] {
 /// (512 m), deux rues, un îlot zoné, et de la place libre au sud.
 #[must_use]
 pub fn small_block() -> World {
-    // Vérification des outils : l'électricité n'y compte pas (pas de centrale).
-    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, power_required: false, ..SimConfig::default() };
+    // Vérification des outils : l'électricité et l'eau n'y comptent pas.
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
     // Sans fleuve : le pâté et la place libre autour restent au sec.
     let params = WorldGenParams { river: None, ..WorldGenParams::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, params, 64, 64);
@@ -477,6 +497,10 @@ pub fn service_parade() -> World {
     let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
     let config = SimConfig { road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::new(config, 7, Terrain::at_altitude(TILES, TILES, 500));
+    // Vérification des modèles : tous posés sur une carte sèche, comme avant
+    // les règles de l'eau (la station de pompage et la sortie d'égout
+    // demandent un rivage depuis).
+    world.set_rules(sim_core::WATER_RULES - 1);
     let at = |x: i32, y: i32| Point::new(Fixed::from_int(x), Fixed::from_int(y));
     let (left, right) = (80, TILES as i32 * 8 - 80);
     let (mut x, mut street, mut side) = (left, 160, -1);
@@ -501,8 +525,8 @@ pub fn service_parade() -> World {
 /// Quartier en damier, logements et commerces : des coins de rue à vérifier.
 #[must_use]
 pub fn corner_district() -> World {
-    // Vérification visuelle : l'électricité n'y compte pas (pas de centrale).
-    let config = SimConfig { road_construction: false, road_access_radius_tiles: 3, power_required: false, ..SimConfig::default() };
+    // Vérification visuelle : l'électricité et l'eau n'y comptent pas.
+    let config = SimConfig { road_construction: false, road_access_radius_tiles: 3, power_required: false, water_required: false, ..SimConfig::default() };
     let mut world = World::new(config, 11, Terrain::at_altitude(80, 80, 500));
     let at = |x: i32, y: i32| Point::new(Fixed::from_int(x), Fixed::from_int(y));
     for k in 0..5 {

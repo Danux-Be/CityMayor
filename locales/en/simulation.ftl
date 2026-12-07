@@ -26,6 +26,7 @@ overlay-pollution = Pollution
 overlay-service-coverage = Service coverage
 overlay-electricity = Electricity
 overlay-water = Water
+overlay-sewage = Sewage
 surface-meadow = Meadow
 surface-dry-grass = Dry grass
 surface-forest-floor = Forest floor

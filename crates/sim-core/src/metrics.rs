@@ -73,6 +73,8 @@ pub enum Overlay {
     ServiceCoverage,
     Electricity,
     Water,
+    /// Évacuation des eaux usées.
+    Sewage,
     /// Profondeur à la pire crue possible.
     FloodRisk,
     FertileLand,
@@ -82,7 +84,7 @@ pub enum Overlay {
 }
 
 impl Overlay {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Zone,
         Self::LandValue,
         Self::RoadAccess,
@@ -94,6 +96,7 @@ impl Overlay {
         Self::ServiceCoverage,
         Self::Electricity,
         Self::Water,
+        Self::Sewage,
         Self::FloodRisk,
         Self::FertileLand,
         Self::Ore,
@@ -104,8 +107,18 @@ impl Overlay {
     /// Overlays dont la donnée existe réellement dans cette itération.
     #[must_use]
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Zone | Self::LandValue | Self::RoadAccess | Self::Traffic | Self::Pedestrians | Self::FloodRisk | Self::Electricity)
-            || self.resource().is_some()
+        matches!(
+            self,
+            Self::Zone
+                | Self::LandValue
+                | Self::RoadAccess
+                | Self::Traffic
+                | Self::Pedestrians
+                | Self::FloodRisk
+                | Self::Electricity
+                | Self::Water
+                | Self::Sewage
+        ) || self.resource().is_some()
     }
 
     /// Ressource naturelle que montre la vue.
@@ -135,6 +148,7 @@ impl Overlay {
             Self::ServiceCoverage => "overlay-service-coverage",
             Self::Electricity => "overlay-electricity",
             Self::Water => "overlay-water",
+            Self::Sewage => "overlay-sewage",
             Self::FloodRisk => "overlay-flood-risk",
             Self::FertileLand => Resource::Fertile.message_key(),
             Self::Ore => Resource::Ore.message_key(),
@@ -160,6 +174,8 @@ mod tests {
                 Overlay::Traffic,
                 Overlay::Pedestrians,
                 Overlay::Electricity,
+                Overlay::Water,
+                Overlay::Sewage,
                 Overlay::FloodRisk,
                 Overlay::FertileLand,
                 Overlay::Ore,
