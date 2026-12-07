@@ -206,9 +206,8 @@ impl LotLayer {
                         // Coins de la parcelle hors de toute emprise routière.
                         let (hw, hd) = (width_m.mul(half), depth.mul(half));
                         let right = Point::new(-n.y, n.x);
-                        let corners = [(hw, hd), (-hw, hd), (hw, -hd), (-hw, -hd)].map(|(r, f)| {
-                            Point::new(center.x + right.x.mul(r) + n.x.mul(f), center.y + right.y.mul(r) + n.y.mul(f))
-                        });
+                        let corners = [(hw, hd), (-hw, hd), (hw, -hd), (-hw, -hd)]
+                            .map(|(r, f)| Point::new(center.x + right.x.mul(r) + n.x.mul(f), center.y + right.y.mul(r) + n.y.mul(f)));
                         if !corners.iter().all(|c| clear_of_roads(*c, Fixed::from_ratio(-1, 4))) {
                             continue;
                         }
@@ -263,7 +262,6 @@ impl LotLayer {
         self.lots.is_empty()
     }
 }
-
 
 #[cfg(test)]
 mod tests {

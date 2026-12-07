@@ -6,7 +6,7 @@
 //! entre les deux, on interpole.
 
 use crate::time::{Calendar, Tick};
-use crate::worldgen::{hash, ONE};
+use crate::worldgen::{ONE, hash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Season {

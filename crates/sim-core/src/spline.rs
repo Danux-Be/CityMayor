@@ -55,23 +55,13 @@ impl BezierCubic {
     /// Segment droit : les points de contrôle sont confondus avec les extrémités.
     #[must_use]
     pub const fn straight(a: Point, b: Point) -> Self {
-        Self {
-            p0: a,
-            c0: a,
-            c1: b,
-            p1: b,
-        }
+        Self { p0: a, c0: a, c1: b, p1: b }
     }
 
     /// Construit la courbe à partir des poignées **sortantes** des deux nœuds.
     #[must_use]
     pub fn from_handles(a: Point, a_handle: Point, b: Point, b_handle: Point) -> Self {
-        Self {
-            p0: a,
-            c0: Point::new(a.x + a_handle.x, a.y + a_handle.y),
-            c1: Point::new(b.x - b_handle.x, b.y - b_handle.y),
-            p1: b,
-        }
+        Self { p0: a, c0: Point::new(a.x + a_handle.x, a.y + a_handle.y), c1: Point::new(b.x - b_handle.x, b.y - b_handle.y), p1: b }
     }
 
     /// Coupe la courbe en `t` (de Casteljau) : deux cubiques qui retracent
@@ -116,10 +106,7 @@ impl BezierCubic {
         let ca = one_minus_t.mul(one_minus_t);
         let cb = one_minus_t.mul(t).mul(Fixed::from_int(2));
         let cc = t.mul(t);
-        Point::new(
-            three.mul(ca.mul(a.x) + cb.mul(b.x) + cc.mul(c.x)),
-            three.mul(ca.mul(a.y) + cb.mul(b.y) + cc.mul(c.y)),
-        )
+        Point::new(three.mul(ca.mul(a.x) + cb.mul(b.x) + cc.mul(c.x)), three.mul(ca.mul(a.y) + cb.mul(b.y) + cc.mul(c.y)))
     }
 
     /// Estimation de la longueur de la courbe (corde + poignées) : sert à
@@ -133,10 +120,7 @@ impl BezierCubic {
     /// borné dans `[8, 256]` (déterministe : ne dépend que de la géométrie).
     #[must_use]
     pub fn suggested_steps(self) -> u32 {
-        let steps = self
-            .length_estimate()
-            .div(TARGET_SAMPLE_STEP_M)
-            .ceil_to_int();
+        let steps = self.length_estimate().div(TARGET_SAMPLE_STEP_M).ceil_to_int();
         steps.clamp(8, 256) as u32
     }
 
@@ -251,17 +235,19 @@ mod tests {
 
     fn assert_close(actual: Fixed, expected: Fixed, tolerance_m: i32, what: &str) {
         let delta = (actual - expected).abs();
-        assert!(
-            delta <= Fixed::from_int(tolerance_m),
-            "{what}: {actual} vs {expected} (ecart {delta})"
-        );
+        assert!(delta <= Fixed::from_int(tolerance_m), "{what}: {actual} vs {expected} (ecart {delta})");
     }
 
     /// Quart de cercle de rayon 100 : la constante 0.5523 approxime un arc de
     /// cercle à 0.03 % près avec une seule cubique.
     fn quarter_circle_radius_100() -> BezierCubic {
         let k = Fixed::from_permille(552);
-        BezierCubic::from_handles(pt(0, 0), Point::new(k.mul(Fixed::from_int(100)), Fixed::ZERO), pt(100, 100), Point::new(Fixed::ZERO, k.mul(Fixed::from_int(100))))
+        BezierCubic::from_handles(
+            pt(0, 0),
+            Point::new(k.mul(Fixed::from_int(100)), Fixed::ZERO),
+            pt(100, 100),
+            Point::new(Fixed::ZERO, k.mul(Fixed::from_int(100))),
+        )
     }
 
     #[test]
@@ -284,10 +270,7 @@ mod tests {
         assert_close(curve.length(), expected_arc, 2, "longueur du quart de cercle");
 
         let radius = curve.min_curvature_radius(64).expect("courbe non colinéaire");
-        assert!(
-            radius > Fixed::from_int(95) && radius < Fixed::from_int(105),
-            "rayon mesuré {radius}, attendu ~100"
-        );
+        assert!(radius > Fixed::from_int(95) && radius < Fixed::from_int(105), "rayon mesuré {radius}, attendu ~100");
         assert!(radius >= MIN_RECOMMENDED_RADIUS_M);
     }
 

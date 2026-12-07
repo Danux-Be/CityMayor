@@ -21,10 +21,7 @@ impl Pcg32 {
     /// (ex. : un flux par système, pour ne pas dépendre de l'ordre d'appel).
     #[must_use]
     pub fn new(seed: u64, stream: u64) -> Self {
-        let mut rng = Self {
-            state: 0,
-            inc: (stream << 1) | 1,
-        };
+        let mut rng = Self { state: 0, inc: (stream << 1) | 1 };
         let _ = rng.next_u32();
         rng.state = rng.state.wrapping_add(seed);
         let _ = rng.next_u32();

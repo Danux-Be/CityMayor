@@ -1,0 +1,5 @@
+# Commits de mise en forme seule, ignorés par `git blame`
+# (git config blame.ignoreRevsFile .git-blame-ignore-revs).
+
+# rustfmt sur tout le dépôt
+af4f8c348af35a88aca8e0db861d2fc7d231aeb4

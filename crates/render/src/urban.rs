@@ -30,7 +30,7 @@ use std::collections::HashMap;
 
 use sim_core::{BuildingKind, ConstructionStage, TileId, World, ZoneType};
 
-use crate::nature::{ground_altitude_m, Species, TreeSpot};
+use crate::nature::{Species, TreeSpot, ground_altitude_m};
 use crate::scene::RoadStrip;
 
 /// Nombre de couches du tableau de textures urbaines.
@@ -240,7 +240,6 @@ pub const FLOOR_M: f32 = 3.0;
 pub const SHOP_FLOOR_M: f32 = 4.5;
 /// Trottoir : surélévation au-dessus de la chaussée.
 pub const CURB_M: f32 = 0.15;
-
 
 /// Géométrie urbaine prête à téléverser.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -623,10 +622,7 @@ impl Lot {
     /// Point du plan à `r` mètres à droite et `f` mètres devant le centre.
     #[must_use]
     pub fn at(&self, r: f32, f: f32) -> [f32; 2] {
-        [
-            self.center[0] + self.right[0] * r + self.front[0] * f,
-            self.center[1] + self.right[1] * r + self.front[1] * f,
-        ]
+        [self.center[0] + self.right[0] * r + self.front[0] * f, self.center[1] + self.right[1] * r + self.front[1] * f]
     }
 
     #[must_use]
@@ -695,11 +691,7 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
             let v = [road.point[0] - center[0], road.point[1] - center[1]];
             let l = (v[0] * v[0] + v[1] * v[1]).sqrt().max(1e-4);
             let (ux, uy) = (v[0] / l, v[1] / l);
-            if ux.abs().max(uy.abs()) > 8f32.to_radians().cos() {
-                if ux.abs() > uy.abs() { [ux.signum(), 0.0] } else { [0.0, uy.signum()] }
-            } else {
-                [ux, uy]
-            }
+            if ux.abs().max(uy.abs()) > 8f32.to_radians().cos() { if ux.abs() > uy.abs() { [ux.signum(), 0.0] } else { [0.0, uy.signum()] } } else { [ux, uy] }
         }
         None => [0.0, 1.0],
     };
@@ -737,9 +729,7 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
 fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], front: [f32; 2], half_w: f32, back: f32, ahead: f32) -> Option<Lot> {
     let right = [-front[1], front[0]];
     let (mut left, mut right_ext, mut back, mut ahead) = (half_w, half_w, back, ahead);
-    let point = |r: f32, f: f32| {
-        [center[0] + right[0] * r + front[0] * f, center[1] + right[1] * r + front[1] * f]
-    };
+    let point = |r: f32, f: f32| [center[0] + right[0] * r + front[0] * f, center[1] + right[1] * r + front[1] * f];
     let margin = 0.3;
     // Plusieurs passes : rentrer un bord déplace les points d'échantillon des
     // bords voisins (route en biais sur un coin, carrefour).
@@ -767,7 +757,21 @@ fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], fro
     let shift = (right_ext - left) * 0.5;
     let center = point(shift, 0.0);
     let wealth = world.buildings().at(tile).and_then(|id| world.buildings().get(id)).map_or(1, |b| b.wealth);
-    Some(Lot { tile, center, front, right, back, ahead, half_width: (left + right_ext) * 0.5, wealth, far: false, cells: 1, rows: 0, corner: 0.0, street: street_seed(world, tile) })
+    Some(Lot {
+        tile,
+        center,
+        front,
+        right,
+        back,
+        ahead,
+        half_width: (left + right_ext) * 0.5,
+        wealth,
+        far: false,
+        cells: 1,
+        rows: 0,
+        corner: 0.0,
+        street: street_seed(world, tile),
+    })
 }
 
 // ------------------------------------------------- parcelles réunies
@@ -971,21 +975,8 @@ pub fn archetype_height_m(archetype: Archetype, floors: u32) -> f32 {
     }
 }
 
-const PLASTER_TINTS: [[f32; 3]; 6] = [
-    [1.0, 0.97, 0.9],
-    [1.0, 0.95, 0.82],
-    [0.98, 0.9, 0.84],
-    [0.92, 0.95, 0.98],
-    [1.0, 1.0, 1.0],
-    [0.95, 0.92, 0.86],
-];
-const SIDING_TINTS: [[f32; 3]; 5] = [
-    [1.0, 1.0, 1.0],
-    [0.85, 0.92, 1.0],
-    [0.88, 0.96, 0.88],
-    [1.0, 0.94, 0.84],
-    [0.8, 0.8, 0.82],
-];
+const PLASTER_TINTS: [[f32; 3]; 6] = [[1.0, 0.97, 0.9], [1.0, 0.95, 0.82], [0.98, 0.9, 0.84], [0.92, 0.95, 0.98], [1.0, 1.0, 1.0], [0.95, 0.92, 0.86]];
+const SIDING_TINTS: [[f32; 3]; 5] = [[1.0, 1.0, 1.0], [0.85, 0.92, 1.0], [0.88, 0.96, 0.88], [1.0, 0.94, 0.84], [0.8, 0.8, 0.82]];
 const ROOF_TINTS: [[f32; 3]; 4] = [[1.0, 1.0, 1.0], [0.85, 0.75, 0.72], [0.7, 0.62, 0.6], [1.05, 0.95, 0.85]];
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 
@@ -1159,21 +1150,13 @@ fn pitched_roof(
 
 /// Socle : du terrain (le plus bas de l'emprise, un peu enterré) au plancher.
 fn plinth(world: &World, mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, floor: f32) {
-    let low = fp
-        .corners(lot)
-        .iter()
-        .map(|c| ground_altitude_m(world, c[0], c[1]))
-        .fold(f32::INFINITY, f32::min);
+    let low = fp.corners(lot).iter().map(|c| ground_altitude_m(world, c[0], c[1])).fold(f32::INFINITY, f32::min);
     walls(mesh, lot, fp, low - 1.0, floor, floor, Layer::Concrete, Layer::Concrete, [0.85, 0.84, 0.82]);
 }
 
 /// Altitude du plancher : le point le plus haut de l'emprise + une marche.
 fn floor_level(world: &World, lot: &Lot, fp: &Footprint) -> f32 {
-    fp.corners(lot)
-        .iter()
-        .map(|c| ground_altitude_m(world, c[0], c[1]))
-        .fold(f32::NEG_INFINITY, f32::max)
-        + 0.3
+    fp.corners(lot).iter().map(|c| ground_altitude_m(world, c[0], c[1])).fold(f32::NEG_INFINITY, f32::max) + 0.3
 }
 
 /// Sol d'une zone de la parcelle, épousant le terrain (grille 3×3).
@@ -1305,17 +1288,26 @@ fn shell(world: &World, lot: &Lot, kind: BuildingKind, capacity: u32) -> (Footpr
         Archetype::Apartments => {
             let depth = (lot.depth() - 1.5).clamp(7.2, 16.0).min(lot.depth() - 0.5);
             let front = lot.ahead - dice.range(0.05, 0.25);
-            { let w = 3.7f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
+            {
+                let w = 3.7f32.min(lot.half_width - 0.15);
+                Footprint { r0: -w, r1: w, f0: front - depth, f1: front }
+            }
         }
         Archetype::Shop | Archetype::Offices => {
             let depth = (lot.depth() - 1.5).clamp(7.4, 18.0).min(lot.depth() - 0.3);
             let front = lot.ahead - 0.2;
-            { let w = 3.8f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
+            {
+                let w = 3.8f32.min(lot.half_width - 0.15);
+                Footprint { r0: -w, r1: w, f0: front - depth, f1: front }
+            }
         }
         Archetype::Factory => {
             let depth = (lot.depth() - 1.0).clamp(7.6, 20.0).min(lot.depth() - 0.3);
             let front = lot.ahead - dice.range(0.05, 0.25);
-            { let w = 3.85f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } }
+            {
+                let w = 3.85f32.min(lot.half_width - 0.15);
+                Footprint { r0: -w, r1: w, f0: front - depth, f1: front }
+            }
         }
     };
     let floor = floor_level(world, lot, &fp);
@@ -1411,12 +1403,7 @@ fn hoarding(world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
     let (f0, f1) = (-lot.back + inset, lot.ahead - inset);
     let [panel, height] = Layer::Hoarding.size_m();
     // (début, fin, normale extérieure) de chaque côté, en repère parcelle.
-    let sides = [
-        ([r0, f0], [r1, f0], [0.0, -1.0]),
-        ([r1, f0], [r1, f1], [1.0, 0.0]),
-        ([r1, f1], [r0, f1], [0.0, 1.0]),
-        ([r0, f1], [r0, f0], [-1.0, 0.0]),
-    ];
+    let sides = [([r0, f0], [r1, f0], [0.0, -1.0]), ([r1, f0], [r1, f1], [1.0, 0.0]), ([r1, f1], [r0, f1], [0.0, 1.0]), ([r0, f1], [r0, f0], [-1.0, 0.0])];
     for (k, (a, b, n)) in sides.iter().enumerate() {
         let length = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
         // Au loin : un pan continu par côté, sans portail.
@@ -1498,7 +1485,17 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
                 // Dalle coulée progressivement depuis l'arrière, coffrage autour.
                 let poured = Footprint { f1: fp.f0 + (fp.f1 - fp.f0) * within.max(0.15), ..fp };
                 cuboid(mesh, lot, &poured, floor - 0.8, floor, Layer::Concrete, Layer::Concrete, [0.78, 0.77, 0.74]);
-                walls(mesh, lot, &Footprint { r0: fp.r0 - 0.1, r1: fp.r1 + 0.1, f0: fp.f0 - 0.1, f1: fp.f1 + 0.1 }, floor - 0.8, floor + 0.25, floor, Layer::Siding, Layer::Siding, [0.85, 0.65, 0.4]);
+                walls(
+                    mesh,
+                    lot,
+                    &Footprint { r0: fp.r0 - 0.1, r1: fp.r1 + 0.1, f0: fp.f0 - 0.1, f1: fp.f1 + 0.1 },
+                    floor - 0.8,
+                    floor + 0.25,
+                    floor,
+                    Layer::Siding,
+                    Layer::Siding,
+                    [0.85, 0.65, 0.4],
+                );
             }
         }
         ConstructionStage::Structure => {
@@ -1507,7 +1504,8 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
             // Murs montés jusqu'au niveau sous la dalle en cours.
             let level_h = if matches!(arch, Archetype::Shop | Archetype::Offices) { SHOP_FLOOR_M } else { FLOOR_M };
             let walls_to = (built - FLOOR_M).max(floor);
-            let block = if matches!(arch, Archetype::House | Archetype::Townhouse) { (Layer::Brick, [0.95, 0.9, 0.85]) } else { (Layer::Concrete, [0.86, 0.85, 0.82]) };
+            let block =
+                if matches!(arch, Archetype::House | Archetype::Townhouse) { (Layer::Brick, [0.95, 0.9, 0.85]) } else { (Layer::Concrete, [0.86, 0.85, 0.82]) };
             if walls_to > floor + 0.5 {
                 walls(mesh, lot, &fp, floor, walls_to, floor, block.0, block.0, block.1);
             }
@@ -1521,7 +1519,11 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
                 }
                 y += FLOOR_M;
             }
-            let columns: &[(f32, f32)] = if lot.far { &[] } else { &[(fp.r0, fp.f0), (fp.r1, fp.f0), (fp.r1, fp.f1), (fp.r0, fp.f1), ((fp.r0 + fp.r1) * 0.5, fp.f0), ((fp.r0 + fp.r1) * 0.5, fp.f1)] };
+            let columns: &[(f32, f32)] = if lot.far {
+                &[]
+            } else {
+                &[(fp.r0, fp.f0), (fp.r1, fp.f0), (fp.r1, fp.f1), (fp.r0, fp.f1), ((fp.r0 + fp.r1) * 0.5, fp.f0), ((fp.r0 + fp.r1) * 0.5, fp.f1)]
+            };
             for &(r, f) in columns {
                 let col = Footprint { r0: r - 0.18, r1: r + 0.18, f0: f - 0.18, f1: f + 0.18 };
                 let col = Footprint { r0: col.r0.max(fp.r0), r1: col.r1.min(fp.r1), f0: col.f0.max(fp.f0), f1: col.f1.min(fp.f1) };
@@ -1590,8 +1592,7 @@ fn garden_house(site: &Site) -> Option<Footprint> {
         });
     }
     let (arch, _) = archetype(site.kind, site.capacity);
-    matches!(arch, Archetype::House | Archetype::Townhouse)
-        .then(|| house_plan(&site.lot, arch == Archetype::Townhouse, &mut building_dice(site.lot.tile)))
+    matches!(arch, Archetype::House | Archetype::Townhouse).then(|| house_plan(&site.lot, arch == Archetype::Townhouse, &mut building_dice(site.lot.tile)))
 }
 
 /// Un arbre de la zone jouable a-t-il sa place en `(x, z)` (tuile `tile`) ?
@@ -1759,7 +1760,10 @@ fn house(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors
 fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice: &mut Dice) {
     let depth = (lot.depth() - 1.5).clamp(7.2, 16.0).min(lot.depth() - 0.5);
     let front = lot.ahead - dice.range(0.05, 0.25);
-    let fp = { let w = 3.7f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
+    let fp = {
+        let w = 3.7f32.min(lot.half_width - 0.15);
+        Footprint { r0: -w, r1: w, f0: front - depth, f1: front }
+    };
     let floor = floor_level(world, lot, &fp);
     let top = floor + floors as f32 * FLOOR_M;
     let tint = dice.pick(&PLASTER_TINTS);
@@ -1782,7 +1786,10 @@ fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice:
 fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors: u32, dice: &mut Dice) {
     let depth = (lot.depth() - 1.5).clamp(7.4, 18.0).min(lot.depth() - 0.3);
     let front = lot.ahead - 0.2;
-    let fp = { let w = 3.8f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
+    let fp = {
+        let w = 3.8f32.min(lot.half_width - 0.15);
+        Footprint { r0: -w, r1: w, f0: front - depth, f1: front }
+    };
     let floor = floor_level(world, lot, &fp);
     let ground_top = floor + SHOP_FLOOR_M;
     let top = ground_top + floors as f32 * FLOOR_M;
@@ -1818,7 +1825,10 @@ fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors:
 fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
     let depth = (lot.depth() - 1.0).clamp(7.6, 20.0).min(lot.depth() - 0.3);
     let front = lot.ahead - dice.range(0.05, 0.25);
-    let fp = { let w = 3.85f32.min(lot.half_width - 0.15); Footprint { r0: -w, r1: w, f0: front - depth, f1: front } };
+    let fp = {
+        let w = 3.85f32.min(lot.half_width - 0.15);
+        Footprint { r0: -w, r1: w, f0: front - depth, f1: front }
+    };
     let floor = floor_level(world, lot, &fp);
     let eave = floor + 8.0;
     let tint = dice.pick(&[[1.0, 1.0, 1.0], [0.85, 0.92, 1.0], [1.0, 0.95, 0.85], [0.82, 0.9, 0.82]]);
@@ -1933,7 +1943,13 @@ pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32,
 }
 
 /// Comme [`buildings_in`] ; note aussi dans `solids` ce qui arrête la caméra.
-pub fn buildings_and_solids(world: &World, roads: &RoadIndex, [x0, y0, x1, y1]: [u32; 4], far: bool, mut solids: Option<&mut crate::camera::SolidPatch>) -> UrbanMesh {
+pub fn buildings_and_solids(
+    world: &World,
+    roads: &RoadIndex,
+    [x0, y0, x1, y1]: [u32; 4],
+    far: bool,
+    mut solids: Option<&mut crate::camera::SolidPatch>,
+) -> UrbanMesh {
     let grid = world.zoning().grid();
     let mut mesh = UrbanMesh::default();
     for y in y0..y1.min(grid.height()) {
@@ -2186,11 +2202,7 @@ mod tests {
             let seg = world.roads().segment(own.segment).expect("route de la parcelle");
             let mut pts = Vec::new();
             seg.curve.sample_into(64, &mut pts);
-            let nearest = pts
-                .iter()
-                .map(|p| [p.x.to_f32(), p.y.to_f32()])
-                .min_by(|a, b| dist2(*a, lot.center).total_cmp(&dist2(*b, lot.center)))
-                .unwrap();
+            let nearest = pts.iter().map(|p| [p.x.to_f32(), p.y.to_f32()]).min_by(|a, b| dist2(*a, lot.center).total_cmp(&dist2(*b, lot.center))).unwrap();
             let to_road = [nearest[0] - lot.center[0], nearest[1] - lot.center[1]];
             assert!(to_road[0] * lot.front[0] + to_road[1] * lot.front[1] > 0.0);
             checked += 1;
@@ -2264,19 +2276,13 @@ mod tests {
             let mut mesh = UrbanMesh::default();
             push_building(&world, &mut mesh, &lot, tall, 48, stage, within);
             assert!(mesh.is_sane(), "{stage:?}");
-            let layers: std::collections::HashSet<usize> =
-                mesh.colors.iter().map(|c| (c[3] * LAYER_ENCODING).round() as usize).collect();
+            let layers: std::collections::HashSet<usize> = mesh.colors.iter().map(|c| (c[3] * LAYER_ENCODING).round() as usize).collect();
             assert!(layers.contains(&Layer::Hoarding.index()), "{stage:?} : palissade");
             assert!(layers.contains(&Layer::Works.index()), "{stage:?} : terre");
             // La structure monte (hors grue : sous 25 m ; les engins du
             // terrassement ne comptent pas).
             let ground = ground_altitude_m(&world, lot.center[0], lot.center[1]);
-            let height = mesh
-                .positions
-                .iter()
-                .filter(|p| p[1] < ground + 25.0)
-                .map(|p| p[1] - ground)
-                .fold(0.0, f32::max);
+            let height = mesh.positions.iter().filter(|p| p[1] < ground + 25.0).map(|p| p[1] - ground).fold(0.0, f32::max);
             if stage == ConstructionStage::Structure {
                 assert!(height >= previous_height - 0.01, "{stage:?} {within} : {height} < {previous_height}");
                 previous_height = height;
@@ -2306,7 +2312,6 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(buildings_signature(&world, 0, 0, 128, 128), buildings_signature(&world, 0, 0, 128, 128));
     }
-
 }
 
 #[cfg(test)]

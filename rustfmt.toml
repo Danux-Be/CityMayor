@@ -1,0 +1,4 @@
+# Lignes longues : le style du projet depuis le début (largeur choisie pour
+# changer le moins de code au premier formatage).
+max_width = 160
+use_small_heuristics = "Max"

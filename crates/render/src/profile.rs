@@ -85,7 +85,14 @@ pub fn profile(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f32, abov
 /// Comme [`profile`], avec la hauteur imposée aux bouts (`Some`) : une
 /// route qui entre dans un rond-point arrive à son niveau.
 #[must_use]
-pub fn profile_pinned(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f32, above: &[(f32, f32)], ends: [Option<f32>; 2]) -> (Vec<[f32; 3]>, Vec<Structure>) {
+pub fn profile_pinned(
+    world: &World,
+    plan: &[[f32; 2]],
+    spec: RoadSpec,
+    lift: f32,
+    above: &[(f32, f32)],
+    ends: [Option<f32>; 2],
+) -> (Vec<[f32; 3]>, Vec<Structure>) {
     let n = plan.len();
     let mut s = Vec::with_capacity(n);
     let mut acc = 0.0;
@@ -111,7 +118,8 @@ pub fn profile_pinned(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f3
     let g = max_grade(spec);
 
     // Contraintes dures : tirant d'air et passages supérieurs.
-    let mut hard: Vec<(f32, f32)> = (0..n).filter(|&i| wet[i]).map(|i| (s[i], level(i) + if raised[i].is_some() { STREAM_CLEARANCE_M } else { WATER_CLEARANCE_M })).collect();
+    let mut hard: Vec<(f32, f32)> =
+        (0..n).filter(|&i| wet[i]).map(|i| (s[i], level(i) + if raised[i].is_some() { STREAM_CLEARANCE_M } else { WATER_CLEARANCE_M })).collect();
     hard.extend_from_slice(above);
 
     let mut y = vec![0.0f32; n];

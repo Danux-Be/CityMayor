@@ -47,16 +47,9 @@ impl<T> Grid<T> {
         }
         let expected = (width as usize) * (height as usize);
         if cells.len() != expected {
-            return Err(GridError::CellCount {
-                expected,
-                got: cells.len(),
-            });
+            return Err(GridError::CellCount { expected, got: cells.len() });
         }
-        Ok(Self {
-            width,
-            height,
-            cells,
-        })
+        Ok(Self { width, height, cells })
     }
 
     #[must_use]
@@ -81,22 +74,14 @@ impl<T> Grid<T> {
 
     #[must_use]
     pub const fn tile_at(&self, x: u32, y: u32) -> Option<TileId> {
-        if x < self.width && y < self.height {
-            Some(TileId::new(y * self.width + x))
-        } else {
-            None
-        }
+        if x < self.width && y < self.height { Some(TileId::new(y * self.width + x)) } else { None }
     }
 
     #[must_use]
     pub const fn xy(&self, tile: TileId) -> Option<(u32, u32)> {
         // Un TileId hors grille est un bug d'appelant : on renvoie None plutôt
         // que de paniquer, pour rester utilisable depuis du code UI.
-        if tile.raw() < self.width * self.height {
-            Some((tile.raw() % self.width, tile.raw() / self.width))
-        } else {
-            None
-        }
+        if tile.raw() < self.width * self.height { Some((tile.raw() % self.width, tile.raw() / self.width)) } else { None }
     }
 
     #[must_use]
@@ -125,17 +110,11 @@ impl<T> Grid<T> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (TileId, &T)> + '_ {
-        self.cells
-            .iter()
-            .enumerate()
-            .map(|(i, cell)| (TileId::new(i as u32), cell))
+        self.cells.iter().enumerate().map(|(i, cell)| (TileId::new(i as u32), cell))
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (TileId, &mut T)> + '_ {
-        self.cells
-            .iter_mut()
-            .enumerate()
-            .map(|(i, cell)| (TileId::new(i as u32), cell))
+        self.cells.iter_mut().enumerate().map(|(i, cell)| (TileId::new(i as u32), cell))
     }
 }
 
@@ -143,11 +122,7 @@ impl<T: Copy> Grid<T> {
     #[must_use]
     pub fn new_filled(width: u32, height: u32, value: T) -> Self {
         assert!(width > 0 && height > 0, "grille vide : {width}x{height}");
-        Self {
-            width,
-            height,
-            cells: vec![value; (width as usize) * (height as usize)],
-        }
+        Self { width, height, cells: vec![value; (width as usize) * (height as usize)] }
     }
 
     pub fn fill(&mut self, value: T) {
@@ -172,13 +147,7 @@ mod tests {
     #[test]
     fn rejects_bad_buffer() {
         let err = Grid::from_vec(2, 2, vec![0u8; 3]).unwrap_err();
-        assert_eq!(
-            err,
-            GridError::CellCount {
-                expected: 4,
-                got: 3
-            }
-        );
+        assert_eq!(err, GridError::CellCount { expected: 4, got: 3 });
     }
 
     #[test]

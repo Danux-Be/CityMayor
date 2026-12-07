@@ -104,11 +104,7 @@ pub fn primary(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> Response {
     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     let size = (size.y * 0.42).clamp(13.0, 26.0);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, font(size), if enabled { ACCENT_DARK } else { FAINT });
-    if enabled {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
-    }
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
 
 /// Bouton sombre.

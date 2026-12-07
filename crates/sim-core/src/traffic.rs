@@ -355,14 +355,7 @@ fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
 /// Itinéraire d'un logement à un lieu de travail : on quitte la parcelle
 /// par sa route (vers l'un ou l'autre bout, selon les sens permis) et on
 /// arrive par la route de la parcelle d'arrivée.
-pub fn route(
-    network: &RoadNetwork,
-    lots: &LotLayer,
-    buildings: &Buildings,
-    home: BuildingId,
-    work: BuildingId,
-    now: Tick,
-) -> Option<Vec<(SegmentId, bool)>> {
+pub fn route(network: &RoadNetwork, lots: &LotLayer, buildings: &Buildings, home: BuildingId, work: BuildingId, now: Tick) -> Option<Vec<(SegmentId, bool)>> {
     let from_lot = lots.at(buildings.get(home)?.tile)?;
     let to_lot = lots.at(buildings.get(work)?.tile)?;
     let (from_seg, to_seg) = (network.segment(from_lot.segment)?, network.segment(to_lot.segment)?);

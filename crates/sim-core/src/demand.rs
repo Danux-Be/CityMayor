@@ -122,10 +122,8 @@ pub fn compute(census: &Census, p: &DemandParams) -> Demand {
     let commercial_ratio = ratio(census.commercial_jobs, census.population);
     let industrial_ratio = ratio(census.industrial_jobs, census.population);
 
-    let commercial = (Fixed::from_permille(300)
-        + (p.commercial_target_ratio - commercial_ratio).mul(p.commercial_ratio_weight))
-    .mul(commercial_scale)
-    .clamp01();
+    let commercial =
+        (Fixed::from_permille(300) + (p.commercial_target_ratio - commercial_ratio).mul(p.commercial_ratio_weight)).mul(commercial_scale).clamp01();
 
     let industrial = (Fixed::from_permille(300)
         + (p.industrial_target_ratio - industrial_ratio).mul(p.industrial_ratio_weight)
@@ -133,11 +131,7 @@ pub fn compute(census: &Census, p: &DemandParams) -> Demand {
     .mul(industrial_scale)
     .clamp01();
 
-    Demand {
-        residential,
-        commercial,
-        industrial,
-    }
+    Demand { residential, commercial, industrial }
 }
 
 fn scale_for(population: u32, threshold: u32) -> Fixed {
@@ -152,8 +146,7 @@ fn ratio(numerator: u32, denominator: u32) -> Fixed {
         return Fixed::ZERO;
     }
     // Plafonné à 4.0 : au-delà, le ratio écraserait le terme de demande.
-    Fixed::from_ratio(numerator.min(denominator.saturating_mul(4)) as i32, denominator as i32)
-        .clamp(Fixed::ZERO, Fixed::from_int(4))
+    Fixed::from_ratio(numerator.min(denominator.saturating_mul(4)) as i32, denominator as i32).clamp(Fixed::ZERO, Fixed::from_int(4))
 }
 
 #[cfg(test)]
@@ -177,10 +170,7 @@ mod tests {
 
     #[test]
     fn empty_plot_wants_housing() {
-        let d = compute(
-            &census(0, 0, 0, Fixed::HALF),
-            &DemandParams::default(),
-        );
+        let d = compute(&census(0, 0, 0, Fixed::HALF), &DemandParams::default());
         assert_eq!(d.residential, Fixed::from_permille(600));
         assert!(d.commercial < Fixed::from_permille(550), "pas de commerce sans habitants");
         assert!(d.industrial < Fixed::from_permille(550), "pas d'industrie sans habitants");
@@ -190,35 +180,21 @@ mod tests {
     fn spare_housing_and_matching_jobs_stop_growth() {
         // 100 habitants dans 160 logements (37.5 % de vacance), 55 emplois pour
         // 50 actifs : la ville n'a plus de raison de construire du résidentiel.
-        let d = compute(
-            &census(100, 160, 55, Fixed::from_permille(700)),
-            &DemandParams::default(),
-        );
+        let d = compute(&census(100, 160, 55, Fixed::from_permille(700)), &DemandParams::default());
         let growth_threshold = crate::SimConfig::default().growth_threshold;
-        assert!(
-            d.residential < growth_threshold,
-            "demande R = {} devrait rester sous le seuil de croissance {}",
-            d.residential,
-            growth_threshold
-        );
+        assert!(d.residential < growth_threshold, "demande R = {} devrait rester sous le seuil de croissance {}", d.residential, growth_threshold);
     }
 
     #[test]
     fn open_jobs_without_housing_max_out_residential() {
         // Beaucoup d'emplois, zéro vacance : c'est le signal d'or pour construire.
-        let d = compute(
-            &census(100, 100, 110, Fixed::from_permille(700)),
-            &DemandParams::default(),
-        );
+        let d = compute(&census(100, 100, 110, Fixed::from_permille(700)), &DemandParams::default());
         assert_eq!(d.residential, Fixed::ONE);
     }
 
     #[test]
     fn shortage_of_shops_creates_commercial_demand() {
-        let d = compute(
-            &census(200, 240, 10, Fixed::from_permille(600)),
-            &DemandParams::default(),
-        );
+        let d = compute(&census(200, 240, 10, Fixed::from_permille(600)), &DemandParams::default());
         assert!(d.commercial > Fixed::from_permille(600));
     }
 

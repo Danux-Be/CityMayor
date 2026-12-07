@@ -20,7 +20,8 @@
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Dam, DamError, Fixed, LandError, PaintChange, PaintStroke, Point, Rect, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
+    BrushKind, Command, Dam, DamError, Fixed, LandError, PaintChange, PaintStroke, Point, Rect, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal,
+    Surface, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
 };
 
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
@@ -36,14 +37,26 @@ pub const ROUNDABOUT_RADII_M: [i32; 3] = [14, 20, 28];
 pub enum Tool {
     /// Aucun outil : le clic gauche déplace la caméra.
     Select,
-    Road { spec: RoadSpec, curved: bool },
-    Roundabout { radius_m: i32 },
+    Road {
+        spec: RoadSpec,
+        curved: bool,
+    },
+    Roundabout {
+        radius_m: i32,
+    },
     Zone(ZoneType),
     Bulldoze,
     /// Terrassement : outil, rayon (m), indice de force.
-    Terrain { kind: BrushKind, radius_m: u16, strength: u8 },
+    Terrain {
+        kind: BrushKind,
+        radius_m: u16,
+        strength: u8,
+    },
     /// Peinture du sol ; `None` : rendre naturel.
-    Paint { surface: Option<Surface>, radius_m: u16 },
+    Paint {
+        surface: Option<Surface>,
+        radius_m: u16,
+    },
     /// Achat de parcelles.
     Land,
     /// Barrage, d'une rive à l'autre (deux clics).
@@ -58,7 +71,13 @@ impl Tool {
     pub fn hint_key(self, step: usize) -> &'static str {
         match self {
             Tool::Select => "tool-hint-select",
-            Tool::Road { curved: false, .. } => if step == 0 { "tool-hint-road-start" } else { "tool-hint-road-end" },
+            Tool::Road { curved: false, .. } => {
+                if step == 0 {
+                    "tool-hint-road-start"
+                } else {
+                    "tool-hint-road-end"
+                }
+            }
             Tool::Road { curved: true, .. } => match step {
                 0 => "tool-hint-road-start",
                 1 => "tool-hint-curve-control",
@@ -70,8 +89,20 @@ impl Tool {
             Tool::Land => "tool-hint-land",
             Tool::Paint { .. } => "tool-hint-paint",
             Tool::Service(_) => "tool-hint-service",
-            Tool::Dam => if step == 0 { "tool-hint-dam-start" } else { "tool-hint-dam-end" },
-            Tool::Terrain { kind: BrushKind::Slope, .. } => if step == 0 { "tool-hint-slope-start" } else { "tool-hint-slope-end" },
+            Tool::Dam => {
+                if step == 0 {
+                    "tool-hint-dam-start"
+                } else {
+                    "tool-hint-dam-end"
+                }
+            }
+            Tool::Terrain { kind: BrushKind::Slope, .. } => {
+                if step == 0 {
+                    "tool-hint-slope-start"
+                } else {
+                    "tool-hint-slope-end"
+                }
+            }
             Tool::Terrain { kind: BrushKind::Level, .. } => "tool-hint-level",
             Tool::Terrain { .. } => "tool-hint-terrain",
         }
@@ -94,27 +125,64 @@ pub enum Ghost {
         validity: Result<(), &'static str>,
     },
     /// Point de contrôle posé, arrivée pas encore choisie (route courbe).
-    Control { from: [f32; 2], control: [f32; 2] },
-    Roundabout { center: [f32; 2], radius_m: f32, spec: RoadSpec, validity: Result<(), &'static str> },
+    Control {
+        from: [f32; 2],
+        control: [f32; 2],
+    },
+    Roundabout {
+        center: [f32; 2],
+        radius_m: f32,
+        spec: RoadSpec,
+        validity: Result<(), &'static str>,
+    },
     /// Rectangle de tuiles ; `zone: None` = démolition.
-    Area { rect: Rect, zone: Option<ZoneType> },
+    Area {
+        rect: Rect,
+        zone: Option<ZoneType>,
+    },
     /// Terrassement : le geste en cours (ou un passage, au survol) et ce
     /// qu'il changerait.
-    Terrain { center: [f32; 2], stroke: TerrainStroke, plan: TerrainPlan, validity: Result<(), TerraformError> },
+    Terrain {
+        center: [f32; 2],
+        stroke: TerrainStroke,
+        plan: TerrainPlan,
+        validity: Result<(), TerraformError>,
+    },
     /// Peinture : le geste en cours (ou un passage, au survol).
-    Paint { center: [f32; 2], stroke: PaintStroke, plan: Result<Vec<PaintChange>, TerraformError> },
+    Paint {
+        center: [f32; 2],
+        stroke: PaintStroke,
+        plan: Result<Vec<PaintChange>, TerraformError>,
+    },
     /// Parcelle visée : son prix, ou pourquoi elle n'est pas à vendre.
-    Parcel { column: u32, row: u32, price: Result<i64, LandError> },
+    Parcel {
+        column: u32,
+        row: u32,
+        price: Result<i64, LandError>,
+    },
     /// Barrage tracé, et ce qu'il donnerait.
-    Dam { from: [f32; 2], to: [f32; 2], plan: Result<Box<Dam>, DamError> },
+    Dam {
+        from: [f32; 2],
+        to: [f32; 2],
+        plan: Result<Box<Dam>, DamError>,
+    },
     /// Service visé, et ce que donnerait la pose.
-    Service { kind: ServiceKind, plan: Result<Box<ServicePlan>, ServiceRefusal> },
+    Service {
+        kind: ServiceKind,
+        plan: Result<Box<ServicePlan>, ServiceRefusal>,
+    },
     /// Service visé par la démolition.
-    ServiceTarget { id: u32 },
+    ServiceTarget {
+        id: u32,
+    },
     /// Route visée par la démolition.
-    RoadTarget { segment: SegmentId },
+    RoadTarget {
+        segment: SegmentId,
+    },
     /// Barrage visé par la démolition.
-    DamTarget { id: u32 },
+    DamTarget {
+        id: u32,
+    },
 }
 
 /// État d'un outil pendant un geste.
@@ -259,9 +327,7 @@ impl ToolController {
                 Ghost::Paint { center: cursor, stroke, plan }
             }
             Tool::Bulldoze => match self.drag_from {
-                Some(from) if dist(from, cursor) > 4.0 => {
-                    self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None })
-                }
+                Some(from) if dist(from, cursor) > 4.0 => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
                 _ => match (road_under(world, cursor), dam_under(world, cursor), world.service_at(point(cursor))) {
                     (Some(segment), ..) => Ghost::RoadTarget { segment },
                     (None, Some(id), _) => Ghost::DamTarget { id },
@@ -364,11 +430,7 @@ impl ToolController {
                 match ghost {
                     Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), .. } => {
                         // Direction d'arrivée, pour prolonger sans cassure.
-                        let control = if curved {
-                            self.points.get(1).copied().or_else(|| self.tangent.map(|t| smooth_control(from, t, to)))
-                        } else {
-                            None
-                        };
+                        let control = if curved { self.points.get(1).copied().or_else(|| self.tangent.map(|t| smooth_control(from, t, to))) } else { None };
                         self.tangent = control.and_then(|c| unit(c, to)).or_else(|| curved.then(|| unit(from, to)).flatten());
                         commands.push(Command::BuildCurve {
                             from: point(from),
@@ -386,11 +448,7 @@ impl ToolController {
             }
             Tool::Roundabout { radius_m } => {
                 if let Ghost::Roundabout { validity: Ok(()), spec, .. } = ghost {
-                    commands.push(Command::BuildRoundabout {
-                        center: point(cursor),
-                        radius_m: Fixed::from_int(radius_m),
-                        spec,
-                    });
+                    commands.push(Command::BuildRoundabout { center: point(cursor), radius_m: Fixed::from_int(radius_m), spec });
                 }
             }
             Tool::Zone(zone) => {
@@ -499,10 +557,7 @@ fn distance_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 /// (courbe quadratique convertie en cubique : poignées à 2/3 du contrôle).
 fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32; 2]>, spec: RoadSpec) -> Ghost {
     let (from_handle, to_handle) = match control {
-        Some(c) => (
-            [(c[0] - from[0]) * 2.0 / 3.0, (c[1] - from[1]) * 2.0 / 3.0],
-            [(to[0] - c[0]) * 2.0 / 3.0, (to[1] - c[1]) * 2.0 / 3.0],
-        ),
+        Some(c) => ([(c[0] - from[0]) * 2.0 / 3.0, (c[1] - from[1]) * 2.0 / 3.0], [(to[0] - c[0]) * 2.0 / 3.0, (to[1] - c[1]) * 2.0 / 3.0]),
         None => ([0.0, 0.0], [0.0, 0.0]),
     };
     let curve = |t: f32| {
@@ -510,10 +565,7 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
         let c1 = [to[0] - to_handle[0], to[1] - to_handle[1]];
         let u = 1.0 - t;
         let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-        [
-            w[0] * from[0] + w[1] * c0[0] + w[2] * c1[0] + w[3] * to[0],
-            w[0] * from[1] + w[1] * c0[1] + w[2] * c1[1] + w[3] * to[1],
-        ]
+        [w[0] * from[0] + w[1] * c0[0] + w[2] * c1[0] + w[3] * to[0], w[0] * from[1] + w[1] * c0[1] + w[2] * c1[1] + w[3] * to[1]]
     };
     let samples: Vec<[f32; 2]> = (0..=32).map(|k| curve(k as f32 / 32.0)).collect();
     let length_m: f32 = samples.windows(2).map(|w| dist(w[0], w[1])).sum();
@@ -551,11 +603,7 @@ fn in_bounds(world: &World, p: [f32; 2]) -> bool {
 /// Sol sous l'eau (mer, fleuve, rivière, lac).
 fn under_water(world: &World, p: [f32; 2]) -> bool {
     let size = world.config().tile_size_m as f32;
-    world
-        .zoning()
-        .grid()
-        .tile_at((p[0] / size) as u32, (p[1] / size) as u32)
-        .is_some_and(|t| world.terrain().water_level_cm(t).is_some())
+    world.zoning().grid().tile_at((p[0] / size) as u32, (p[1] / size) as u32).is_some_and(|t| world.terrain().water_level_cm(t).is_some())
 }
 
 /// Emprise circulaire constructible : dans la carte, hors de l'eau.

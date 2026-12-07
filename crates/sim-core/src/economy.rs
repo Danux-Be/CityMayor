@@ -133,9 +133,8 @@ impl Treasury {
     /// en continu, et base du règlement mensuel).
     #[must_use]
     pub fn estimate(&self, census: &Census, road_segments: u32, buildings: u32, nature: NatureBudget, params: &BudgetParams) -> BudgetBreakdown {
-        let scaled = |base: i64, count: u32, percent: u8| {
-            i64::from(count).saturating_mul(base).saturating_mul(i64::from(percent)) / i64::from(NEUTRAL_TAX_PERCENT)
-        };
+        let scaled =
+            |base: i64, count: u32, percent: u8| i64::from(count).saturating_mul(base).saturating_mul(i64::from(percent)) / i64::from(NEUTRAL_TAX_PERCENT);
         BudgetBreakdown {
             residential_tax_cents: scaled(params.tax_per_resident_cents, census.population, self.tax_percent[0]),
             business_tax_cents: scaled(params.tax_per_job_cents, census.employed, self.tax_percent[1]),
@@ -153,14 +152,7 @@ impl Treasury {
     }
 
     /// Règle le mois : encaisse les impôts, paie l'entretien.
-    pub fn settle_month(
-        &mut self,
-        census: &Census,
-        road_segments: u32,
-        buildings: u32,
-        nature: NatureBudget,
-        params: &BudgetParams,
-    ) -> BudgetReport {
+    pub fn settle_month(&mut self, census: &Census, road_segments: u32, buildings: u32, nature: NatureBudget, params: &BudgetParams) -> BudgetReport {
         let breakdown = self.estimate(census, road_segments, buildings, nature, params);
         let (income, expenses, net) = (breakdown.income_cents(), breakdown.expenses_cents(), breakdown.net_cents());
         self.last_breakdown = breakdown;
@@ -172,12 +164,7 @@ impl Treasury {
         self.last_expenses_cents = expenses;
         self.month_count = self.month_count.saturating_add(1);
 
-        BudgetReport {
-            income_cents: income,
-            expenses_cents: expenses,
-            net_cents: net,
-            funds_cents: self.funds_cents,
-        }
+        BudgetReport { income_cents: income, expenses_cents: expenses, net_cents: net, funds_cents: self.funds_cents }
     }
 }
 
@@ -189,11 +176,7 @@ mod tests {
     fn taxes_follow_population_and_jobs() {
         let params = BudgetParams::default();
         let mut treasury = Treasury::new(&params);
-        let census = Census {
-            population: 100,
-            employed: 40,
-            ..Census::default()
-        };
+        let census = Census { population: 100, employed: 40, ..Census::default() };
         let report = treasury.settle_month(&census, 10, 20, NatureBudget::default(), &params);
         assert_eq!(report.income_cents, 100 * 800 + 40 * 600);
         assert_eq!(report.expenses_cents, 10 * 150 + 20 * 100);

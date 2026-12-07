@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use sim_core::{BuildingKind, ServiceKind};
 
-use crate::urban::{Layer, Lot, UrbanMesh, LAYER_COUNT, LAYER_ENCODING};
+use crate::urban::{LAYER_COUNT, LAYER_ENCODING, Layer, Lot, UrbanMesh};
 
 /// Largeur d'une case de parcelle dans les modèles (m).
 pub const CELL_M: f32 = 8.0;
@@ -158,9 +158,7 @@ impl ServiceDesign {
     #[must_use]
     pub fn of(kind: ServiceKind) -> &'static Self {
         static DESIGNS: OnceLock<Vec<ServiceDesign>> = OnceLock::new();
-        let designs = DESIGNS.get_or_init(|| {
-            Self::from_glb(include_bytes!("../assets/buildings/services.glb")).unwrap_or_else(|e| panic!("services : {e}"))
-        });
+        let designs = DESIGNS.get_or_init(|| Self::from_glb(include_bytes!("../assets/buildings/services.glb")).unwrap_or_else(|e| panic!("services : {e}")));
         &designs[kind as usize]
     }
 
@@ -206,9 +204,7 @@ fn tree_marks(mesh: &gltf::Mesh<'_>, blob: Option<&[u8]>) -> Option<Vec<[f32; 2]
     });
     let positions: Vec<[f32; 3]> = reader.read_positions()?.collect();
     let indices: Vec<u32> = reader.read_indices()?.into_u32().collect();
-    let corner = |t: &[u32]| {
-        t.iter().map(|i| positions[*i as usize]).fold([f32::INFINITY; 2], |m, p| [m[0].min(p[0]), m[1].min(-p[2])])
-    };
+    let corner = |t: &[u32]| t.iter().map(|i| positions[*i as usize]).fold([f32::INFINITY; 2], |m, p| [m[0].min(p[0]), m[1].min(-p[2])]);
     Some(indices.chunks_exact(3).map(corner).collect())
 }
 
@@ -323,7 +319,11 @@ pub fn design_for(lot: &Lot, kind: BuildingKind, capacity: u32) -> Option<&'stat
         return None;
     }
     let fits = |d: &Design, family: Family, strict: bool| {
-        d.family == family && d.cells == lot.cells && d.rows == lot.rows && (angle || d.depth <= lot.depth() - 0.2) && (!strict || d.levels[lot.wealth.min(2) as usize])
+        d.family == family
+            && d.cells == lot.cells
+            && d.rows == lot.rows
+            && (angle || d.depth <= lot.depth() - 0.2)
+            && (!strict || d.levels[lot.wealth.min(2) as usize])
     };
     // À défaut du bon niveau de richesse, n'importe lequel.
     for strict in [true, false] {
@@ -442,13 +442,13 @@ fn push_part(mesh: &mut UrbanMesh, lot: &Lot, part: &Part, place: Placement, tin
             *uv
         }
     }));
-    mesh.colors.extend(part.colors.iter().map(|c| {
-        if tintable((c[3] * LAYER_ENCODING).round() as usize) {
-            [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], c[3]]
-        } else {
-            *c
-        }
-    }));
+    mesh.colors.extend(
+        part.colors.iter().map(
+            |c| {
+                if tintable((c[3] * LAYER_ENCODING).round() as usize) { [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], c[3]] } else { *c }
+            },
+        ),
+    );
     if place.mirror < 0.0 {
         mesh.indices.extend(part.indices.chunks_exact(3).flat_map(|t| [t[0] + base, t[2] + base, t[1] + base]));
     } else {
@@ -507,7 +507,9 @@ mod tests {
         for (cells, rows) in [(1, 1), (2, 1), (2, 2), (3, 2)] {
             for (kind, capacity) in [(BuildingKind::Household, 46), (BuildingKind::Shop, 20)] {
                 for wealth in 0..3 {
-                    let found = corners.iter().any(|d| (d.cells, d.rows) == (cells, rows) && d.levels[wealth] && families(kind, capacity).iter().any(|(f, _)| *f == d.family));
+                    let found = corners
+                        .iter()
+                        .any(|d| (d.cells, d.rows) == (cells, rows) && d.levels[wealth] && families(kind, capacity).iter().any(|(f, _)| *f == d.family));
                     assert!(found, "{cells}x{rows} {kind:?} richesse {wealth}");
                 }
             }

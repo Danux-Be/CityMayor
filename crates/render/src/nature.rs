@@ -94,10 +94,7 @@ fn above_water_m(world: &World, x: f32, z: f32, y: f32) -> f32 {
 /// Densité de forêt `0..1` (0 sans générateur).
 #[must_use]
 pub fn forest_density(world: &World, x: f32, z: f32, altitude_m: f32) -> f32 {
-    world.worldgen().map_or(0.0, |g| {
-        g.forest_density_q16((x * 100.0) as i64, (z * 100.0) as i64, (altitude_m * 100.0) as i32) as f32
-            / 65_536.0
-    })
+    world.worldgen().map_or(0.0, |g| g.forest_density_q16((x * 100.0) as i64, (z * 100.0) as i64, (altitude_m * 100.0) as i32) as f32 / 65_536.0)
 }
 
 /// Taille de la zone jouable en mètres `(x, z)`.
@@ -367,11 +364,7 @@ pub fn carved_ground_at(world: &World, carve: &RoadCarve, x: f32, z: f32) -> f32
     let (i, j) = (fx.floor(), fz.floor());
     let (u, v) = (fx - i, fz - j);
     let (a, b, c, d) = (vertex(i, j), vertex(i + 1.0, j), vertex(i, j + 1.0), vertex(i + 1.0, j + 1.0));
-    if u + v <= 1.0 {
-        a + u * (b - a) + v * (c - a)
-    } else {
-        d + (1.0 - u) * (c - d) + (1.0 - v) * (b - d)
-    }
+    if u + v <= 1.0 { a + u * (b - a) + v * (c - a) } else { d + (1.0 - u) * (c - d) + (1.0 - v) * (b - d) }
 }
 
 /// Coordonnées d'un axe : un sommet par centre de tuile dans la zone jouable,
@@ -655,13 +648,9 @@ impl TreeModel {
         });
         let positions: Vec<[f32; 3]> = reader.read_positions().ok_or("positions absentes")?.collect();
         let normals: Vec<[f32; 3]> = reader.read_normals().ok_or("normales absentes")?.collect();
-        let colors: Vec<[f32; 4]> = reader
-            .read_colors(0)
-            .map_or_else(|| vec![[0.2, 0.35, 0.15, 1.0]; positions.len()], |c| c.into_rgba_f32().collect());
+        let colors: Vec<[f32; 4]> = reader.read_colors(0).map_or_else(|| vec![[0.2, 0.35, 0.15, 1.0]; positions.len()], |c| c.into_rgba_f32().collect());
         let uvs: Vec<[f32; 2]> = reader.read_tex_coords(0).ok_or("UV absentes")?.into_f32().collect();
-        let indices: Vec<u32> = reader
-            .read_indices()
-            .map_or_else(|| (0..positions.len() as u32).collect(), |i| i.into_u32().collect());
+        let indices: Vec<u32> = reader.read_indices().map_or_else(|| (0..positions.len() as u32).collect(), |i| i.into_u32().collect());
         if normals.len() != positions.len() || colors.len() != positions.len() || uvs.len() != positions.len() {
             return Err("attributs de longueurs différentes".into());
         }
@@ -691,9 +680,7 @@ impl TreeModels {
     /// Si un `.glb` embarqué est illisible (erreur de build, pas d'exécution).
     #[must_use]
     pub fn embedded() -> Self {
-        let load = |bytes: &[u8], name: &str| {
-            TreeModel::from_glb(bytes).unwrap_or_else(|e| panic!("arbre {name} illisible : {e}"))
-        };
+        let load = |bytes: &[u8], name: &str| TreeModel::from_glb(bytes).unwrap_or_else(|e| panic!("arbre {name} illisible : {e}"));
         Self {
             model: [
                 load(include_bytes!("../assets/trees/epicea_lod0.glb"), "epicea"),
@@ -817,11 +804,7 @@ pub fn city_trees(world: &World, cell: &[(TreeSpot, sim_core::TileId)]) -> Vec<T
     let grid = world.zoning().grid();
     let access = world.road_access_view();
     cell.iter()
-        .filter(|(_, id)| {
-            grid.get(*id) == Some(&ZoneType::Unzoned)
-                && world.buildings().at(*id).is_none()
-                && !access.get(id.index()).copied().unwrap_or(false)
-        })
+        .filter(|(_, id)| grid.get(*id) == Some(&ZoneType::Unzoned) && world.buildings().at(*id).is_none() && !access.get(id.index()).copied().unwrap_or(false))
         .map(|(spot, _)| *spot)
         .collect()
 }
@@ -903,7 +886,7 @@ pub fn tree_lod_distances_scaled(lod: TreeLod, detail: TreeDetail) -> ((f32, f32
 /// [`streamed_lod_wanted`] pour un préréglage graphique donné.
 #[must_use]
 pub fn streamed_lod_wanted_scaled(lod: TreeLod, distance: f32, built: bool, detail: TreeDetail) -> bool {
-    let reach = tree_lod_distances_scaled(lod, detail).1 .1 + STREAM_MARGIN_M;
+    let reach = tree_lod_distances_scaled(lod, detail).1.1 + STREAM_MARGIN_M;
     match lod {
         TreeLod::Silhouette => true,
         _ if built => distance < reach + STREAM_HYSTERESIS_M,
@@ -957,10 +940,7 @@ fn plant(world: &World, region: Region, spacing_at: impl Fn(f32, f32) -> Option<
                 continue;
             }
             // Pas d'arbre sur les pentes fortes (on y voit la roche).
-            let slope = (ground_altitude_m(world, px + 3.0, pz) - y)
-                .abs()
-                .max((ground_altitude_m(world, px, pz + 3.0) - y).abs())
-                / 3.0;
+            let slope = (ground_altitude_m(world, px + 3.0, pz) - y).abs().max((ground_altitude_m(world, px, pz + 3.0) - y).abs()) / 3.0;
             if slope > 0.7 {
                 continue;
             }
@@ -1002,11 +982,7 @@ fn push_model(chunk: &mut TreeChunk, model: &TreeModel, base: [f32; 3], spot: &T
     let tint = [tone * (1.0 + autumn * 0.45), tone * (1.0 - autumn * 0.1), tone * (1.0 - autumn * 0.45)];
     for (((p, n), c), uv) in model.positions.iter().zip(&model.normals).zip(&model.colors).zip(&model.uvs) {
         let (x, z) = (p[0] * cos - p[2] * sin, p[0] * sin + p[2] * cos);
-        chunk.positions.push([
-            base[0] + x * spot.scale,
-            base[1] + p[1] * spot.scale * stretch,
-            base[2] + z * spot.scale,
-        ]);
+        chunk.positions.push([base[0] + x * spot.scale, base[1] + p[1] * spot.scale * stretch, base[2] + z * spot.scale]);
         chunk.normals.push([n[0] * cos - n[2] * sin, n[1], n[0] * sin + n[2] * cos]);
         chunk.colors.push([c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], 1.0]);
         chunk.uvs.push(*uv);
@@ -1157,7 +1133,8 @@ pub fn water_chunk(world: &World, origin: (i64, i64)) -> WaterChunk {
         if let Some(cm) = at(x, y) {
             return Some(cm as f32 / 100.0);
         }
-        let near: Vec<f32> = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))).filter_map(|(dx, dy)| at(x + dx, y + dy)).map(|cm| cm as f32 / 100.0).collect();
+        let near: Vec<f32> =
+            (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy))).filter_map(|(dx, dy)| at(x + dx, y + dy)).map(|cm| cm as f32 / 100.0).collect();
         (!near.is_empty()).then(|| near.iter().sum::<f32>() / near.len() as f32)
     };
     let tile = world.config().tile_size_m as f32;
@@ -1290,9 +1267,7 @@ fn smoothstep(e0: f32, e1: f32, v: f32) -> f32 {
 
 /// Hachage → `0..1`, pour le placement des arbres (rendu uniquement).
 fn hash3(x: i64, z: i64, salt: u64) -> f32 {
-    let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (z as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-        ^ salt.wrapping_mul(0x1656_67B1_9E37_79F9);
+    let mut h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (z as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ salt.wrapping_mul(0x1656_67B1_9E37_79F9);
     h ^= h >> 31;
     h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
     h ^= h >> 29;
@@ -1328,10 +1303,7 @@ mod tests {
         // vers l'extérieur. Le bord du décor doit rester au-delà de 1,5 × la
         // visibilité (contraste résiduel < 0,3 %).
         let nearest_edge = DECOR_EXTENT_M - bounds.max_eye_offset_from_play_area(play);
-        assert!(
-            nearest_edge > FOG_VISIBILITY_M * 1.5,
-            "bord du décor à {nearest_edge} m, visibilité {FOG_VISIBILITY_M} m"
-        );
+        assert!(nearest_edge > FOG_VISIBILITY_M * 1.5, "bord du décor à {nearest_edge} m, visibilité {FOG_VISIBILITY_M} m");
         // Le ciel englobe tout le décor.
         const { assert!(SKY_RADIUS_M > DECOR_EXTENT_M * 2.0) };
     }
@@ -1354,10 +1326,7 @@ mod tests {
             } else {
                 let eye_height = bounds.max_distance * pitch.sin() + 2_000.0; // + sommets
                 let reach = eye_height / top.tan();
-                assert!(
-                    reach < edge || visibility * 1.5 < edge,
-                    "pitch {pitch} : sol visible jusqu'à {reach} m, bord à {edge} m"
-                );
+                assert!(reach < edge || visibility * 1.5 < edge, "pitch {pitch} : sol visible jusqu'à {reach} m, bord à {edge} m");
             }
             pitch += 0.01;
         }
@@ -1569,7 +1538,7 @@ mod tests {
 
     #[test]
     fn streaming_has_hysteresis() {
-        let reach = tree_lod_distances(TreeLod::Model).1 .1 + STREAM_MARGIN_M;
+        let reach = tree_lod_distances(TreeLod::Model).1.1 + STREAM_MARGIN_M;
         assert!(streamed_lod_wanted(TreeLod::Model, reach - 1.0, false));
         assert!(!streamed_lod_wanted(TreeLod::Model, reach + 1.0, false));
         // Déjà construit : on le garde un peu au-delà.

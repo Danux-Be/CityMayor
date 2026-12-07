@@ -26,8 +26,8 @@
 //! niveau est de l'eau, ce que `Terrain::is_buildable` sait déjà refuser.
 
 use crate::climate::ClimateParams;
-use crate::resources::ResourceParams;
 use crate::relief::{ErosionParams, Relief};
+use crate::resources::ResourceParams;
 use crate::terrain::{Terrain, TerrainError, WATER_LEVEL_CM};
 
 /// Unité Q16.
@@ -52,14 +52,7 @@ pub struct RiverParams {
 
 impl Default for RiverParams {
     fn default() -> Self {
-        Self {
-            half_width_m: 42,
-            bank_m: 26,
-            valley_m: 300,
-            depth_cm: 450,
-            meander_amplitude_m: 900,
-            meander_wavelength_m: 3_400,
-        }
+        Self { half_width_m: 42, bank_m: 26, valley_m: 300, depth_cm: 450, meander_amplitude_m: 900, meander_wavelength_m: 3_400 }
     }
 }
 
@@ -240,13 +233,7 @@ impl WorldGenParams {
     /// affluents, falaises aux méandres.
     #[must_use]
     pub fn valley(seed: u64) -> Self {
-        Self {
-            seed,
-            plain_altitude_cm: 450,
-            play_hill_amplitude_cm: 4_200,
-            erosion: Some(ErosionParams::default()),
-            ..Self::default()
-        }
+        Self { seed, plain_altitude_cm: 450, play_hill_amplitude_cm: 4_200, erosion: Some(ErosionParams::default()), ..Self::default() }
     }
 }
 
@@ -371,10 +358,7 @@ impl WorldGen {
         let jitter_x = (hash(params.seed, 3, 5, 0xB0B) - ONE / 2) * w / (5 * ONE);
         let jitter_y = (hash(params.seed, 7, 11, 0xB0B) - ONE / 2) * h / (5 * ONE);
         let river_axis = params.river.map_or_else(Vec::new, |river| {
-            (-RIVER_HALF_SPAN_CM..=RIVER_HALF_SPAN_CM)
-                .step_by(RIVER_STEP_CM as usize)
-                .map(|u| meander_offset_cm(params.seed, &river, u))
-                .collect()
+            (-RIVER_HALF_SPAN_CM..=RIVER_HALF_SPAN_CM).step_by(RIVER_STEP_CM as usize).map(|u| meander_offset_cm(params.seed, &river, u)).collect()
         });
         let river_curve = if params.erosion.is_some() { river_curvature(&river_axis) } else { Vec::new() };
         Self {
@@ -460,11 +444,7 @@ impl WorldGen {
 
         // Collines : douces dans la zone jouable, franches au-delà.
         let hills = fbm(seed, wx, wy, p.hill_wavelength_m * 100, 5, 1);
-        let hill_amp = lerp(
-            p.play_hill_amplitude_cm,
-            p.hill_amplitude_cm,
-            smoothstep(0, 120_000, outside),
-        );
+        let hill_amp = lerp(p.play_hill_amplitude_cm, p.hill_amplitude_cm, smoothstep(0, 120_000, outside));
         let mut h = p.plain_altitude_cm + mul(hills, hill_amp);
 
         // Montagnes : crêtes (bruit « ridged ») + socle large, masquées par la
@@ -561,9 +541,7 @@ impl WorldGen {
     /// Distance (cm) à l'axe du fleuve, `None` s'il n'y a pas de fleuve.
     #[must_use]
     pub fn river_distance(&self, x_cm: i64, y_cm: i64) -> Option<i64> {
-        self.params
-            .river
-            .map(|river| self.river_distance_cm(x_cm, y_cm, &river))
+        self.params.river.map(|river| self.river_distance_cm(x_cm, y_cm, &river))
     }
 
     /// Part de la crue du fleuve (Q16) : nulle à la mer, entière à 900 m à
@@ -747,10 +725,8 @@ fn river_profile_cm(river: &RiverParams, distance_cm: i64, natural_cm: i64, moun
 
 /// Hachage 2D → `0..65536` (finaliseur SplitMix64).
 pub(crate) fn hash(seed: u64, ix: i64, iy: i64, salt: u64) -> i64 {
-    let mut h = seed
-        ^ (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (iy as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
-        ^ salt.wrapping_mul(0x1656_67B1_9E37_79F9);
+    let mut h =
+        seed ^ (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (iy as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ salt.wrapping_mul(0x1656_67B1_9E37_79F9);
     h ^= h >> 30;
     h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
     h ^= h >> 27;
@@ -885,14 +861,7 @@ mod tests {
     #[test]
     fn seeds_change_the_world() {
         let a = generator();
-        let b = WorldGen::new(
-            WorldGenParams {
-                seed: 99,
-                ..WorldGenParams::default()
-            },
-            2_048,
-            2_048,
-        );
+        let b = WorldGen::new(WorldGenParams { seed: 99, ..WorldGenParams::default() }, 2_048, 2_048);
         let differs = (0..200i64).any(|i| a.altitude_cm(i * 1_000, i * 700) != b.altitude_cm(i * 1_000, i * 700));
         assert!(differs);
     }
@@ -953,11 +922,7 @@ mod tests {
     #[test]
     fn mountains_rise_around_the_play_area() {
         let g = generator();
-        let inside_max = (0..64i64)
-            .flat_map(|i| (0..64i64).map(move |j| (i, j)))
-            .map(|(i, j)| g.altitude_cm(i * 3_200, j * 3_200))
-            .max()
-            .unwrap();
+        let inside_max = (0..64i64).flat_map(|i| (0..64i64).map(move |j| (i, j))).map(|(i, j)| g.altitude_cm(i * 3_200, j * 3_200)).max().unwrap();
         // Couronne à ~8 km : on y cherche de vrais sommets.
         let ring_max = (0..720i64)
             .map(|k| {
@@ -991,15 +956,7 @@ mod tests {
             if d > (river.half_width_m + river.bank_m) * 100 {
                 // Hors du lit, le fleuve ne creuse jamais sous l'eau (seuls les
                 // lacs le peuvent).
-                let natural = WorldGen::new(
-                    WorldGenParams {
-                        river: None,
-                        ..*g.params()
-                    },
-                    2_048,
-                    2_048,
-                )
-                .altitude_cm(x, y);
+                let natural = WorldGen::new(WorldGenParams { river: None, ..*g.params() }, 2_048, 2_048).altitude_cm(x, y);
                 if natural > WATER_LEVEL_CM {
                     assert!(alt > WATER_LEVEL_CM, "berge noyée en ({x}, {y})");
                 }

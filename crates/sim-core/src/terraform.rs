@@ -254,7 +254,13 @@ impl<'a> Locks<'a> {
     fn is_locked(&self, x: i64, y: i64) -> bool {
         let (w, h) = (i64::from(self.world.terrain().width()), i64::from(self.world.terrain().height()));
         let edge = i64::from(EDGE_LOCK_TILES);
-        x < edge || y < edge || x >= w - edge || y >= h - edge || !self.world.owns_tile(x as u32, y as u32) || self.tiles.contains(&((y * w + x) as u32)) || self.world.dam_at(TileId::new((y * w + x) as u32)).is_some()
+        x < edge
+            || y < edge
+            || x >= w - edge
+            || y >= h - edge
+            || !self.world.owns_tile(x as u32, y as u32)
+            || self.tiles.contains(&((y * w + x) as u32))
+            || self.world.dam_at(TileId::new((y * w + x) as u32)).is_some()
     }
 }
 
@@ -301,7 +307,8 @@ impl World {
     pub(crate) fn retain_unlocked(&self, list: &mut Vec<HeightChange>) {
         let heights = self.terrain().heights();
         let at = |tile| heights.xy(tile).map_or((0, 0), |(x, y)| (i64::from(x), i64::from(y)));
-        let window = list.iter().map(|c| at(c.tile)).fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
+        let window =
+            list.iter().map(|c| at(c.tile)).fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
         let locks = Locks::new(self, window);
         list.retain(|c| {
             let (x, y) = at(c.tile);
@@ -333,10 +340,8 @@ impl World {
         let ((x0, x1), (y0, y1)) = (range(0, w), range(1, h));
         let width = x1 - x0 + 1;
         let index = |x: i64, y: i64| ((y - y0) * width + (x - x0)) as usize;
-        let before: Vec<i32> = (y0..=y1)
-            .flat_map(|y| (x0..=x1).map(move |x| (x, y)))
-            .map(|(x, y)| terrain.heights().get_xy(x as u32, y as u32).copied().unwrap_or(0))
-            .collect();
+        let before: Vec<i32> =
+            (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y))).map(|(x, y)| terrain.heights().get_xy(x as u32, y as u32).copied().unwrap_or(0)).collect();
         let locks = Locks::new(self, [x0, y0, x1, y1]);
         let locked: Vec<bool> = (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y))).map(|(x, y)| locks.is_locked(x, y)).collect();
         let mut after = before.clone();
@@ -577,8 +582,10 @@ mod tests {
             let outside = w.altitude_at(Point::new(Fixed::from_ratio(39, 10), Fixed::from_int(z)));
             assert!((inside - outside).abs() < Fixed::ONE, "couture en z = {z}");
         }
-        assert!(apply(&mut w, TerrainStroke { radius_m: 16, ..stroke(BrushKind::Raise, vec![at(4, 4)]) })
-            .contains(&SimEvent::CommandRejected { error: CommandError::Terraform(TerraformError::Locked) }));
+        assert!(
+            apply(&mut w, TerrainStroke { radius_m: 16, ..stroke(BrushKind::Raise, vec![at(4, 4)]) })
+                .contains(&SimEvent::CommandRejected { error: CommandError::Terraform(TerraformError::Locked) })
+        );
     }
 
     /// Petite rue habitée.

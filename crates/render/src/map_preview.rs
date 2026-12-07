@@ -64,9 +64,7 @@ pub fn draft(map: MapType, seed: u64) -> MapPreview {
 
 /// Relief ombré : eau, plages, roche, herbe et forêts.
 fn relief(step: [f32; 2], altitude: impl Fn(f32, f32) -> f32, forest: impl Fn(f32, f32, f32) -> f32, water: impl Fn(f32, f32) -> Option<f32>) -> Vec<u8> {
-    let heights: Vec<f32> = (0..SIZE * SIZE)
-        .map(|i| altitude(((i % SIZE) as f32 + 0.5) * step[0], ((i / SIZE) as f32 + 0.5) * step[1]))
-        .collect();
+    let heights: Vec<f32> = (0..SIZE * SIZE).map(|i| altitude(((i % SIZE) as f32 + 0.5) * step[0], ((i / SIZE) as f32 + 0.5) * step[1])).collect();
     let height = |px: u32, py: u32| heights[(py.min(SIZE - 1) * SIZE + px.min(SIZE - 1)) as usize];
     let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for py in 0..SIZE {
@@ -108,15 +106,15 @@ fn relief(step: [f32; 2], altitude: impl Fn(f32, f32) -> f32, forest: impl Fn(f3
 /// Contour du territoire de départ.
 fn draw_territory(world: &World, step: [f32; 2], pixels: &mut [u8]) {
     let tile = world.config().tile_size_m as f32;
-    let owned = |px: u32, py: u32| {
-        px < SIZE && py < SIZE && world.owns_tile(((px as f32 + 0.5) * step[0] / tile) as u32, ((py as f32 + 0.5) * step[1] / tile) as u32)
-    };
+    let owned =
+        |px: u32, py: u32| px < SIZE && py < SIZE && world.owns_tile(((px as f32 + 0.5) * step[0] / tile) as u32, ((py as f32 + 0.5) * step[1] / tile) as u32);
     if world.territory().is_none() {
         return;
     }
     for py in 0..SIZE {
         for px in 0..SIZE {
-            let edge = owned(px, py) && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| !owned(px.wrapping_add_signed(dx), py.wrapping_add_signed(dy)));
+            let edge =
+                owned(px, py) && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| !owned(px.wrapping_add_signed(dx), py.wrapping_add_signed(dy)));
             if edge {
                 let i = (py * SIZE + px) as usize * 4;
                 pixels[i..i + 3].copy_from_slice(&[255, 255, 255]);

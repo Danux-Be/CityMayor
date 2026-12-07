@@ -237,13 +237,7 @@ mod tests {
         assert_eq!(errors(&mut w, road(at(1_900, 1_000), at(2_200, 1_000))), [CommandError::NotOwned]);
         assert_eq!(errors(&mut w, road(at(2_500, 1_000), at(2_700, 1_000))), [CommandError::NotOwned]);
         // Extrémités dedans, ventre dehors.
-        let bulge = Command::BuildCurve {
-            from: at(1_900, 400),
-            to: at(1_900, 900),
-            from_handle: at(600, 0),
-            to_handle: at(-600, 0),
-            spec: RoadSpec::TWO_WAY,
-        };
+        let bulge = Command::BuildCurve { from: at(1_900, 400), to: at(1_900, 900), from_handle: at(600, 0), to_handle: at(-600, 0), spec: RoadSpec::TWO_WAY };
         assert_eq!(errors(&mut w, bulge), [CommandError::NotOwned]);
         let ring = Command::BuildRoundabout { center: at(2_040, 1_000), radius_m: Fixed::from_int(20), spec: RoadSpec::ONE_WAY };
         assert_eq!(errors(&mut w, ring), [CommandError::NotOwned]);

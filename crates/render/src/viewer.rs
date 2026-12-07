@@ -24,22 +24,18 @@
 //! - `CITYMAYOR_TOUR=1` : enchaîne des captures depuis plusieurs points de vue
 //!   puis quitte (vérification visuelle sans interaction).
 
-use bevy::asset::{embedded_asset, RenderAssetUsages};
-use bevy::image::{
-    CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor,
-    ImageType,
-};
+use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::camera::visibility::VisibilityRange;
+use bevy::image::{CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor, ImageType};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
-    TextureViewDescriptor, TextureViewDimension,
+    AsBindGroup, Extent3d, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor, TextureViewDimension,
 };
-use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::shader::ShaderRef;
 
 use sim_core::{FixedStepClock, World, ZoneType};
@@ -262,7 +258,10 @@ pub fn run() {
         // d'origine ; `CITYMAYOR_TICKS` : avance d'autant, pour voir une crue).
         let name = name.to_string_lossy().into_owned();
         let scenario = if name == "blank" || name.contains(':') { name } else { crate::session::map_scenario(sim_core::MapType::Valley, 3) };
-        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario, ticks: std::env::var("CITYMAYOR_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(2) }))
+        (
+            screens::AppState::Loading,
+            Some(screens::LoadRequest::New { scenario, ticks: std::env::var("CITYMAYOR_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(2) }),
+        )
     } else if std::env::var_os("CITYMAYOR_SERVICES").is_some() {
         // Tous les services le long de quelques rues (vérification visuelle).
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "services".into(), ticks: 4 }))
@@ -300,52 +299,52 @@ pub fn run() {
     embedded_asset!(app, "shaders/urban.wesl");
     embedded_asset!(app, "shaders/vehicle.wesl");
     embedded_asset!(app, "shaders/person.wesl");
-    app.insert_resource(Texts(texts)).add_plugins((
-        MaterialPlugin::<TerrainMaterial>::default(),
-        MaterialPlugin::<WaterMaterial>::default(),
-        MaterialPlugin::<UrbanMaterial>::default(),
-        MaterialPlugin::<TreeMaterial>::default(),
-        MaterialPlugin::<VehicleMaterial>::default(),
-        MaterialPlugin::<PersonMaterial>::default(),
-        screens::ScreensPlugin { start, request },
-        hud::HudPlugin,
-    ))
-    .insert_resource(ClearColor(Color::BLACK))
-    .insert_resource(Handles::default())
-    .insert_resource(City::default())
-    .insert_resource(Cars::default())
-    .insert_resource(Crowd::default())
-    .insert_resource(Tour::inactive())
-    .init_resource::<Graphics>()
-    .init_resource::<CurrentSky>()
-    .insert_resource(DayNightEnabled(true))
-    // `ScreenshotPlugin` est déjà fourni par `DefaultPlugins` en Bevy 0.20.
-    // La scène se construit à la fin du chargement (`screens::BuildScene`).
-    .add_systems(Update, setup.run_if(resource_exists::<screens::BuildScene>))
-    .add_systems(
-        Update,
-        (
-            step_simulation,
-            tour_step,
-            camera_controls,
-            follow_sky,
-            day_night,
-            season_look,
-            adapt_fog,
-            refresh_city,
-            (trial_dam, trial_paint, stream_rivers).chain(),
-            animate_traffic,
-            signal_clock,
-            animate_crowd,
-            stream_forest,
-            (auto_screenshot, screenshot_on_key).chain(),
+    app.insert_resource(Texts(texts))
+        .add_plugins((
+            MaterialPlugin::<TerrainMaterial>::default(),
+            MaterialPlugin::<WaterMaterial>::default(),
+            MaterialPlugin::<UrbanMaterial>::default(),
+            MaterialPlugin::<TreeMaterial>::default(),
+            MaterialPlugin::<VehicleMaterial>::default(),
+            MaterialPlugin::<PersonMaterial>::default(),
+            screens::ScreensPlugin { start, request },
+            hud::HudPlugin,
+        ))
+        .insert_resource(ClearColor(Color::BLACK))
+        .insert_resource(Handles::default())
+        .insert_resource(City::default())
+        .insert_resource(Cars::default())
+        .insert_resource(Crowd::default())
+        .insert_resource(Tour::inactive())
+        .init_resource::<Graphics>()
+        .init_resource::<CurrentSky>()
+        .insert_resource(DayNightEnabled(true))
+        // `ScreenshotPlugin` est déjà fourni par `DefaultPlugins` en Bevy 0.20.
+        // La scène se construit à la fin du chargement (`screens::BuildScene`).
+        .add_systems(Update, setup.run_if(resource_exists::<screens::BuildScene>))
+        .add_systems(
+            Update,
+            (
+                step_simulation,
+                tour_step,
+                camera_controls,
+                follow_sky,
+                day_night,
+                season_look,
+                adapt_fog,
+                refresh_city,
+                (trial_dam, trial_paint, stream_rivers).chain(),
+                animate_traffic,
+                signal_clock,
+                animate_crowd,
+                stream_forest,
+                (auto_screenshot, screenshot_on_key).chain(),
+            )
+                .chain()
+                .run_if(in_state(screens::AppState::InGame)),
         )
-            .chain()
-            .run_if(in_state(screens::AppState::InGame)),
-    )
-    .add_systems(Update, apply_graphics.run_if(in_state(screens::AppState::InGame)).run_if(resource_changed::<Graphics>))
-    .add_systems(OnEnter(screens::AppState::InGame), apply_graphics)
-    ;
+        .add_systems(Update, apply_graphics.run_if(in_state(screens::AppState::InGame)).run_if(resource_changed::<Graphics>))
+        .add_systems(OnEnter(screens::AppState::InGame), apply_graphics);
     if std::env::var_os("CITYMAYOR_FPS").is_some() {
         app.add_systems(Update, fps_probe.run_if(in_state(screens::AppState::InGame)));
     }
@@ -415,25 +414,14 @@ pub(crate) struct Sim {
 
 impl Sim {
     pub(crate) fn new(world: World) -> Self {
-        Self {
-            world,
-            clock: FixedStepClock::from_hz(20),
-            speed: 1,
-            resume_speed: 1,
-        }
+        Self { world, clock: FixedStepClock::from_hz(20), speed: 1, resume_speed: 1 }
     }
 
     /// Ce qui, en changeant, impose de reconstruire la géométrie de la ville.
     fn current_signature(&self) -> (u32, u32, u32) {
         let zoning = self.world.zoning();
-        let zoned = zoning.count(ZoneType::Residential)
-            + zoning.count(ZoneType::Commercial)
-            + zoning.count(ZoneType::Industrial);
-        (
-            self.world.buildings().live_count(),
-            self.world.roads().live_segments(),
-            zoned,
-        )
+        let zoned = zoning.count(ZoneType::Residential) + zoning.count(ZoneType::Commercial) + zoning.count(ZoneType::Industrial);
+        (self.world.buildings().live_count(), self.world.roads().live_segments(), zoned)
     }
 }
 
@@ -569,13 +557,7 @@ impl City {
     /// Reconstruit la voirie si le réseau a changé, puis les morceaux dont les
     /// bâtiments (ou la voirie) ont changé. Renvoie les rectangles (m, XZ)
     /// reconstruits : les arbres de la ville n'y sont réévalués que là.
-    fn refresh(
-        &mut self,
-        world: &World,
-        commands: &mut Commands,
-        meshes: &mut Assets<Mesh>,
-        handles: &Handles,
-    ) -> Vec<[f32; 4]> {
+    fn refresh(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>, handles: &Handles) -> Vec<[f32; 4]> {
         let mut changed = Vec::new();
         // Terrassement : emprise modifiée (m), puis celle des routes qui ont
         // suivi le relief.
@@ -584,12 +566,8 @@ impl City {
         let size = world.config().tile_size_m as f32;
         // Chantiers : l'avancement (par pas de 5 %) fait partie de l'empreinte.
         let now = world.current_tick();
-        let works: u32 = world
-            .roads()
-            .segments()
-            .filter(|(_, s)| !s.is_open(now))
-            .map(|(_, s)| (s.construction_progress(now).to_f32() * 20.0) as u32 + 1)
-            .sum();
+        let works: u32 =
+            world.roads().segments().filter(|(_, s)| !s.is_open(now)).map(|(_, s)| (s.construction_progress(now).to_f32() * 20.0) as u32 + 1).sum();
         let signature = (world.roads().live_segments(), works);
         let network_changed = signature.0 != self.road_signature.0 || self.chunks.is_empty();
         if signature != self.road_signature || self.chunks.is_empty() || terrain_rect.is_some() {
@@ -632,13 +610,8 @@ impl City {
                     continue;
                 }
                 // Une tuile de marge : la parcelle dépend des voisines.
-                let (signature, occupancy) = urban::buildings_signature(
-                    world,
-                    cx.saturating_sub(1),
-                    cy.saturating_sub(1),
-                    cx + CITY_CHUNK_TILES + 1,
-                    cy + CITY_CHUNK_TILES + 1,
-                );
+                let (signature, occupancy) =
+                    urban::buildings_signature(world, cx.saturating_sub(1), cy.saturating_sub(1), cx + CITY_CHUNK_TILES + 1, cy + CITY_CHUNK_TILES + 1);
                 let entry = self.chunks.entry((cx, cy)).or_insert((u64::MAX, u64::MAX, Vec::new()));
                 let bounds = [
                     cx as f32 * size - size,
@@ -815,7 +788,8 @@ impl Rivers {
                 let normals = vec![[0.0, 1.0, 0.0]; chunk.positions.len()];
                 let data = mesh(chunk.positions.clone(), normals, None, Some(chunk.flow.clone()), chunk.indices.clone(), RenderAssetUsages::RENDER_WORLD);
                 let handle = meshes.add(data);
-                let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(self.material.clone()), Transform::default(), bevy::light::NotShadowCaster)).id();
+                let entity =
+                    commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(self.material.clone()), Transform::default(), bevy::light::NotShadowCaster)).id();
                 *shown = Some((entity, handle));
             }
             *built = chunk;
@@ -935,13 +909,8 @@ fn tree_detail(graphics: &Graphics) -> nature::TreeDetail {
 }
 
 fn cascade_config(shadow: crate::session::ShadowProfile) -> bevy::light::CascadeShadowConfig {
-    CascadeShadowConfigBuilder {
-        num_cascades: shadow.cascades,
-        first_cascade_far_bound: shadow.first_far_m,
-        maximum_distance: shadow.max_m,
-        ..default()
-    }
-    .build()
+    CascadeShadowConfigBuilder { num_cascades: shadow.cascades, first_cascade_far_bound: shadow.first_far_m, maximum_distance: shadow.max_m, ..default() }
+        .build()
 }
 
 /// Post-traitements du préréglage : halo des lumières (bloom), occlusion
@@ -955,10 +924,7 @@ fn post_processing(commands: &mut Commands, camera: Entity, graphics: &Graphics)
         e.remove::<bevy::post_process::bloom::Bloom>();
     }
     if profile.ssao && !disabled("ao") {
-        e.insert(bevy::pbr::ScreenSpaceAmbientOcclusion {
-            quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Medium,
-            ..default()
-        });
+        e.insert(bevy::pbr::ScreenSpaceAmbientOcclusion { quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Medium, ..default() });
     } else {
         e.remove::<bevy::pbr::ScreenSpaceAmbientOcclusion>();
     }
@@ -1229,11 +1195,8 @@ fn animate_traffic(
         let visible = distance < detail * VEHICLE_RANGE[1];
         let z = Vec3::from(pose.direction);
         let x = Vec3::Y.cross(z).normalize_or(Vec3::X);
-        let transform = Transform {
-            translation: position,
-            rotation: Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)),
-            scale: Vec3::splat(pose.scale.max(0.01)),
-        };
+        let transform =
+            Transform { translation: position, rotation: Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)), scale: Vec3::splat(pose.scale.max(0.01)) };
         let tag = vehicles::instance_tag(vehicle.model, vehicle.paint, &pose);
         let beam_on = visible && sky.night > 0.25 && distance < BEAM_RANGE_M && pose.scale > 0.9;
         let show = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
@@ -1465,14 +1428,58 @@ fn urban_layers() -> Image {
         };
     }
     const SOURCES: [&[u8]; urban::LAYER_COUNT] = layers!(
-        "00_brique_fenetres", "01_brique", "02_enduit_fenetres", "03_enduit",
-        "04_bardage_fenetres", "05_bardage", "06_immeuble", "07_vitrine", "08_bureaux",
-        "09_industrie", "10_tuiles", "11_ardoises", "12_toit_tole", "13_toit_plat",
-        "14_asphalte", "15_marquage", "16_trottoir", "17_beton", "18_pelouse",
-        "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
-        "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
-        "30_panneaux", "31_feux",
-        "32_brique_claire", "33_loft", "34_colombage", "35_pierre_taille", "36_mur_rideau", "37_lames", "38_beton_grille", "39_hotel", "40_vitrine_moderne", "41_vitrine_bois", "42_quai", "43_sandwich", "44_usine_brique", "45_enseignes", "46_solaire", "47_zinc", "48_bardeaux", "49_cedre", "50_pierre", "51_pictos_services",
+        "00_brique_fenetres",
+        "01_brique",
+        "02_enduit_fenetres",
+        "03_enduit",
+        "04_bardage_fenetres",
+        "05_bardage",
+        "06_immeuble",
+        "07_vitrine",
+        "08_bureaux",
+        "09_industrie",
+        "10_tuiles",
+        "11_ardoises",
+        "12_toit_tole",
+        "13_toit_plat",
+        "14_asphalte",
+        "15_marquage",
+        "16_trottoir",
+        "17_beton",
+        "18_pelouse",
+        "19_porte",
+        "20_chemin",
+        "21_chantier",
+        "22_fleche",
+        "23_glissiere",
+        "24_balise",
+        "25_palissade",
+        "26_lampe",
+        "27_villa",
+        "28_panneaux_beton",
+        "29_moderne",
+        "30_panneaux",
+        "31_feux",
+        "32_brique_claire",
+        "33_loft",
+        "34_colombage",
+        "35_pierre_taille",
+        "36_mur_rideau",
+        "37_lames",
+        "38_beton_grille",
+        "39_hotel",
+        "40_vitrine_moderne",
+        "41_vitrine_bois",
+        "42_quai",
+        "43_sandwich",
+        "44_usine_brique",
+        "45_enseignes",
+        "46_solaire",
+        "47_zinc",
+        "48_bardeaux",
+        "49_cedre",
+        "50_pierre",
+        "51_pictos_services",
     );
     texture_array("urban_layers", &SOURCES, &urban::LAYER_NAMES)
 }
@@ -1487,14 +1494,58 @@ fn urban_detail_layers() -> Image {
         };
     }
     const SOURCES: [&[u8]; urban::LAYER_COUNT] = layers!(
-        "00_brique_fenetres", "01_brique", "02_enduit_fenetres", "03_enduit",
-        "04_bardage_fenetres", "05_bardage", "06_immeuble", "07_vitrine", "08_bureaux",
-        "09_industrie", "10_tuiles", "11_ardoises", "12_toit_tole", "13_toit_plat",
-        "14_asphalte", "15_marquage", "16_trottoir", "17_beton", "18_pelouse",
-        "19_porte", "20_chemin", "21_chantier", "22_fleche", "23_glissiere", "24_balise",
-        "25_palissade", "26_lampe", "27_villa", "28_panneaux_beton", "29_moderne",
-        "30_panneaux", "31_feux",
-        "32_brique_claire", "33_loft", "34_colombage", "35_pierre_taille", "36_mur_rideau", "37_lames", "38_beton_grille", "39_hotel", "40_vitrine_moderne", "41_vitrine_bois", "42_quai", "43_sandwich", "44_usine_brique", "45_enseignes", "46_solaire", "47_zinc", "48_bardeaux", "49_cedre", "50_pierre", "51_pictos_services",
+        "00_brique_fenetres",
+        "01_brique",
+        "02_enduit_fenetres",
+        "03_enduit",
+        "04_bardage_fenetres",
+        "05_bardage",
+        "06_immeuble",
+        "07_vitrine",
+        "08_bureaux",
+        "09_industrie",
+        "10_tuiles",
+        "11_ardoises",
+        "12_toit_tole",
+        "13_toit_plat",
+        "14_asphalte",
+        "15_marquage",
+        "16_trottoir",
+        "17_beton",
+        "18_pelouse",
+        "19_porte",
+        "20_chemin",
+        "21_chantier",
+        "22_fleche",
+        "23_glissiere",
+        "24_balise",
+        "25_palissade",
+        "26_lampe",
+        "27_villa",
+        "28_panneaux_beton",
+        "29_moderne",
+        "30_panneaux",
+        "31_feux",
+        "32_brique_claire",
+        "33_loft",
+        "34_colombage",
+        "35_pierre_taille",
+        "36_mur_rideau",
+        "37_lames",
+        "38_beton_grille",
+        "39_hotel",
+        "40_vitrine_moderne",
+        "41_vitrine_bois",
+        "42_quai",
+        "43_sandwich",
+        "44_usine_brique",
+        "45_enseignes",
+        "46_solaire",
+        "47_zinc",
+        "48_bardeaux",
+        "49_cedre",
+        "50_pierre",
+        "51_pictos_services",
     );
     texture_array("urban_detail", &SOURCES, &urban::LAYER_NAMES)
 }
@@ -1507,10 +1558,36 @@ fn vehicle_layers() -> (Image, Image) {
         };
     }
     const COLORS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
-        ".jpg", "citadine", "compacte", "berline", "break", "coupe", "monospace", "suv", "tout_terrain", "pickup", "sportive", "taxi", "fourgon", "camion",
+        ".jpg",
+        "citadine",
+        "compacte",
+        "berline",
+        "break",
+        "coupe",
+        "monospace",
+        "suv",
+        "tout_terrain",
+        "pickup",
+        "sportive",
+        "taxi",
+        "fourgon",
+        "camion",
     );
     const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
-        "_masque.jpg", "citadine", "compacte", "berline", "break", "coupe", "monospace", "suv", "tout_terrain", "pickup", "sportive", "taxi", "fourgon", "camion",
+        "_masque.jpg",
+        "citadine",
+        "compacte",
+        "berline",
+        "break",
+        "coupe",
+        "monospace",
+        "suv",
+        "tout_terrain",
+        "pickup",
+        "sportive",
+        "taxi",
+        "fourgon",
+        "camion",
     );
     (
         texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
@@ -1526,12 +1603,42 @@ fn person_layers() -> (Image, Image) {
         };
     }
     const COLORS: [&[u8]; pedestrians::PERSON_NAMES.len()] = layers!(
-        ".jpg", "homme_chemise", "homme_sweat", "homme_veste", "homme_decontracte", "homme_costume", "ouvrier", "femme_casual", "femme_ville",
-        "femme_tailleur", "femme_sport", "adolescent", "adolescente", "garcon", "fille", "senior_homme", "senior_femme",
+        ".jpg",
+        "homme_chemise",
+        "homme_sweat",
+        "homme_veste",
+        "homme_decontracte",
+        "homme_costume",
+        "ouvrier",
+        "femme_casual",
+        "femme_ville",
+        "femme_tailleur",
+        "femme_sport",
+        "adolescent",
+        "adolescente",
+        "garcon",
+        "fille",
+        "senior_homme",
+        "senior_femme",
     );
     const MASKS: [&[u8]; pedestrians::PERSON_NAMES.len()] = layers!(
-        "_masque.jpg", "homme_chemise", "homme_sweat", "homme_veste", "homme_decontracte", "homme_costume", "ouvrier", "femme_casual", "femme_ville",
-        "femme_tailleur", "femme_sport", "adolescent", "adolescente", "garcon", "fille", "senior_homme", "senior_femme",
+        "_masque.jpg",
+        "homme_chemise",
+        "homme_sweat",
+        "homme_veste",
+        "homme_decontracte",
+        "homme_costume",
+        "ouvrier",
+        "femme_casual",
+        "femme_ville",
+        "femme_tailleur",
+        "femme_sport",
+        "adolescent",
+        "adolescente",
+        "garcon",
+        "fille",
+        "senior_homme",
+        "senior_femme",
     );
     (
         texture_array("person_layers", &COLORS, &pedestrians::PERSON_NAMES),
@@ -1564,15 +1671,9 @@ fn texture_array_as(label: &'static str, sources: &[&[u8]], names: &[&str], form
     let mut side = 0;
     let mut data = Vec::new();
     for (index, bytes) in sources.iter().enumerate() {
-        let decoded = Image::from_buffer(
-            bytes,
-            ImageType::Extension("jpg"),
-            CompressedImageFormats::NONE,
-            true,
-            ImageSampler::Default,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .unwrap_or_else(|e| panic!("texture {} illisible : {e}", names[index]));
+        let decoded =
+            Image::from_buffer(bytes, ImageType::Extension("jpg"), CompressedImageFormats::NONE, true, ImageSampler::Default, RenderAssetUsages::RENDER_WORLD)
+                .unwrap_or_else(|e| panic!("texture {} illisible : {e}", names[index]));
         if index == 0 {
             side = decoded.width();
         }
@@ -1592,11 +1693,7 @@ fn texture_array_as(label: &'static str, sources: &[&[u8]], names: &[&str], form
         data: Some(data),
         texture_descriptor: TextureDescriptor {
             label: Some(label),
-            size: Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: sources.len() as u32,
-            },
+            size: Extent3d { width: side, height: side, depth_or_array_layers: sources.len() as u32 },
             mip_level_count: side.ilog2() + 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
@@ -1604,10 +1701,7 @@ fn texture_array_as(label: &'static str, sources: &[&[u8]], names: &[&str], form
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         },
-        texture_view_descriptor: Some(TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..default()
-        }),
+        texture_view_descriptor: Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() }),
         sampler: ImageSampler::Descriptor(ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,
             address_mode_v: ImageAddressMode::Repeat,
@@ -1638,12 +1732,7 @@ fn tree_atlas() -> Image {
     .expect("atlas des arbres illisible");
     let size = decoded.width();
     let rgba = decoded.convert(TextureFormat::Rgba8UnormSrgb).expect("conversion RGBA8");
-    let levels = nature::coverage_preserving_mips(
-        rgba.data.as_deref().expect("pixels"),
-        size,
-        nature::TREE_ATLAS_CELL,
-        nature::TREE_ALPHA_CUTOFF,
-    );
+    let levels = nature::coverage_preserving_mips(rgba.data.as_deref().expect("pixels"), size, nature::TREE_ATLAS_CELL, nature::TREE_ALPHA_CUTOFF);
     let mip_level_count = levels.len() as u32;
     Image {
         data: Some(levels.concat()),
@@ -1711,11 +1800,7 @@ fn setup(
     // --- sol : relief généré, texturé, jusqu'à l'horizon
     let s = nature::LAYER_SCALE_M;
     let terrain_mat = terrain_materials.add(TerrainMaterial {
-        base: StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.92,
-            ..default()
-        },
+        base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.92, ..default() },
         extension: TerrainExtension {
             layers: images.add(terrain_layers()),
             scales_a: Vec4::new(s[0], s[1], s[2], s[3]),
@@ -1727,7 +1812,16 @@ fn setup(
             relief: images.add(terrain_relief_layers()),
         },
     });
-    let mut ground = Ground { material: terrain_mat.clone(), chunks: Vec::new(), signature: ground_signature(world), strips: scene::roads(world), terrain_revision: world.terrain_revision(), heights: world.terrain().heights().as_slice().to_vec(), paint_revision: world.paint_revision(), paint: world.paint().as_slice().to_vec() };
+    let mut ground = Ground {
+        material: terrain_mat.clone(),
+        chunks: Vec::new(),
+        signature: ground_signature(world),
+        strips: scene::roads(world),
+        terrain_revision: world.terrain_revision(),
+        heights: world.terrain().heights().as_slice().to_vec(),
+        paint_revision: world.paint_revision(),
+        paint: world.paint().as_slice().to_vec(),
+    };
     if !disabled("sol") {
         let carve = nature::RoadCarve::new(&ground.strips);
         ground.spawn(world, &carve, &mut commands, &mut meshes, &|_| true);
@@ -1753,26 +1847,27 @@ fn setup(
         },
     });
     handles.water = water_mat.clone();
-    let concrete = materials.add(StandardMaterial { base_color: Color::srgb(0.62, 0.61, 0.58), perceptual_roughness: 0.9, cull_mode: None, double_sided: true, ..default() });
+    let concrete = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.62, 0.61, 0.58),
+        perceptual_roughness: 0.9,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    });
     let rivers = Rivers::new(world, water_mat.clone(), concrete, &mut commands, &mut meshes);
     commands.insert_resource(rivers);
     if !disabled("eau") {
-    commands.spawn((
-        Mesh3d(meshes.add(mesh(water_positions, water_normals, None, None, water_indices, static_usage))),
-        MeshMaterial3d(water_mat),
-        Transform::default(),
-        bevy::light::NotShadowCaster,
-    ));
+        commands.spawn((
+            Mesh3d(meshes.add(mesh(water_positions, water_normals, None, None, water_indices, static_usage))),
+            MeshMaterial3d(water_mat),
+            Transform::default(),
+            bevy::light::NotShadowCaster,
+        ));
     }
 
     // --- la ville (reconstruite par morceaux quand elle change)
     handles.urban = urban_materials.add(UrbanMaterial {
-        base: StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.8,
-            reflectance: 0.3,
-            ..default()
-        },
+        base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.8, reflectance: 0.3, ..default() },
         extension: UrbanExtension {
             layers: images.add(urban_layers()),
             lighting: Vec4::new(0.0, 0.0, NIGHT_LIGHT_SCALE, 0.0),
@@ -1801,9 +1896,7 @@ fn setup(
     });
     cars.meshes = vehicles::fleet()
         .iter()
-        .map(|m| {
-            m.lods.clone().map(|l| meshes.add(mesh(l.positions, l.normals, Some(l.hubs), Some(l.uvs), l.indices, static_usage)))
-        })
+        .map(|m| m.lods.clone().map(|l| meshes.add(mesh(l.positions, l.normals, Some(l.hubs), Some(l.uvs), l.indices, static_usage))))
         .collect();
     let (beam_mesh, beam_image) = headlight_beam();
     cars.beam_mesh = meshes.add(beam_mesh);
@@ -1846,9 +1939,7 @@ fn setup(
     crowd.meshes = pedestrians::people()
         .models
         .iter()
-        .map(|m| {
-            m.lods.clone().map(|l| meshes.add(mesh(l.positions, l.normals, Some(l.weights), Some(l.uvs), l.indices, static_usage)))
-        })
+        .map(|m| m.lods.clone().map(|l| meshes.add(mesh(l.positions, l.normals, Some(l.weights), Some(l.uvs), l.indices, static_usage))))
         .collect();
     commands.insert_resource(crowd);
 
@@ -1856,16 +1947,19 @@ fn setup(
     // Arbres : un seul matériau, l'atlas (cartes de feuillage, écorces,
     // imposteurs) détouré par son alpha. Pas de « double_sided » : les deux
     // faces d'une carte gardent la même normale de canopée.
-    let tree_mat = tree_materials.add(TreeMaterial { extension: TreeExtension { season: Vec4::ZERO }, base: StandardMaterial {
-        base_color: Color::WHITE,
-        base_color_texture: Some(images.add(tree_atlas())),
-        alpha_mode: AlphaMode::Mask(nature::TREE_ALPHA_CUTOFF),
-        cull_mode: None,
-        double_sided: false,
-        perceptual_roughness: 0.85,
-        reflectance: 0.2,
-        ..default()
-    } });
+    let tree_mat = tree_materials.add(TreeMaterial {
+        extension: TreeExtension { season: Vec4::ZERO },
+        base: StandardMaterial {
+            base_color: Color::WHITE,
+            base_color_texture: Some(images.add(tree_atlas())),
+            alpha_mode: AlphaMode::Mask(nature::TREE_ALPHA_CUTOFF),
+            cull_mode: None,
+            double_sided: false,
+            perceptual_roughness: 0.85,
+            reflectance: 0.2,
+            ..default()
+        },
+    });
     // Forêts : silhouettes permanentes ici ; modèle complet et allégé à la
     // demande (`stream_forest`). Les trois niveaux d'une cellule partagent
     // la même origine, pour des fondus (`VisibilityRange`) exacts.
@@ -1874,11 +1968,7 @@ fn setup(
     type Spots = Vec<(nature::TreeSpot, Option<sim_core::TileId>)>;
     let mut cells: Vec<(Spots, Option<[f32; 4]>)> = Vec::new();
     if !disabled("arbres") {
-        cells.extend(
-            nature::decor_tree_cells(world, 500.0)
-                .into_iter()
-                .map(|c| (c.into_iter().map(|s| (s, None)).collect(), None)),
-        );
+        cells.extend(nature::decor_tree_cells(world, 500.0).into_iter().map(|c| (c.into_iter().map(|s| (s, None)).collect(), None)));
     }
     // Zone jouable : arbres naturels + alignements le long des rues, rangés
     // dans les mêmes cellules de 256 m.
@@ -1920,13 +2010,7 @@ fn setup(
             handles.sky = meshes.add(mesh(sky_positions, sky_normals, Some(sky_colors), None, sky_indices, RenderAssetUsages::default()));
             handles.sky.clone()
         }),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            unlit: true,
-            fog_enabled: false,
-            cull_mode: None,
-            ..default()
-        })),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::WHITE, unlit: true, fog_enabled: false, cull_mode: None, ..default() })),
         Transform::from_scale(Vec3::splat(nature::SKY_RADIUS_M)),
         bevy::light::NotShadowCaster,
         bevy::light::NotShadowReceiver,
@@ -1947,11 +2031,7 @@ fn setup(
     if let Some(shadow) = graphics.0.shadows {
         commands.insert_resource(bevy::light::DirectionalLightShadowMap { size: shadow.map_size });
     }
-    commands.insert_resource(GlobalAmbientLight {
-        color: srgb(nature::HORIZON_COLOR),
-        brightness: 950.0,
-        affects_lightmapped_meshes: false,
-    });
+    commands.insert_resource(GlobalAmbientLight { color: srgb(nature::HORIZON_COLOR), brightness: 950.0, affects_lightmapped_meshes: false });
 
     // --- caméra
     let bounds = nature::camera_bounds(world);
@@ -1976,22 +2056,13 @@ fn setup(
     let transform = Transform::from_translation(orbit.wanted_eye(focus)).looking_at(focus, Vec3::Y);
     commands.spawn((
         Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection {
-            fov: nature::CAMERA_FOV,
-            near: 1.0,
-            far: nature::SKY_RADIUS_M * 1.5,
-            ..default()
-        }),
+        Projection::Perspective(PerspectiveProjection { fov: nature::CAMERA_FOV, near: 1.0, far: nature::SKY_RADIUS_M * 1.5, ..default() }),
         transform,
         DistanceFog {
             color: srgb(nature::HORIZON_COLOR),
             directional_light_color: Color::srgba(1.0, 0.92, 0.75, 0.45),
             directional_light_exponent: 24.0,
-            falloff: FogFalloff::from_visibility_colors(
-                nature::FOG_VISIBILITY_M,
-                Color::srgb(0.55, 0.62, 0.72),
-                srgb(nature::HORIZON_COLOR),
-            ),
+            falloff: FogFalloff::from_visibility_colors(nature::FOG_VISIBILITY_M, Color::srgb(0.55, 0.62, 0.72), srgb(nature::HORIZON_COLOR)),
         },
         orbit,
         msaa_of(&graphics),
@@ -2008,7 +2079,6 @@ fn setup(
             }
         });
     }
-
 }
 
 /// Avance la simulation au rythme choisi et publie les événements notables
@@ -2028,7 +2098,23 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
             use sim_core::SimEvent as E;
             let notable = matches!(
                 event,
-                E::CommandRejected { .. } | E::RoadsOpened { .. } | E::RoundaboutBuilt { .. } | E::TerrainChanged { .. } | E::LandBought { .. } | E::SeasonChanged { .. } | E::FloodAnnounced { .. } | E::FloodStarted | E::FloodEnded | E::FloodDamage { .. } | E::DamBuilt { .. } | E::DamRemoved | E::ServiceBuilt { .. } | E::ServiceRemoved { .. } | E::Undone { .. } | E::BudgetSettled { .. } | E::RoadsRemoved { .. }
+                E::CommandRejected { .. }
+                    | E::RoadsOpened { .. }
+                    | E::RoundaboutBuilt { .. }
+                    | E::TerrainChanged { .. }
+                    | E::LandBought { .. }
+                    | E::SeasonChanged { .. }
+                    | E::FloodAnnounced { .. }
+                    | E::FloodStarted
+                    | E::FloodEnded
+                    | E::FloodDamage { .. }
+                    | E::DamBuilt { .. }
+                    | E::DamRemoved
+                    | E::ServiceBuilt { .. }
+                    | E::ServiceRemoved { .. }
+                    | E::Undone { .. }
+                    | E::BudgetSettled { .. }
+                    | E::RoadsRemoved { .. }
             );
             if notable {
                 if let Some(message) = city_ui::text::event(&texts, event, month as u32) {
@@ -2182,11 +2268,7 @@ fn adapt_fog(sky: Res<CurrentSky>, mut cameras: Query<(&OrbitCamera, &mut Distan
     for (camera, mut fog) in &mut cameras {
         fog.color = srgb(sky.fog);
         fog.directional_light_color = Color::srgba(sky.light_color[0], sky.light_color[1] * 0.92, sky.light_color[2] * 0.8, 0.45 * (1.0 - sky.night));
-        fog.falloff = FogFalloff::from_visibility_colors(
-            nature::fog_visibility_m(camera.pitch, nature::CAMERA_FOV),
-            srgb(extinction),
-            srgb(sky.fog),
-        );
+        fog.falloff = FogFalloff::from_visibility_colors(nature::fog_visibility_m(camera.pitch, nature::CAMERA_FOV), srgb(extinction), srgb(sky.fog));
     }
 }
 
@@ -2320,10 +2402,7 @@ fn season_look(
     }
 }
 
-fn follow_sky(
-    camera: Query<&Transform, (With<Camera3d>, Without<SkyDome>)>,
-    mut sky: Query<&mut Transform, With<SkyDome>>,
-) {
+fn follow_sky(camera: Query<&Transform, (With<Camera3d>, Without<SkyDome>)>, mut sky: Query<&mut Transform, With<SkyDome>>) {
     let Ok(camera) = camera.single() else {
         return;
     };
@@ -2395,9 +2474,7 @@ fn refresh_city(
         if !changed.iter().any(|r| overlaps([x - 256.0, z - 256.0, x + 256.0, z + 256.0], *r)) {
             return false;
         }
-        cell.spots.iter().any(|(s, _)| {
-            changed.iter().any(|r| s.base[0] >= r[0] && s.base[0] < r[2] && s.base[2] >= r[1] && s.base[2] < r[3])
-        })
+        cell.spots.iter().any(|(s, _)| changed.iter().any(|r| s.base[0] >= r[0] && s.base[0] < r[2] && s.base[2] >= r[1] && s.base[2] < r[3]))
     };
     for cell in forest.cells.iter_mut().filter(|c| c.is_city() && touched(c)) {
         // Terrassement : les arbres suivent le sol.
@@ -2426,12 +2503,7 @@ fn refresh_city(
 
 /// Arbres d'une cellule de la ville qui ont encore leur place : terrains
 /// libres, accotements, jardins de derrière (`urban::tree_allowed`).
-fn city_spots(
-    world: &World,
-    roads: &urban::RoadIndex,
-    spots: &[(nature::TreeSpot, Option<sim_core::TileId>)],
-    bounds: [f32; 4],
-) -> Vec<nature::TreeSpot> {
+fn city_spots(world: &World, roads: &urban::RoadIndex, spots: &[(nature::TreeSpot, Option<sim_core::TileId>)], bounds: [f32; 4]) -> Vec<nature::TreeSpot> {
     spots
         .iter()
         .filter_map(|(s, t)| t.map(|t| (*s, t)))
@@ -2439,9 +2511,9 @@ fn city_spots(
         .filter(|(s, t)| s.base[1] > 0.0 && world.terrain().water_level_cm(*t).is_none())
         .filter(|(s, t)| urban::tree_allowed(world, roads, s.base[0], s.base[2], *t))
         .map(|(s, _)| s)
-        .chain(urban::service_tree_spots(world).into_iter().filter(|s| {
-            (bounds[0]..bounds[2]).contains(&s.base[0]) && (bounds[1]..bounds[3]).contains(&s.base[2])
-        }))
+        .chain(
+            urban::service_tree_spots(world).into_iter().filter(|s| (bounds[0]..bounds[2]).contains(&s.base[0]) && (bounds[1]..bounds[3]).contains(&s.base[2])),
+        )
         .collect()
 }
 
@@ -2472,12 +2544,7 @@ fn stream_forest(
     let mut budget: usize = if *warm { 40_000 } else { usize::MAX };
     *warm = true;
     let forest = &mut *forest;
-    let mut order: Vec<(f32, usize)> = forest
-        .cells
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (eye.distance(Vec3::from(c.origin)), i))
-        .collect();
+    let mut order: Vec<(f32, usize)> = forest.cells.iter().enumerate().map(|(i, c)| (eye.distance(Vec3::from(c.origin)), i)).collect();
     // Les plus proches d'abord : c'est là qu'un manque se verrait.
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (distance, index) in order {
@@ -2508,14 +2575,7 @@ fn static_tree_mesh(chunk: nature::TreeChunk) -> Mesh {
 }
 
 fn tree_mesh(chunk: nature::TreeChunk) -> Mesh {
-    mesh(
-        chunk.positions,
-        chunk.normals,
-        Some(chunk.colors),
-        Some(chunk.uvs),
-        chunk.indices,
-        RenderAssetUsages::default(),
-    )
+    mesh(chunk.positions, chunk.normals, Some(chunk.colors), Some(chunk.uvs), chunk.indices, RenderAssetUsages::default())
 }
 
 // ------------------------------------------------------------- tour de captures
@@ -2577,17 +2637,13 @@ impl Tour {
         let (w, h) = nature::play_size_m(world);
         let mut views: Vec<_> = TOUR_VIEWS
             .iter()
-            .map(|(name, fx, fz, yaw, pitch, distance)| {
-                ((*name).to_owned(), Vec3::new(w * (0.5 + fx), 0.0, h * (0.5 + fz)), *yaw, *pitch, *distance)
-            })
+            .map(|(name, fx, fz, yaw, pitch, distance)| ((*name).to_owned(), Vec3::new(w * (0.5 + fx), 0.0, h * (0.5 + fz)), *yaw, *pitch, *distance))
             .collect();
         // Inspection des carrefours : deux vues par nœud, et rien d'autre.
         if std::env::var_os("CITYMAYOR_NODES").is_some() {
             let views = scene::junction_nodes(world)
                 .into_iter()
-                .flat_map(|(name, p)| {
-                    [(format!("{name}-dessus"), Vec3::from(p), 0.3, 1.25, 38.0), (format!("{name}-biais"), Vec3::from(p), 2.0, 0.45, 32.0)]
-                })
+                .flat_map(|(name, p)| [(format!("{name}-dessus"), Vec3::from(p), 0.3, 1.25, 38.0), (format!("{name}-biais"), Vec3::from(p), 2.0, 0.45, 32.0)])
                 .collect();
             return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views, times: Vec::new() };
         }
@@ -2708,13 +2764,7 @@ const TOUR_VIEWS: [(&str, f32, f32, f32, f32, f32); 10] = [
     ("aplomb", 0.0, 0.0, 0.0, 1.45, 3_200.0),
 ];
 
-fn tour_step(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut tour: ResMut<Tour>,
-    mut cameras: Query<&mut OrbitCamera>,
-    mut exit: MessageWriter<AppExit>,
-) {
+fn tour_step(mut commands: Commands, time: Res<Time>, mut tour: ResMut<Tour>, mut cameras: Query<&mut OrbitCamera>, mut exit: MessageWriter<AppExit>) {
     if !tour.active {
         return;
     }
@@ -2723,12 +2773,7 @@ fn tour_step(
             println!("{}{}", crate::progress::BENCH_PREFIX, bench.to_line());
         } else if tour.frames > 0 {
             let average = tour.frame_time / tour.frames as f32;
-            println!(
-                "tour : {} images, {:.1} ms/image en moyenne ({:.0} i/s)",
-                tour.frames,
-                average * 1_000.0,
-                1.0 / average
-            );
+            println!("tour : {} images, {:.1} ms/image en moyenne ({:.0} i/s)", tour.frames, average * 1_000.0, 1.0 / average);
         }
         exit.write(AppExit::Success);
         return;
@@ -2753,9 +2798,7 @@ fn tour_step(
     }
     if tour.elapsed > 2.5 && !tour.shot_taken && !bench_mode() {
         tour.shot_taken = true;
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(format!("citymayor-tour-{}-{name}.png", tour.step)));
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(format!("citymayor-tour-{}-{name}.png", tour.step)));
     }
     if tour.elapsed > 3.5 {
         tour.step += 1;
@@ -2765,36 +2808,21 @@ fn tour_step(
     }
 }
 
-fn auto_screenshot(
-    tour: Res<Tour>,
-    mut commands: Commands,
-    mut elapsed: Local<f32>,
-    mut done: Local<bool>,
-    time: Res<Time>,
-) {
+fn auto_screenshot(tour: Res<Tour>, mut commands: Commands, mut elapsed: Local<f32>, mut done: Local<bool>, time: Res<Time>) {
     if *done || tour.active || std::env::var_os("CITYMAYOR_TOOLTEST").is_some() {
         return;
     }
     *elapsed += time.delta_secs();
     if *elapsed > 6.0 {
         *done = true;
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk("citymayor-auto.png"));
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk("citymayor-auto.png"));
     }
 }
 
-fn screenshot_on_key(
-    mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut counter: Local<u32>,
-    time: Res<Time>,
-) {
+fn screenshot_on_key(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, mut counter: Local<u32>, time: Res<Time>) {
     if keys.just_pressed(KeyCode::F12) {
         *counter += 1;
         let name = format!("citymayor-{}-{}.png", time.elapsed_secs() as u64, *counter);
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(name));
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(name));
     }
 }

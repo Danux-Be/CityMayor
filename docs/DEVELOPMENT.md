@@ -11,6 +11,7 @@ Cible : **1 M d'habitants**, routes **courbes**, rendu **Bevy**.
 
 ```bash
 cargo test --workspace                # 102 tests, ~0,5 s (sans Bevy)
+cargo fmt --check                     # mise en forme (rustfmt.toml : lignes de 160)
 cargo run -p citymayor-app            # ville de démo headless, 640 ticks
 cargo run -p citymayor-app --features viewer --bin city-viewer   # fenêtre 3D
 ```
