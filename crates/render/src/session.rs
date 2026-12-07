@@ -551,8 +551,10 @@ mod tests {
             let loaded = load(&make_save(&world, "demo", skip, "Old demo"), &mut |_| {}).unwrap();
             assert_eq!(loaded.world.rules(), rules);
             assert_eq!(loaded.world.snapshot(), world.snapshot(), "règles {rules}");
-            let expected =
-                usize::from(rules >= sim_core::POWER_RULES) + 3 * usize::from(rules >= sim_core::WATER_RULES) + usize::from(rules >= sim_core::GARBAGE_RULES);
+            let expected = usize::from(rules >= sim_core::POWER_RULES)
+                + 3 * usize::from(rules >= sim_core::WATER_RULES)
+                + usize::from(rules >= sim_core::GARBAGE_RULES)
+                + 2 * usize::from(rules >= sim_core::HEALTH_RULES);
             assert_eq!(loaded.world.services().len(), expected, "règles {rules}");
         }
     }

@@ -85,6 +85,9 @@ pub struct SimConfig {
     /// Les déchets s'entassent s'ils ne sont pas ramassés (règles
     /// [`GARBAGE_RULES`] et plus). `false` : rien ne s'entasse.
     pub garbage_required: bool,
+    /// Les habitants tombent malades et meurent ; soins et services
+    /// funéraires (règles [`HEALTH_RULES`] et plus). `false` : personne.
+    pub health_required: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -150,6 +153,7 @@ impl Default for SimConfig {
             water_required: true,
             pollution: true,
             garbage_required: true,
+            health_required: true,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -380,6 +384,7 @@ pub struct World {
     /// Bilan de l'eau et des égouts (règles [`WATER_RULES`] et plus).
     water: crate::waterworks::WaterGrid,
     garbage: crate::garbage::Garbage,
+    health: crate::health::Health,
     /// Pollution (règles [`POLLUTION_RULES`] et plus).
     pollution: crate::pollution::Pollution,
 }
@@ -409,7 +414,9 @@ pub struct World {
 /// 8. Déchets : chaque bâtiment en produit ; décharges, incinération et
 ///    recyclage les ramassent par la route dans la limite de leurs bennes ;
 ///    un logement qui déborde rend ses habitants moins heureux.
-pub const RULES: u32 = 8;
+/// 9. Santé : maladies (pollution, eau polluée, déchets), soins par les
+///    cliniques et hôpitaux ; décès, cimetières et crématoriums.
+pub const RULES: u32 = 9;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -426,6 +433,9 @@ pub const TRANSMISSION_RULES: u32 = 7;
 
 /// Première version des règles où les déchets comptent.
 pub const GARBAGE_RULES: u32 = 8;
+
+/// Première version des règles où la santé et les décès comptent.
+pub const HEALTH_RULES: u32 = 9;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -508,6 +518,7 @@ impl World {
             power: crate::power::PowerGrid::default(),
             water: crate::waterworks::WaterGrid::default(),
             garbage: crate::garbage::Garbage::default(),
+            health: crate::health::Health::default(),
             pollution: crate::pollution::Pollution::default(),
         }
     }
@@ -692,7 +703,8 @@ impl World {
         let water_upkeep: i64 = if self.rules >= WATER_RULES { self.services.iter().map(|s| s.kind.water_upkeep_cents()).sum() } else { 0 };
         let line_upkeep: i64 = if self.rules >= TRANSMISSION_RULES { self.power_lines.iter().map(PowerLine::upkeep_cents).sum() } else { 0 };
         let garbage_upkeep: i64 = if self.rules >= GARBAGE_RULES { self.services.iter().map(|s| s.kind.garbage_upkeep_cents()).sum() } else { 0 };
-        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep;
+        let health_upkeep: i64 = if self.rules >= HEALTH_RULES { self.services.iter().map(|s| s.kind.health_upkeep_cents()).sum() } else { 0 };
+        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep;
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -751,6 +763,7 @@ impl World {
             Overlay::Electricity => self.power_on(),
             Overlay::Water | Overlay::Sewage => self.water_on(),
             Overlay::Garbage => self.garbage_on(),
+            Overlay::Health => self.health_on(),
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => self.pollution_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
@@ -814,6 +827,7 @@ impl World {
             self.water.mark_dirty();
             self.pollution.mark_dirty();
             self.garbage.mark_dirty();
+            self.health.mark_dirty();
         }
         self.apply_commands();
         self.open_finished_roads();
@@ -855,7 +869,8 @@ impl World {
         let (dry, undrained, polluted) = self.step_water();
         let exposure = self.step_pollution();
         let garbage = self.step_garbage();
-        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage };
+        let (sick, mourning) = self.step_health();
+        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage, sick, mourning };
         self.census =
             Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, shortfalls);
         self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
@@ -1222,6 +1237,60 @@ impl World {
             self.garbage.update(&input);
         }
         self.garbage.piled_share(self.buildings.totals().population)
+    }
+
+    fn health_on(&self) -> bool {
+        self.rules >= HEALTH_RULES && self.config.health_required
+    }
+
+    /// Risque de maladie en plus du risque de base, par case du slab
+    /// (dix-millièmes par jour) : pollution, eau polluée, déchets.
+    fn sickness_risk(&self) -> Vec<u32> {
+        use crate::health::{EXPOSURE_SICK_BP, GARBAGE_SICK_BP, POLLUTED_WATER_SICK_BP};
+        let mut risk = vec![0; self.buildings.slot_len()];
+        for (id, b) in self.buildings.iter().filter(|(_, b)| b.is_household() && b.complete) {
+            let mut bp = (i64::from(EXPOSURE_SICK_BP) * self.exposure_at(b.tile).raw() / Fixed::ONE.raw()) as u32;
+            if self.water_on() && self.water.tap(id.index()) == crate::waterworks::Tap::Polluted {
+                bp += POLLUTED_WATER_SICK_BP;
+            }
+            if self.garbage_on() && self.garbage.is_piled(id.index(), b) {
+                bp += GARBAGE_SICK_BP;
+            }
+            risk[id.index()] = bp;
+        }
+        risk
+    }
+
+    /// Maladies, soins, décès ; parts des habitants des logements signalés
+    /// (malades, deuil).
+    fn step_health(&mut self) -> (Fixed, Fixed) {
+        if !self.health_on() {
+            return (Fixed::ZERO, Fixed::ZERO);
+        }
+        if self.health.due(self.tick) {
+            let powered: Vec<bool> = (0..self.services.len()).map(|i| !self.power_on() || self.power.service_powered(i)).collect();
+            let risk = self.sickness_risk();
+            let input = crate::health::HealthInputs {
+                roads: &self.roads,
+                lots: &self.lots,
+                buildings: &self.buildings,
+                services: &self.services,
+                powered: &powered,
+                risk_bp: &risk,
+                ticks_per_day: self.config.ticks_per_day,
+                now: self.tick,
+            };
+            for (id, left) in self.health.update(&input) {
+                self.buildings.set_occupants(id, left);
+            }
+        }
+        self.health.shares(self.buildings.totals().population)
+    }
+
+    /// Santé de la ville (règles [`HEALTH_RULES`] et plus).
+    #[must_use]
+    pub fn health(&self) -> Option<&crate::health::Health> {
+        self.health_on().then_some(&self.health)
     }
 
     /// Collecte des déchets (règles [`GARBAGE_RULES`] et plus).
@@ -2019,6 +2088,18 @@ impl World {
                 let b = self.buildings.get(id).filter(|b| b.complete && self.garbage_on())?;
                 Some(self.garbage.fill(id.index(), b))
             }
+            // Santé : part des habitants malades (pleine échelle à 2 fois le
+            // seuil de signalement) ; 1 aussi quand un défunt attend.
+            Overlay::Health => {
+                let id = self.buildings.at(tile)?;
+                let b = self.buildings.get(id).filter(|b| b.complete && b.is_household() && self.health_on())?;
+                let slot = id.index();
+                if self.health.is_mourning(slot, self.config.ticks_per_day) {
+                    return Some(Fixed::ONE);
+                }
+                let sick = i64::from(self.health.sick_at(slot)) * 1_000 / i64::from(b.occupants.max(1));
+                Some(Fixed::from_ratio(sick.min(2 * crate::health::SICK_FLAG_PERMILLE as i64) as i32, 2 * crate::health::SICK_FLAG_PERMILLE as i32))
+            }
             // Pollution : air, sol, bruit (règles de la pollution).
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => {
                 if !self.pollution_on() {
@@ -2724,6 +2805,72 @@ mod tests {
         assert_eq!(world.services().len(), 1);
         assert!(world.service_problems(0).contains(crate::alerts::Problem::NoPower));
         assert_eq!(world.garbage().unwrap().capacity_kg_day, 0);
+    }
+
+    /// Deux rues de logements (quelques centaines d'habitants), services au
+    /// bout de la première.
+    fn health_town(kinds: &[(ServiceKind, i32)]) -> World {
+        let mut world = smog_town(RULES, kinds);
+        world.queue(Command::BuildRoad { from: tile_point(1, 28), to: tile_point(40, 28), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(2, 28), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::ZoneRect { rect: Rect::new(4, 25, 38, 31), zone: ZoneType::Residential });
+        world.tick();
+        world
+    }
+
+    #[test]
+    fn the_sick_wait_without_a_clinic_and_one_nearby_treats_them() {
+        use crate::alerts::{AlertKind, Problem};
+        let mut alone = health_town(&[]);
+        let mut cared = health_town(&[(ServiceKind::MedicalClinic, 45), (ServiceKind::Cemetery, 54)]);
+        let six_days = 6 * alone.config().ticks_per_day as u32;
+        let (mut sick_alone, mut sick_cared) = (0, 0);
+        for _ in 0..24 {
+            live(&mut alone, six_days / 24);
+            live(&mut cared, six_days / 24);
+            sick_alone += alone.health().unwrap().sick_residents;
+            sick_cared += cared.health().unwrap().sick_residents;
+        }
+        assert!(alone.census().population > 0 && cared.census().population > 0);
+
+        // Sans soins ni cimetière : malades, défunts qui attendent, deuil.
+        let h = alone.health().unwrap();
+        assert!(sick_alone > 0 && h.care_capacity == 0);
+        assert!(h.bodies_waiting > 0 && h.mourning_residents > 0, "{} défunts", h.bodies_waiting);
+        let troubled = alone.troubled_buildings();
+        assert!(troubled.iter().any(|(_, p)| p.contains(Problem::Mourning)));
+        assert!(alone.alerts().iter().any(|a| a.kind == AlertKind::Problem(Problem::Mourning) && a.residents > 0));
+        let calm = Census { mourning_share: Fixed::ZERO, sick_share: Fixed::ZERO, ..*alone.census() };
+        assert!(alone.census().happiness_target() < calm.happiness_target());
+        let (tile, _) = troubled.iter().find(|(_, p)| p.contains(Problem::Mourning)).unwrap();
+        assert_eq!(alone.overlay_cell(Overlay::Health, *tile), Some(Fixed::ONE));
+
+        // Clinique et cimetière au bout de la rue : soignés et enterrés.
+        let h = cared.health().unwrap();
+        assert!(sick_cared < sick_alone, "{sick_cared} malades soignés contre {sick_alone}");
+        assert_eq!((h.sick_flagged_residents, h.mourning_residents), (0, 0));
+        assert!(cared.services().iter().any(|s| s.kind == ServiceKind::Cemetery && h.graves_used(s.id) > 0));
+        let home = cared.buildings().iter().find(|(_, b)| b.is_household() && b.complete).map(|(id, _)| id.index()).unwrap();
+        assert_eq!(h.care_of(home), Some(0));
+        assert!(cared.troubled_buildings().iter().all(|(_, p)| !p.contains(Problem::Sick) && !p.contains(Problem::Mourning)));
+        assert!(cared.nature_budget().service_upkeep_cents >= ServiceKind::Hospital.health_upkeep_cents() / 10);
+
+        // Cimetière plein : plus personne n'est reçu.
+        let id = cared.services()[1].id;
+        cared.health.fill_cemetery(id, ServiceKind::Cemetery.graves());
+        live(&mut cared, six_days / 6);
+        let h = cared.health().unwrap();
+        assert_eq!((h.full_cemeteries, h.rate_per_day(1), h.funeral_capacity), (1, 0, 0));
+        assert!(cared.alerts().iter().any(|a| a.kind == AlertKind::CemeteryFull { count: 1 }));
+    }
+
+    #[test]
+    fn old_saves_ignore_health() {
+        let mut world = smog_town(HEALTH_RULES - 1, &[]);
+        let four_days = 4 * world.config().ticks_per_day as u32;
+        live(&mut world, four_days);
+        assert!(world.health().is_none() && !world.has_overlay(Overlay::Health));
+        assert_eq!(world.census().mourning_share, Fixed::ZERO);
     }
 
     #[test]

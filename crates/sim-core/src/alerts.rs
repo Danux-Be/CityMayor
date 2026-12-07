@@ -22,6 +22,11 @@ pub enum Problem {
     NoWater,
     PollutedWater,
     NoSewage,
+    /// Beaucoup de malades sans soins (au moins
+    /// [`crate::health::SICK_FLAG_PERMILLE`] ‰ des habitants).
+    Sick,
+    /// Un défunt attend un corbillard depuis plus d'un jour.
+    Mourning,
     /// Déchets qui débordent (pas ramassés depuis
     /// [`crate::garbage::PILE_DAYS`] jours).
     Garbage,
@@ -29,7 +34,7 @@ pub enum Problem {
 }
 
 impl Problem {
-    pub const ALL: [Self; 6] = [Self::NoPower, Self::NoWater, Self::PollutedWater, Self::NoSewage, Self::Garbage, Self::Pollution];
+    pub const ALL: [Self; 8] = [Self::NoPower, Self::NoWater, Self::PollutedWater, Self::NoSewage, Self::Sick, Self::Mourning, Self::Garbage, Self::Pollution];
 
     const fn bit(self) -> u8 {
         1 << self as u8
@@ -42,6 +47,8 @@ impl Problem {
             Self::NoWater => "problem-no-water",
             Self::PollutedWater => "problem-polluted-water",
             Self::NoSewage => "problem-no-sewage",
+            Self::Sick => "problem-sick",
+            Self::Mourning => "problem-mourning",
             Self::Garbage => "problem-garbage",
             Self::Pollution => "problem-pollution",
         }
@@ -92,6 +99,8 @@ pub enum AlertKind {
     SewageOverflow { untreated_l: u64 },
     /// Décharges pleines : elles ne reçoivent plus rien.
     LandfillFull { count: u32 },
+    /// Cimetières pleins : ils ne reçoivent plus personne.
+    CemeteryFull { count: u32 },
     /// Le budget du mois est en déficit (centimes).
     Deficit { net_cents: i64 },
 }
@@ -116,6 +125,7 @@ impl Alert {
             AlertKind::WaterShortage { .. } => "alert-water-shortage",
             AlertKind::SewageOverflow { .. } => "alert-sewage-overflow",
             AlertKind::LandfillFull { .. } => "alert-landfill-full",
+            AlertKind::CemeteryFull { .. } => "alert-cemetery-full",
             AlertKind::Deficit { .. } => "alert-deficit",
         }
     }
@@ -154,6 +164,14 @@ impl World {
                 problems.insert(Problem::NoSewage);
             }
         }
+        if let Some(health) = self.health().filter(|_| b.is_household()) {
+            if health.is_sick(tile.index(), b.occupants) {
+                problems.insert(Problem::Sick);
+            }
+            if health.is_mourning(tile.index(), self.config().ticks_per_day) {
+                problems.insert(Problem::Mourning);
+            }
+        }
         if self.garbage().is_some_and(|g| g.is_piled(tile.index(), b)) {
             problems.insert(Problem::Garbage);
         }
@@ -170,7 +188,10 @@ impl World {
         let mut problems = Problems::default();
         let Some(service) = self.services().get(index) else { return problems };
         let kind = service.kind;
-        let needs = kind.power_demand_kw() > 0 || (kind.group() == ServiceGroup::Water && kind.water_needs_power()) || kind.garbage_needs_power();
+        let needs = kind.power_demand_kw() > 0
+            || (kind.group() == ServiceGroup::Water && kind.water_needs_power())
+            || kind.garbage_needs_power()
+            || kind.health_needs_power();
         if needs && self.power().is_some_and(|p| !p.service_powered(index)) {
             problems.insert(Problem::NoPower);
         }
@@ -228,6 +249,9 @@ impl World {
         }
         if let Some(garbage) = self.garbage().filter(|g| g.full_landfills > 0) {
             alerts.push(general(AlertKind::LandfillFull { count: garbage.full_landfills }));
+        }
+        if let Some(health) = self.health().filter(|h| h.full_cemeteries > 0) {
+            alerts.push(general(AlertKind::CemeteryFull { count: health.full_cemeteries }));
         }
         for p in Problem::ALL {
             let (residents, buildings, at) = tally[p as usize];
