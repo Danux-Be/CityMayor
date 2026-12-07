@@ -756,6 +756,12 @@ const PLAN_REACH_M: f32 = 60.0;
 const SIDE_MARGIN_M: f32 = 0.3;
 /// Freinage d'urgence (m/s²) : en deçà, un véhicule est engagé.
 const HARD_BRAKE: f32 = 6.0;
+/// Distance minimale entre une place de stationnement et le bout de la rue
+/// (m) : l'avant d'un véhicule garé reste hors du carrefour.
+const PARK_MARGIN_M: f32 = 3.0;
+/// Pas de changement de voie si près de l'entrée d'une rue (m) : ceux qui
+/// sortent encore du carrefour n'y sont pas encore visibles.
+const NO_LANE_CHANGE_AFTER_JUNCTION_M: f32 = 12.0;
 /// Créneau demandé pour passer avant un véhicule prioritaire (s).
 const CROSS_GAP_S: f32 = 1.5;
 /// Attente après laquelle un conducteur force le passage (s).
@@ -1248,7 +1254,8 @@ impl TrafficView {
             (v.legs, v.leg, v.d, v.connector) = (legs, best.1, best.2, None);
             v.lane = v.lane.min(network.lanes(v.legs[v.leg]).len().saturating_sub(1) as u8);
             if v.leg == last {
-                v.end = v.end.max(end).min(network.range(v.legs[last]).1);
+                let (e0, e1) = network.range(v.legs[last]);
+                v.end = v.end.max(end).min((e1 - PARK_MARGIN_M).max(e0));
             }
             true
         });
@@ -1421,7 +1428,9 @@ impl TrafficView {
         let (r0, r1) = self.network.range(first);
         let (e0, e1) = self.network.range(last);
         let length = fleet().iter().map(VehicleModel::length).fold(4.5, f32::max);
-        let (e0, e1) = (e0.min(e1), e1.max(e0));
+        // On se gare avant le bout de la rue : l'avant ne déborde jamais
+        // dans le carrefour (ni sur la rue d'après).
+        let (e0, e1) = (e0.min(e1), (e1.max(e0) - PARK_MARGIN_M).max(e0.min(e1)));
         let Some(end) = self.off_zebra(last, end.clamp(e0, e1), length, e0, e1) else { return };
         let r1 = (r1 - 1.0).max(r0);
         let Some(mut d) = self.off_zebra(first, start.clamp(r0, r1), length, r0, r1) else { return };
@@ -2018,8 +2027,10 @@ impl TrafficView {
             let queue = leader;
             for &ZebraAhead { id: i, gap, span, lat } in ahead_of.get(k).into_iter().flatten() {
                 let c = &crossings[i];
-                // On s'arrête 80 cm avant les bandes.
-                let stop = (gap - 0.8).max(0.0) + MIN_GAP_M;
+                // On s'arrête 80 cm avant les bandes ; en virage, 1,4 m : le coin
+                // avant de la caisse déborde de la trajectoire de l'essieu.
+                let margin = if v.connector.is_some() { 1.4 } else { 0.8 };
+                let stop = (gap - margin).max(0.0) + MIN_GAP_M;
                 // Ne pas s'arrêter sur un passage : sans place derrière lui
                 // pour tout le véhicule, on attend avant.
                 let blocked_after = queue.is_some_and(|(g, s)| s < 2.0 && g < gap + span + body + MIN_GAP_M);
@@ -2064,7 +2075,7 @@ impl TrafficView {
             if v.connector.is_none() {
                 let lanes = network.lanes(leg);
                 let count = lanes.len().max(1) as u8;
-                let (_, exit) = network.range(leg);
+                let (entry, exit) = network.range(leg);
                 let wanted = if final_leg {
                     if v.end - v.d < 90.0 { 0 } else { v.habit % count }
                 } else {
@@ -2074,7 +2085,7 @@ impl TrafficView {
                         _ => v.habit % count,
                     }
                 };
-                if wanted != v.lane && v.lane < count && exit - v.d > 14.0 && v.speed > 2.0 {
+                if wanted != v.lane && v.lane < count && exit - v.d > 14.0 && v.d - entry > NO_LANE_CHANGE_AFTER_JUNCTION_M && v.speed > 2.0 {
                     let step = if wanted > v.lane { v.lane + 1 } else { v.lane - 1 };
                     let target = Track::Lane(leg, step);
                     // Devant : de quoi garder ses distances, freinage compris ;
