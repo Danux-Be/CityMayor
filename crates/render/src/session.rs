@@ -555,7 +555,8 @@ mod tests {
                 + 3 * usize::from(rules >= sim_core::WATER_RULES)
                 + usize::from(rules >= sim_core::GARBAGE_RULES)
                 + 2 * usize::from(rules >= sim_core::HEALTH_RULES)
-                + 2 * usize::from(rules >= sim_core::POLICE_RULES);
+                + 2 * usize::from(rules >= sim_core::POLICE_RULES)
+                + usize::from(rules >= sim_core::FIRE_RULES);
             assert_eq!(loaded.world.services().len(), expected, "règles {rules}");
         }
     }

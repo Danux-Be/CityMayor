@@ -69,6 +69,7 @@ impl Plugin for HudPlugin {
             "garbage" => Some(Overlay::Garbage),
             "health" => Some(Overlay::Health),
             "crime" => Some(Overlay::Crime),
+            "fire" => Some(Overlay::Fire),
             "noise" => Some(Overlay::Noise),
             "pollution" | "air" => Some(Overlay::Pollution),
             "ground" => Some(Overlay::GroundPollution),
@@ -104,6 +105,7 @@ impl Plugin for HudPlugin {
                 update_alert_badge,
                 (update_overlay, update_contours, update_land),
                 problem_icons,
+                crate::flames::fire_effects,
             )
                 .chain()
                 .run_if(in_state(crate::screens::AppState::InGame)),
@@ -1426,6 +1428,19 @@ fn utility_rows(world: &World, tile: TileId, texts: &Texts) -> Vec<(String, Stri
             rows.push((texts.text("info-care"), care));
         }
     }
+    if let Some(fire) = world.fire() {
+        if let Some(id) = world.buildings().at(tile).filter(|id| world.buildings().get(*id).is_some_and(|b| b.complete)) {
+            let slot = id.index();
+            let value = match fire.blaze(slot) {
+                Some(blaze) if blaze.fighting(world.current_tick()) => texts.format("info-fire-fighting", &[("percent", Arg::from(blaze.damage / 10))]),
+                Some(blaze) => texts.format("info-fire-burning", &[("percent", Arg::from(blaze.damage / 10))]),
+                None => fire
+                    .response_ms(slot)
+                    .map_or_else(|| texts.text("info-fire-none"), |ms| texts.format("info-fire-response", &[("minutes", Arg::from(ms.div_ceil(60_000)))])),
+            };
+            rows.push((texts.text("info-fire"), value));
+        }
+    }
     if let Some(police) = world.police() {
         if let Some(id) = world.buildings().at(tile).filter(|id| world.buildings().get(*id).is_some_and(|b| b.complete)) {
             let slot = id.index();
@@ -1466,7 +1481,12 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         let key = if world.service_problems(index).contains(sim_core::Problem::NoPower) { "info-unpowered" } else { "info-powered" };
         rows.push((texts.text("info-status"), texts.text(key)));
     }
-    let upkeep = kind.upkeep_cents() + kind.water_upkeep_cents() + kind.garbage_upkeep_cents() + kind.health_upkeep_cents() + kind.police_upkeep_cents();
+    let upkeep = kind.upkeep_cents()
+        + kind.water_upkeep_cents()
+        + kind.garbage_upkeep_cents()
+        + kind.health_upkeep_cents()
+        + kind.police_upkeep_cents()
+        + kind.fire_upkeep_cents();
     if upkeep > 0 {
         rows.push((texts.text("info-upkeep"), per_month(upkeep)));
     }
@@ -1538,6 +1558,15 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
             let used = world.health().map_or(0, |h| h.graves_used(id));
             rows.push((texts.text("info-graves"), texts.format("info-graves-value", &[("now", Arg::from(used)), ("peak", Arg::from(kind.graves()))])));
         }
+    }
+    if kind.fire_trucks() > 0 {
+        let fire = world.fire();
+        let out = fire.map_or(0, |f| f.out_of(index, world.current_tick()));
+        rows.push((
+            texts.text("info-fire-trucks"),
+            texts.format("info-trucks-out-value", &[("out", Arg::from(out)), ("total", Arg::from(kind.fire_trucks()))]),
+        ));
+        rows.push((texts.text("info-fires-put-out"), fire.map_or(0, |f| f.put_out_today(index)).to_string()));
     }
     if kind.patrol_cars() > 0 {
         rows.push((texts.text("info-patrol-cars"), kind.patrol_cars().to_string()));
@@ -1666,6 +1695,7 @@ const fn problem_look(problem: sim_core::Problem) -> (usize, usize) {
         Problem::Sick => (2, 0),
         Problem::Mourning => (11, 0),
         Problem::Crime => (0, 0),
+        Problem::Burning => (1, 0),
         Problem::Pollution => (14, 0),
     }
 }
@@ -1735,7 +1765,9 @@ fn problem_icons(
             let Some(b) = world.buildings().at(*tile).and_then(|id| world.buildings().get(id)) else { continue };
             let (arch, floors) = urban::archetype(b.kind, b.capacity);
             let [x, z] = tile_center(world, *tile);
-            push(x, z, urban::archetype_height_m(arch, floors).max(8.0) + 6.0, problem);
+            // Au-dessus du panache de fumée pour un feu.
+            let above = if problem == sim_core::Problem::Burning { 60.0 } else { 6.0 };
+            push(x, z, urban::archetype_height_m(arch, floors).max(8.0) + above, problem);
         }
         for [x, z] in &board.services {
             push(*x, *z, 26.0, sim_core::Problem::NoPower);
@@ -1792,6 +1824,7 @@ fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMu
             "hospital" => s.kind.ambulances() > 0,
             "cemetery" => s.kind.hearses() > 0,
             "police" => s.kind.patrol_cars() > 0,
+            "fire" => s.kind.fire_trucks() > 0,
             "prison" => s.kind == sim_core::ServiceKind::Prison,
             _ => false,
         };
@@ -1849,6 +1882,8 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
         Overlay::Health => [[0.95, 0.3, 0.3, 0.0], [0.98, 0.6, 0.55, 0.4], [0.95, 0.4, 0.35, 0.55], [0.85, 0.2, 0.25, 0.62], [0.45, 0.15, 0.5, 0.72]],
         // Criminalité : sûr (transparent) → peu sûr (bleu nuit).
         Overlay::Crime => [[0.3, 0.4, 0.9, 0.0], [0.45, 0.55, 0.95, 0.35], [0.35, 0.4, 0.85, 0.5], [0.25, 0.25, 0.7, 0.62], [0.2, 0.12, 0.45, 0.72]],
+        // Incendies : caserne proche (transparent) → loin ou en feu (rouge).
+        Overlay::Fire => [[0.95, 0.45, 0.15, 0.0], [1.0, 0.75, 0.3, 0.3], [1.0, 0.55, 0.2, 0.45], [0.95, 0.3, 0.1, 0.6], [0.8, 0.1, 0.05, 0.72]],
         // Crue : sec (transparent) → profond.
         Overlay::FloodRisk => [[0.35, 0.75, 1.0, 0.0], [0.35, 0.75, 1.0, 0.45], [0.25, 0.55, 1.0, 0.55], [0.25, 0.35, 0.95, 0.62], [0.35, 0.15, 0.8, 0.7]],
         // Ressources : rien (transparent) → riche.
@@ -1977,6 +2012,7 @@ fn update_panels(
         Overlay::Garbage => ("legend-garbage-collected", "legend-garbage-piled"),
         Overlay::Health => ("legend-health-good", "legend-health-bad"),
         Overlay::Crime => ("legend-crime-safe", "legend-crime-unsafe"),
+        Overlay::Fire => ("legend-fire-near", "legend-fire-far"),
         Overlay::Pollution | Overlay::GroundPollution => ("legend-pollution-clean", "legend-pollution-heavy"),
         Overlay::Noise => ("legend-noise-quiet", "legend-noise-loud"),
         _ => ("legend-low", "legend-high"),
@@ -2005,6 +2041,22 @@ fn update_panels(
             ),
             // Déchets : production, collecte possible, en attente (t).
             // Santé : malades, soins possibles, décès, défunts qui attendent.
+            // Incendies : feux en cours, du jour, détruits ; camions dehors.
+            0 if overlay == Overlay::Fire => sim.world.fire().map_or_else(
+                || texts.text(overlay.message_key()),
+                |f| {
+                    texts.format(
+                        "legend-fire-balance",
+                        &[
+                            ("burning", Arg::from(f.burning)),
+                            ("fires", Arg::from(f.fires_today)),
+                            ("destroyed", Arg::from(f.destroyed_today)),
+                            ("out", Arg::from(f.trucks_out)),
+                            ("trucks", Arg::from(f.trucks)),
+                        ],
+                    )
+                },
+            ),
             // Criminalité : délits, affaires ouvertes, ce que la police traite.
             0 if overlay == Overlay::Crime => sim.world.police().map_or_else(
                 || texts.text(overlay.message_key()),

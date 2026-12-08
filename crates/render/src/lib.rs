@@ -47,6 +47,8 @@ pub mod urban;
 pub mod vehicles;
 
 #[cfg(feature = "viewer")]
+pub mod flames;
+#[cfg(feature = "viewer")]
 pub mod hud;
 #[cfg(feature = "viewer")]
 pub mod screens;

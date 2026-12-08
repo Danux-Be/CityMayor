@@ -52,6 +52,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let collected = rules >= sim_core::GARBAGE_RULES;
     let cared = rules >= sim_core::HEALTH_RULES;
     let policed = rules >= sim_core::POLICE_RULES;
+    let fire_safe = rules >= sim_core::FIRE_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -71,6 +72,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     }
     if policed {
         budget.start_funds_cents += DEMO_POLICE.iter().map(|(kind, _)| kind.cost_cents()).sum::<i64>();
+    }
+    if fire_safe {
+        budget.start_funds_cents += DEMO_FIRE_STATION.0.cost_cents();
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -138,6 +142,11 @@ pub fn demo_city_with_rules(rules: u32) -> World {
             world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
         }
     }
+    // Pompiers : une caserne au milieu de la rue nord.
+    if fire_safe {
+        let (kind, [x, y]) = DEMO_FIRE_STATION;
+        world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
+    }
     // Police : un commissariat central à l'est, une prison au nord.
     if policed {
         for (kind, [x, y]) in DEMO_POLICE {
@@ -192,6 +201,9 @@ const DEMO_HEALTH: [(sim_core::ServiceKind, [f32; 2]); 2] = [(sim_core::ServiceK
 /// Commissariat central et prison de la démo, en tuiles.
 const DEMO_POLICE: [(sim_core::ServiceKind, [f32; 2]); 2] =
     [(sim_core::ServiceKind::PoliceHeadquarters, [112.0, 90.0]), (sim_core::ServiceKind::Prison, [85.0, 45.0])];
+
+/// Caserne de pompiers de la démo, en tuiles.
+const DEMO_FIRE_STATION: (sim_core::ServiceKind, [f32; 2]) = (sim_core::ServiceKind::FireStation, [68.0, 70.0]);
 
 /// Mètres par tuile (démo).
 const TILE_M: f32 = sim_core::TILE_SIZE_M as f32;
@@ -1119,7 +1131,7 @@ mod tests {
         }
         assert_eq!(roads.roundabouts().len(), 1);
         // Centrale, eau et décharge posées.
-        assert_eq!(world.services().len(), 1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len());
+        assert_eq!(world.services().len(), 1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1);
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.
         let tile = world.config().tile_size_m as f32;

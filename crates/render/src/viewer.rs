@@ -2781,6 +2781,27 @@ impl Tour {
                 views.push(("corbillard".to_owned(), at, 0.6, 0.6, 24.0));
             }
         }
+        // `CITYMAYOR_FIRE` : la première caserne, puis un feu (allumé par la
+        // vue « incendie ») au milieu de ce qu'elle couvre, et son camion.
+        if std::env::var_os("CITYMAYOR_FIRE").is_some() {
+            let station = (0..world.services().len()).find(|i| world.services()[*i].kind.fire_trucks() > 0);
+            if let (Some(i), Some(fire)) = (station, world.fire()) {
+                let ground = |x: f32, z: f32| Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+                if let Some((_, face)) = world.service_road(i) {
+                    views.push(("caserne".to_owned(), ground(face.x.to_f32(), face.y.to_f32()), 2.4, 0.5, 120.0));
+                }
+                let round = fire.round_of(i);
+                let target =
+                    round.get(round.len() / 2).and_then(|slot| world.buildings().get(sim_core::BuildingId::new(*slot))).and_then(|b| world.lots().at(b.tile));
+                if let Some(lot) = target {
+                    let at = ground(lot.center.x.to_f32(), lot.center.y.to_f32());
+                    views.push(("incendie".to_owned(), at, 0.9, 0.42, 110.0));
+                    views.push(("pompiers".to_owned(), at, 0.6, 0.5, 30.0));
+                    views.push(("incendie-proche".to_owned(), at, 2.0, 0.3, 70.0));
+                    views.push(("incendie-fin".to_owned(), at, 0.9, 0.42, 110.0));
+                }
+            }
+        }
         // `CITYMAYOR_POLICE` : le premier poste de police, une patrouille.
         if std::env::var_os("CITYMAYOR_POLICE").is_some() {
             if let Some((_, face)) = (0..world.services().len()).find(|i| world.services()[*i].kind.patrol_cars() > 0).and_then(|i| world.service_road(i)) {
@@ -2890,6 +2911,7 @@ fn tour_step(
     mut cameras: Query<&mut OrbitCamera>,
     mut exit: MessageWriter<AppExit>,
     cars: Option<Res<Cars>>,
+    mut sim: ResMut<Sim>,
 ) {
     if !tour.active {
         return;
@@ -2917,6 +2939,22 @@ fn tour_step(
     // image dure plus que la fenêtre de 0,1 s d'avant).
     if !tour.positioned {
         tour.positioned = true;
+        // Vue « incendie » : le feu prend au bâtiment visé.
+        if name == "incendie" {
+            let world = &sim.world;
+            let near = world
+                .buildings()
+                .iter()
+                .filter(|(_, b)| b.complete)
+                .filter_map(|(_, b)| {
+                    world.lots().at(b.tile).map(|l| (b.tile, Vec2::new(l.center.x.to_f32() - focus.x, l.center.y.to_f32() - focus.z).length()))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(tile, _)| tile);
+            if let Some(tile) = near {
+                sim.world.ignite_for_tour(tile);
+            }
+        }
         for mut camera in &mut cameras {
             // Saut direct : pas d'interpolation entre deux vues du tour.
             camera.look_at(focus, yaw, pitch, distance);
@@ -2929,6 +2967,7 @@ fn tour_step(
         "ambulance" => Some(vehicles::Duty::Ambulance),
         "corbillard" => Some(vehicles::Duty::Hearse),
         "police" => Some(vehicles::Duty::Police),
+        "pompiers" => Some(vehicles::Duty::Fire),
         _ => None,
     };
     if let Some(duty) = duty {

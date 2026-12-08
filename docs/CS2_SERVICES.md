@@ -350,6 +350,50 @@ développement), qui débloquera tout cela petit à petit.
 - Pas encore : pas d'hélicoptère, pas de quartiers à risque (le délit ne
   dépend pas du lieu), pas d'effet sur la valeur foncière.
 
+### Lot 9 : incendies et pompiers (fait, règles 11)
+
+- `sim-core/src/fire.rs`, tournée toutes les 20 ticks (4 min de jeu).
+- **Départs de feu** : par bâtiment livré et par jour, 0,08 % pour un
+  logement, 0,15 % pour un commerce, 0,4 % pour une usine, jusqu'à 4 fois
+  plus pour les grands (une fois de plus par tranche de 50 places). Deux
+  fois moins à portée d'une caserne (prévention), moitié moins sous la pluie
+  ou la neige, moitié plus au-dessus de 25 °C sans pluie.
+- **Feu** : sans pompiers, un bâtiment brûle entièrement en 1 000 ticks
+  (3 h 20 de jeu, 50 s à l'écran). Brûlé à 30 %, il gagne chaque voisin
+  (parcelles qui se touchent presque : centres à moins de la somme des
+  demi-côtés plus 3 m) à 1 % par tournée, tant que les pompiers ne sont pas
+  là.
+- **Casernes** : caserne de quartier (2 camions) et caserne (5) ; pas besoin
+  de courant. Les feux les plus anciens d'abord, la caserne la plus proche
+  par la route qui a un camion libre (10 min au plus). Le camion arrive au
+  bout de son temps de route (12 s de jeu par tick), éteint en 150 ticks
+  (le feu avance quatre fois moins vite pendant ce temps), puis rentre ; il
+  est occupé de son départ à son retour.
+- Un bâtiment entièrement brûlé est retiré (`BuildingBurnedDown`) : ses
+  habitants partent, la parcelle reste zonée et se reconstruit. Les autres
+  services oublient son état (malades, déchets, affaires) à leur tournée.
+- Problème « On fire » (flamme, en tête des problèmes, son icône au-dessus
+  de la fumée). Vue « Fire » : en feu ou sans caserne à portée en rouge,
+  caserne proche transparente ; bilan : feux en cours, du jour, bâtiments
+  détruits, camions dehors. Fiches : camions dehors et feux éteints du jour
+  pour une caserne ; pour un bâtiment, en feu (part brûlée, pompiers sur
+  place) ou temps d'arrivée des camions. Entretien au budget.
+- Rendu : flammes (cœur opaque et halo), fumée noire qui monte et
+  s'élargit, vapeur blanche quand les pompiers arrosent, lueur orange la
+  nuit (`render/src/flames.rs`, 24 feux au plus, les plus proches). Les
+  camions de pompiers partent en priorité vers les feux où leur caserne en
+  a envoyé.
+- Démo : une caserne au milieu de la rue nord, qui couvre toute la ville.
+  Sur deux jours de jeu : 3 feux, aucun bâtiment perdu ; sans la caserne,
+  9 feux et 9 bâtiments détruits, 3 feux à la fois au plus.
+- Visite : `CITYMAYOR_FIRE=1` (caserne, feu allumé exprès par la vue
+  « incendie », camion suivi), `CITYMAYOR_OVERLAY=fire`,
+  `CITYMAYOR_PANEL=fire`.
+- Pas encore : hélicoptères, tours de guet (feux de forêt) et abris
+  d'urgence n'ont pas d'effet ; pas de ruines (le bâtiment disparaît) ; le
+  camion de la circulation visible roule à la vitesse des autres véhicules,
+  donc arrive bien après l'extinction simulée.
+
 ## Sources
 
 1. Paradox, « Electricity & Water » (CS2) :

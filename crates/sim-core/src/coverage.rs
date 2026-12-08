@@ -33,8 +33,14 @@ pub struct Reach {
     /// Par service (même ordre que `World::services`) : cases du slab des
     /// bâtiments à portée, du plus proche au plus loin (vide hors filtre).
     pub rounds: Vec<Vec<u32>>,
+    /// Par service : temps de route (ms) de chaque bâtiment de `rounds`,
+    /// dans le même ordre.
+    pub costs: Vec<Vec<u64>>,
     /// Par case du slab : installation la plus proche (indice + 1, 0 : aucune).
     pub served_by: Vec<u32>,
+    /// Par case du slab : temps de route depuis l'installation la plus
+    /// proche (ms ; `u64::MAX` : aucune).
+    pub best_ms: Vec<u64>,
 }
 
 impl Reach {
@@ -50,8 +56,12 @@ impl Reach {
         wants: impl Fn(ServiceKind) -> bool,
     ) -> Self {
         let slots = buildings.slot_len();
-        let mut out = Self { rounds: vec![Vec::new(); services.len()], served_by: vec![0; slots] };
-        let mut best = vec![u64::MAX; slots];
+        let mut out = Self {
+            rounds: vec![Vec::new(); services.len()],
+            costs: vec![Vec::new(); services.len()],
+            served_by: vec![0; slots],
+            best_ms: vec![u64::MAX; slots],
+        };
         // Bâtiments par segment de leur parcelle.
         let mut by_segment: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for (id, b) in buildings.iter() {
@@ -82,11 +92,12 @@ impl Reach {
             }
             found.sort_unstable();
             for (cost, slot) in &found {
-                if *cost < best[*slot as usize] {
-                    best[*slot as usize] = *cost;
+                if *cost < out.best_ms[*slot as usize] {
+                    out.best_ms[*slot as usize] = *cost;
                     out.served_by[*slot as usize] = index as u32 + 1;
                 }
             }
+            out.costs[index] = found.iter().map(|(cost, _)| *cost).collect();
             out.rounds[index] = found.into_iter().map(|(_, slot)| slot).collect();
         }
         out
@@ -96,6 +107,13 @@ impl Reach {
     #[must_use]
     pub fn nearest(&self, slot: usize) -> Option<usize> {
         self.served_by.get(slot).and_then(|s| s.checked_sub(1)).map(|s| s as usize)
+    }
+
+    /// Temps de route (ms) depuis l'installation la plus proche de la case
+    /// `slot`.
+    #[must_use]
+    pub fn nearest_ms(&self, slot: usize) -> Option<u64> {
+        self.best_ms.get(slot).copied().filter(|ms| *ms != u64::MAX)
     }
 
     /// Bâtiments à portée du service d'indice `index`.
