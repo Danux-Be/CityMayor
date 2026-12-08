@@ -458,3 +458,39 @@ line-vehicle-tram = Three-car tram, { $seats } places
 info-tram-fleet = Trams
 info-tram-fleet-value = { $running } running / { $fleet } in the depots
 info-tram-tracks = Tram tracks
+
+# Railways (rules 18 and later).
+tool-rail = Railway
+tool-rail-viaduct = Viaduct
+tool-hint-rail-start = Click where the railway starts: a track end, the map edge or open land.
+tool-hint-rail-end = Click where the track ends; it carries on from there. Right-click to stop.
+rail-details = { $elevated ->
+    [yes] Viaduct
+   *[other] Railway
+} · { $length } m · { $cost }
+rail-crossings = { $count ->
+    [one] 1 level crossing
+   *[other] { $count } level crossings
+}
+rail-remove = Remove this railway
+budget-train-fares = Train tickets
+lines-trains = Trains
+lines-trains-row = { $running } / { $fleet } trains running · { $km } km of track
+lines-intercity = Intercity trains
+lines-intercity-row = { $travellers } travellers / day · { $stations } stations
+lines-row-train = { $riders } / { $capacity } per hour · { $buses } trains
+info-line-trains = Trains
+line-vehicle-train = Four-car train, { $seats } seats
+info-train-stop = Station platforms
+info-train-fleet = Trains
+info-train-fleet-value = { $running } running / { $fleet } at the stations
+info-rail-tracks = Railway
+info-intercity = Intercity service
+info-intercity-route = To the map edge
+info-intercity-trains = Intercity trains
+info-intercity-seats = Seats per day
+info-intercity-departures = Departures
+intercity-departures-value = { $departures } per hour
+info-intercity-outbound = Leaving per day
+info-intercity-visitors = Visitors per day
+info-intercity-fare = Ticket

@@ -298,7 +298,7 @@ impl Traffic {
                 for status in (0..t.lines().len()).filter_map(|i| t.status(i)) {
                     let Some(route) = status.route.as_ref().filter(|_| status.running > 0) else { continue };
                     let passes = (u64::from(status.running) * 3_600_000 / route.cycle_ms().max(1)).min(u64::from(u32::MAX)) as u32;
-                    for (segment, _) in &route.route[..route.route.len() - 1] {
+                    for (segment, _) in &route.route[..route.route.len().saturating_sub(1)] {
                         if let Some(slot) = self.building_load.get_mut(segment.index()) {
                             *slot = slot.saturating_add(passes);
                         }

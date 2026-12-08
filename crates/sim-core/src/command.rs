@@ -150,6 +150,14 @@ pub enum Command {
     /// Pose un arrêt de tram au bord de la route à rails la plus proche
     /// (règles 17 et plus) ; il se retire comme un arrêt (`RemoveBusStop`).
     BuildTramStop { at: Point },
+    /// Pose une double voie ferrée de `from` à `to`, courbée vers `via`
+    /// (au milieu : droite), au sol ou en viaduc (règles 18 et plus).
+    BuildRail { from: Point, via: Point, to: Point, elevated: bool },
+    /// Retire le tronçon de voie le plus proche de `at` (règles 18 et plus).
+    RemoveRail { at: Point },
+    /// Trains de l'extérieur d'une gare de train (identifiant du service) :
+    /// départs par heure (0 : aucun), prix du billet.
+    SetTrains { station: u32, departures: u8, fare_cents: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +186,8 @@ pub enum CommandError {
     Tree(crate::progression::TreeError),
     /// Arrêt ou ligne de bus refusés.
     Transit(crate::transit::TransitError),
+    /// Voie ferrée refusée.
+    Rail(crate::rail::RailError),
 }
 
 impl CommandError {
@@ -198,6 +208,7 @@ impl CommandError {
             CommandError::Undeveloped { .. } => "error-undeveloped",
             CommandError::Tree(inner) => inner.message_key(),
             CommandError::Transit(inner) => inner.message_key(),
+            CommandError::Rail(inner) => inner.message_key(),
         }
     }
 }
@@ -217,6 +228,7 @@ impl core::fmt::Display for CommandError {
             CommandError::Undeveloped { kind } => write!(f, "{kind:?} à acheter dans l'arbre"),
             CommandError::Tree(inner) => write!(f, "arbre : {inner:?}"),
             CommandError::Transit(inner) => write!(f, "transports : {inner:?}"),
+            CommandError::Rail(inner) => write!(f, "voie ferrée : {inner:?}"),
         }
     }
 }

@@ -30,6 +30,8 @@ use crate::profile::Structure;
 use crate::scene::RoadStrip;
 use crate::urban::{Layer, UrbanMesh};
 
+pub(crate) mod railway;
+
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 const UP: [f32; 3] = [0.0, 1.0, 0.0];
 /// Hauteur des bordures (trottoirs, terre-plein, îlot).

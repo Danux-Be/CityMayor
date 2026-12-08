@@ -57,6 +57,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let bused = rules >= sim_core::TRANSIT_RULES;
     let taxied = rules >= sim_core::TAXI_RULES;
     let trammed = rules >= sim_core::TRAM_RULES;
+    let railed = rules >= sim_core::RAIL_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -93,6 +94,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     if trammed {
         budget.start_funds_cents +=
             DEMO_TRAM_DEPOT.0.cost_cents() + DEMO_TRAM_STOPS as i64 * sim_core::transit::TRAM_STOP_COST_CENTS + DEMO_TRACK_ALLOWANCE_CENTS;
+    }
+    if railed {
+        budget.start_funds_cents += DEMO_STATIONS.len() as i64 * sim_core::ServiceKind::TrainStation.cost_cents() + DEMO_RAIL_ALLOWANCE_CENTS;
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -281,9 +285,56 @@ pub fn demo_city_with_rules(rules: u32) -> World {
         let (kind, [x, y]) = DEMO_TRAM_DEPOT;
         world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
     }
+    if railed {
+        demo_railway(&mut world, &mut plan, taxied, trammed);
+    }
 
     plan.zone(&mut world);
     world
+}
+
+/// Gares de la démo (tuiles : milieu de la façade sur sa rue droite).
+const DEMO_STATIONS: [[f32; 2]; 2] = [[58.0, 123.0], [208.0, 123.0]];
+/// Voies de la démo (centimes, environ 2,2 km dont 640 m de viaduc).
+const DEMO_RAIL_ALLOWANCE_CENTS: i64 = 30_000_000;
+/// Viaduc de la démo, au-dessus de la vallée et du fleuve (tuiles).
+const DEMO_VIADUCT: [f32; 2] = [90.0, 170.0];
+
+/// Train (règles 18) : au sud de la ville, une voie d'un bord à l'autre de
+/// la carte, par deux gares, un passage à niveau sur la route du sud et un
+/// viaduc au-dessus du fleuve ; une ligne de ville entre les deux gares.
+fn demo_railway(world: &mut World, plan: &mut DemoPlan, taxied: bool, trammed: bool) {
+    let [[x0, row], [x1, _]] = DEMO_STATIONS;
+    // Rue de la gare ouest, reliée à la route du sud qui continue au-delà
+    // des voies (passage à niveau) ; rue de la gare est, depuis la rive est.
+    plan.road(world, &[[48.0, row], [71.0, row], [90.0, row]], RoadSpec::TWO_WAY);
+    plan.road(world, &[[71.0, 101.0], [71.0, row]], RoadSpec::TWO_WAY);
+    plan.road(world, &[[71.0, row], [72.0, 140.0], [69.0, 152.0]], RoadSpec::TWO_WAY);
+    plan.road(world, &[[147.0, 96.0], [176.0, 112.0], [196.0, row], [222.0, row]], RoadSpec::TWO_WAY);
+    for [x, y] in DEMO_STATIONS {
+        world.queue(Command::BuildService { kind: sim_core::ServiceKind::TrainStation, at: Point::new(m_of(x), m_of(y + 3.0)) });
+    }
+    // La voie à quai passe derrière la gare : rue, demi-chaussée, gare.
+    let track_y = tile_m(row) + RoadSpec::TWO_WAY.reach_m().to_f32() + 0.05 + sim_core::rail::STATION_TRACK_DEPTH_M as f32;
+    let half = sim_core::ServiceKind::TrainStation.cells().0 as f32 * sim_core::service::CELL_M as f32 * 0.5 + sim_core::rail::STATION_STUB_M as f32;
+    let fixed = |v: f32| Fixed::from_raw((f64::from(v) * 65_536.0).round() as i64);
+    let at = |x: f32| Point::new(fixed(x), fixed(track_y));
+    let edge = DEMO_MAP_TILES as f32 * TILE_M;
+    let [v0, v1] = DEMO_VIADUCT.map(|x| x * TILE_M);
+    let pieces = [
+        (4.0, tile_m(x0) - half, false),
+        (tile_m(x0) + half, v0, false),
+        (v0, v1, true),
+        (v1, tile_m(x1) - half, false),
+        (tile_m(x1) + half, edge - 4.0, false),
+    ];
+    for (a, b, elevated) in pieces {
+        let (from, to) = (at(a), at(b));
+        let via = Point::new(fixed((a + b) * 0.5), fixed(track_y));
+        world.queue(Command::BuildRail { from, via, to, elevated });
+    }
+    let first = (DEMO_BUS_STOPS + if taxied { DEMO_TAXI_STANDS } else { 0 } + if trammed { DEMO_TRAM_STOPS } else { 0 }) as u32;
+    world.queue(Command::CreateLine { stops: vec![first, first + 1] });
 }
 
 /// Centrale de la démo (60 MW).
@@ -1283,7 +1334,7 @@ mod tests {
             world.tick();
         }
         let transit = world.transit().expect("transports");
-        assert_eq!((transit.stops().len(), transit.lines().len()), (DEMO_BUS_STOPS + DEMO_TAXI_STANDS + DEMO_TRAM_STOPS, 3));
+        assert_eq!((transit.stops().len(), transit.lines().len()), (DEMO_BUS_STOPS + DEMO_TAXI_STANDS + DEMO_TRAM_STOPS + DEMO_STATIONS.len(), 4));
         for i in 0..2 {
             let status = transit.status(i).unwrap();
             assert_eq!(status.state, sim_core::LineState::Running, "ligne {i}");
@@ -1345,6 +1396,30 @@ mod tests {
         // Le tracé ne passe que sur des rails, tous posés autour du pâté.
         assert!(status.route.as_ref().unwrap().route.iter().all(|(s, _)| world.roads().segment(*s).is_some_and(|seg| seg.tram)));
         assert!(world.roads().tram_track_m().to_f32() < 1_600.0, "{} m de rails", world.roads().tram_track_m().to_f32());
+    }
+
+    #[test]
+    fn the_demo_has_a_railway_with_two_stations() {
+        let mut world = demo_city_with_rules(sim_core::RULES);
+        let rejects: Vec<_> = world.tick().rejects().cloned().collect();
+        assert!(rejects.is_empty(), "{rejects:?}");
+        world.tick();
+        let rails = world.rails().expect("voies");
+        let stations: Vec<u32> = world.services().iter().filter(|s| s.kind == sim_core::ServiceKind::TrainStation).map(|s| s.id).collect();
+        assert_eq!(stations.len(), DEMO_STATIONS.len());
+        assert!(stations.iter().all(|id| rails.station_track(*id).is_some()));
+        // Une seule voie continue, d'un bord à l'autre : deux sorties.
+        let tile = TILE_M * DEMO_MAP_TILES as f32;
+        let size = (Fixed::from_int(tile as i32), Fixed::from_int(tile as i32));
+        assert_eq!(rails.exits(size).len(), 2);
+        assert!(rails.segments().any(|(_, s)| s.elevated), "viaduc");
+        assert_eq!(world.level_crossings().len(), 1, "la route du sud");
+        let transit = world.transit().unwrap();
+        let index = transit.lines().iter().position(|l| l.train).expect("ligne de train");
+        let status = transit.status(index).unwrap();
+        assert_eq!((status.state, status.running), (sim_core::LineState::Running, 2), "{status:?}");
+        let intercity = world.intercity().unwrap();
+        assert!(stations.iter().all(|id| intercity.status_of(*id).is_some_and(|s| s.state == sim_core::rail::IntercityState::Running)));
     }
 
     /// Le pâté de test se peuple (les verrous du terrassement s'y vérifient).
@@ -1417,7 +1492,7 @@ mod tests {
         // Centrale, eau et décharge posées.
         assert_eq!(
             world.services().len(),
-            1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len() + 1 + DEMO_TAXIS.len() + 1
+            1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len() + 1 + DEMO_TAXIS.len() + 1 + DEMO_STATIONS.len()
         );
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.

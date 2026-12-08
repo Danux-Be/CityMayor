@@ -18,12 +18,14 @@
 //! | Démolition d'une route | clic sur la route (sans glisser) |
 //! | Arrêt de bus | un clic au bord de la rue, du côté voulu |
 //! | Ligne de bus | un clic par arrêt, puis sur le premier pour fermer la boucle |
+//! | Voie ferrée | départ, arrivée ; la voie continue en courbe douce depuis l'arrivée |
 //!
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, PaintChange, PaintStroke, Point, PowerLine, Rect, RoadSpec, SegmentId, ServiceKind,
-    ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneType, transit::StopPlace,
+    BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, PaintChange, PaintStroke, Point, PowerLine, RailPlan, Rect, RoadSpec, SegmentId,
+    ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneType, rail::RailError,
+    transit::StopPlace,
 };
 
 /// Rayon dans lequel un clic vise un arrêt de bus (m).
@@ -81,6 +83,11 @@ pub enum Tool {
     TramTracks,
     /// Arrêt de tram, au bord d'une rue à rails (un clic).
     TramStop,
+    /// Voie ferrée double (règles 18) : un clic au départ, un à l'arrivée ;
+    /// la voie continue depuis l'arrivée, dans son axe. `elevated` : viaduc.
+    Rail {
+        elevated: bool,
+    },
 }
 
 impl Tool {
@@ -111,6 +118,13 @@ impl Tool {
             Tool::TaxiStand => "tool-hint-taxi-stand",
             Tool::TramTracks => "tool-hint-tram-tracks",
             Tool::TramStop => "tool-hint-tram-stop",
+            Tool::Rail { .. } => {
+                if step == 0 {
+                    "tool-hint-rail-start"
+                } else {
+                    "tool-hint-rail-end"
+                }
+            }
             Tool::BusLine => match step {
                 0 => "tool-hint-bus-line-start",
                 1 => "tool-hint-bus-line-next",
@@ -257,6 +271,18 @@ pub enum Ghost {
     StopTarget {
         id: u32,
     },
+    /// Voie ferrée tracée : bouts (accrochés), point de passage de la
+    /// courbe, et ce qu'elle donnerait.
+    Rail {
+        from: [f32; 2],
+        via: [f32; 2],
+        to: [f32; 2],
+        plan: Result<RailPlan, RailError>,
+    },
+    /// Voie ferrée visée par la démolition (point sur la voie).
+    RailTarget {
+        at: [f32; 2],
+    },
 }
 
 /// État d'un outil pendant un geste.
@@ -329,9 +355,10 @@ impl ToolController {
         if self.continuing() { 2 } else { self.points.len() }
     }
 
-    /// Route courbe qui se prolonge dans l'axe du tronçon précédent.
+    /// Route courbe (ou voie ferrée) qui se prolonge dans l'axe du tronçon
+    /// précédent.
     fn continuing(&self) -> bool {
-        matches!(self.tool, Tool::Road { curved: true, .. }) && self.points.len() == 1 && self.tangent.is_some()
+        matches!(self.tool, Tool::Road { curved: true, .. } | Tool::Rail { .. }) && self.points.len() == 1 && self.tangent.is_some()
     }
 
     /// Clic droit / Échap : annule le tracé en cours ; s'il n'y en a pas,
@@ -397,6 +424,17 @@ impl ToolController {
                 }
                 _ => Ghost::None,
             },
+            Tool::Rail { elevated } => match self.points.as_slice() {
+                [from] => {
+                    // Prolongement : la courbe part dans l'axe de la voie
+                    // précédente ; sinon droite.
+                    let via = self.tangent.map_or([(from[0] + cursor[0]) * 0.5, (from[1] + cursor[1]) * 0.5], |t| smooth_control(*from, t, cursor));
+                    let plan = world.plan_rail(point(*from), point(via), point(cursor), elevated);
+                    let (from, to) = plan.as_ref().map_or((*from, cursor), |p| (pair(p.curve.p0), pair(p.curve.p1)));
+                    Ghost::Rail { from, via, to, plan }
+                }
+                _ => Ghost::None,
+            },
             Tool::Dam => match self.points.as_slice() {
                 [from] => Ghost::Dam { from: *from, to: cursor, plan: world.plan_dam(point(*from), point(cursor)).map(Box::new) },
                 _ => Ghost::None,
@@ -440,14 +478,16 @@ impl ToolController {
             }
             Tool::Bulldoze => match self.drag_from {
                 Some(from) if dist(from, cursor) > 4.0 => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
-                _ if stop_under(world, cursor).is_some() => Ghost::StopTarget { id: stop_under(world, cursor).unwrap_or_default() },
+                // Le quai d'une gare part avec elle (démolir la gare).
+                _ if street_stop_under(world, cursor).is_some() => Ghost::StopTarget { id: street_stop_under(world, cursor).unwrap_or_default() },
                 _ => match (road_under(world, cursor), dam_under(world, cursor), world.service_at(point(cursor))) {
                     (Some(segment), ..) => Ghost::RoadTarget { segment },
                     (None, Some(id), _) => Ghost::DamTarget { id },
                     (None, None, Some(service)) => Ghost::ServiceTarget { id: service.id },
-                    (None, None, None) => match line_under(world, cursor) {
-                        Some(id) => Ghost::LineTarget { id },
-                        None => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                    (None, None, None) => match (line_under(world, cursor), rail_under(world, cursor)) {
+                        (Some(id), _) => Ghost::LineTarget { id },
+                        (None, Some(at)) => Ghost::RailTarget { at },
+                        (None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
                     },
                 },
             },
@@ -572,6 +612,17 @@ impl ToolController {
                 Ghost::PowerLine { .. } => {}
                 _ => self.points = vec![cursor],
             },
+            Tool::Rail { elevated } => match ghost {
+                // La voie continue depuis l'arrivée, dans son axe.
+                Ghost::Rail { via, plan: Ok(plan), .. } => {
+                    let (from, to) = (pair(plan.curve.p0), pair(plan.curve.p1));
+                    commands.push(Command::BuildRail { from: point(from), via: point(via), to: point(to), elevated });
+                    self.tangent = unit(pair(plan.curve.c1), to).or_else(|| unit(from, to));
+                    self.points = vec![to];
+                }
+                Ghost::Rail { .. } => {}
+                _ => self.points = vec![cursor],
+            },
             Tool::Dam => match ghost {
                 Ghost::Dam { from, to, plan: Ok(_) } => {
                     commands.push(Command::BuildDam { from: point(from), to: point(to) });
@@ -633,6 +684,7 @@ impl ToolController {
                 Ghost::DamTarget { id } => commands.push(Command::RemoveDam { id }),
                 Ghost::StopTarget { id } => commands.push(Command::RemoveBusStop { id }),
                 Ghost::LineTarget { id } => commands.push(Command::RemovePowerLine { id }),
+                Ghost::RailTarget { at } => commands.push(Command::RemoveRail { at: point(at) }),
                 Ghost::ServiceTarget { id } => commands.push(Command::RemoveService { id }),
                 Ghost::RoadTarget { segment } => commands.push(Command::BulldozeRoad { segment }),
                 Ghost::Area { rect, .. } => commands.push(Command::BulldozeRect { rect }),
@@ -663,6 +715,12 @@ pub fn stop_under(world: &World, p: [f32; 2]) -> Option<u32> {
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, id)| id)
+}
+
+/// Arrêt de rue sous le curseur (pas un quai de gare).
+fn street_stop_under(world: &World, p: [f32; 2]) -> Option<u32> {
+    let transit = world.transit()?;
+    stop_under(world, p).filter(|id| transit.stop_index(*id).is_some_and(|i| transit.stops()[i].kind != sim_core::transit::StopKind::Train))
 }
 
 /// Accroche au nœud de route le plus proche (à moins de `SNAP_RADIUS_M`).
@@ -785,6 +843,13 @@ pub fn line_under(world: &World, p: [f32; 2]) -> Option<u32> {
 
 fn pair(p: sim_core::Point) -> [f32; 2] {
     [p.x.to_f32(), p.y.to_f32()]
+}
+
+/// Voie ferrée sous le curseur (hors voies à quai, qui suivent leur gare).
+fn rail_under(world: &World, p: [f32; 2]) -> Option<[f32; 2]> {
+    let rails = world.rails()?;
+    let (seg, t, _) = rails.nearest(point(p), Fixed::from_int(sim_core::rail::TRACK_REACH_M), |s| s.station.is_none())?;
+    rails.segment(seg).map(|s| pair(s.curve.eval(t)))
 }
 
 fn dam_under(world: &World, p: [f32; 2]) -> Option<u32> {
@@ -1068,6 +1133,37 @@ mod tests {
         t.set_tool(Tool::Bulldoze);
         assert_eq!(t.ghost(&w, here), Ghost::ServiceTarget { id: 0 });
         assert_eq!(t.release(&w, here), vec![Command::RemoveService { id: 0 }]);
+    }
+
+    #[test]
+    fn rails_are_drawn_click_by_click_and_bulldozed() {
+        let mut w = world();
+        let mut t = ToolController::default();
+        t.set_tool(Tool::Rail { elevated: false });
+        assert_eq!(t.tool.hint_key(t.step()), "tool-hint-rail-start");
+        assert!(t.release(&w, Some([40.0, 200.0])).is_empty());
+        // Trop court : refusé, le départ reste posé.
+        assert!(matches!(t.ghost(&w, Some([45.0, 200.0])), Ghost::Rail { plan: Err(RailError::TooShort), .. }));
+        let Ghost::Rail { plan: Ok(plan), .. } = t.ghost(&w, Some([300.0, 200.0])) else { panic!("voie refusée") };
+        assert!(plan.cost_cents > 0 && !plan.elevated && plan.curve.is_straight());
+        let commands = t.release(&w, Some([300.0, 200.0]));
+        assert!(matches!(commands.as_slice(), [Command::BuildRail { elevated: false, .. }]), "{commands:?}");
+        for command in commands {
+            w.queue(command);
+        }
+        assert!(w.tick().rejects().next().is_none());
+        assert_eq!(w.rails().unwrap().segments().count(), 1);
+        // Prolongement : un clic, départ dans l'axe (courbe vers le nord).
+        assert_eq!(t.step(), 2);
+        assert_eq!(t.tool.hint_key(t.step()), "tool-hint-rail-end");
+        let Ghost::Rail { from, via, plan: Ok(next), .. } = t.ghost(&w, Some([460.0, 300.0])) else { panic!("prolongement refusé") };
+        assert!((from[0] - 300.0).abs() < 0.5 && (via[1] - 200.0).abs() < 0.5, "{from:?} {via:?}");
+        assert!(!next.curve.is_straight());
+        // Démolition : clic sur la voie.
+        t.set_tool(Tool::Bulldoze);
+        t.press(Some([150.0, 202.0]));
+        let commands = t.release(&w, Some([150.0, 202.0]));
+        assert!(matches!(commands.as_slice(), [Command::RemoveRail { .. }]), "{commands:?}");
     }
 
     #[test]

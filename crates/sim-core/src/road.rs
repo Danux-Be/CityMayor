@@ -280,7 +280,7 @@ pub struct EdgeRef {
 }
 
 /// Projection de `p` sur la corde `[a, b]` : `(fraction dans [0, 1], point)`.
-fn project(p: Point, a: Point, b: Point) -> (Fixed, Point) {
+pub(crate) fn project(p: Point, a: Point, b: Point) -> (Fixed, Point) {
     let (abx, aby) = (i128::from((b.x - a.x).raw()), i128::from((b.y - a.y).raw()));
     let (apx, apy) = (i128::from((p.x - a.x).raw()), i128::from((p.y - a.y).raw()));
     let len2 = abx * abx + aby * aby;
@@ -294,7 +294,7 @@ fn project(p: Point, a: Point, b: Point) -> (Fixed, Point) {
 
 /// Intersection stricte de deux cordes `[a, b]` et `[c, d]` : fractions le
 /// long de chacune (arithmétique entière exacte).
-fn chord_intersection(a: Point, b: Point, c: Point, d: Point) -> Option<(Fixed, Fixed)> {
+pub(crate) fn chord_intersection(a: Point, b: Point, c: Point, d: Point) -> Option<(Fixed, Fixed)> {
     let r = (i128::from((b.x - a.x).raw()), i128::from((b.y - a.y).raw()));
     let s = (i128::from((d.x - c.x).raw()), i128::from((d.y - c.y).raw()));
     let qp = (i128::from((c.x - a.x).raw()), i128::from((c.y - a.y).raw()));

@@ -214,6 +214,7 @@ feature-taxi-stands = Taxi stands
 feature-coach-lines = Intercity coaches
 upgrade-taxi-dispatch = Taxi dispatch: pick-up anywhere
 feature-tram-lines = Trams: tracks, stops and lines
+feature-railways = Railways: tracks, stations and trains
 
 overlay-transit = Public transport
 
@@ -226,6 +227,10 @@ coach-state-running = Running
 coach-state-off = No departure
 coach-state-no-road = The station has lost its street
 coach-state-no-exit = No road to the outside: link it to a highway or the map edge
+intercity-state-running = Running
+intercity-state-off = No departure
+intercity-state-no-exit = No track to the outside: lay a railway to the map edge
+line-state-no-trains = No train: a station brings 4 trains
 
 event-upgrade-developed = { $name } unlocked ({ $points } development points)
 event-bus-stop-built = Bus stop built ({ $cost })
@@ -243,3 +248,13 @@ event-coaches-changed = Coach timetable updated
 event-tram-tracks-laid = Tram tracks laid ({ $cost })
 event-tram-tracks-removed = Tram tracks removed
 event-tram-stop-built = Tram stop built ({ $cost })
+event-rail-built = { $elevated ->
+    [yes] Viaduct built: { $length } m ({ $cost })
+   *[other] Railway laid: { $length } m ({ $cost })
+}
+event-rail-cleared = { $count ->
+    [one] 1 building made way for the railway
+   *[other] { $count } buildings made way for the railway
+}
+event-rail-removed = Railway removed ({ $length } m)
+event-trains-changed = Intercity train timetable updated
