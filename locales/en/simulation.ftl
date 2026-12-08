@@ -32,6 +32,7 @@ overlay-garbage = Garbage
 overlay-health = Health
 overlay-crime = Crime
 overlay-fire = Fire
+overlay-education = Education
 surface-meadow = Meadow
 surface-dry-grass = Dry grass
 surface-forest-floor = Forest floor

@@ -900,6 +900,8 @@ struct Door {
     s: f32,
     home: bool,
     shop: bool,
+    /// Entrée d'une école : niveau enseigné (0 primaire, 1 secondaire).
+    school: Option<u8>,
 }
 
 /// Ce que l'on fait en s'arrêtant.
@@ -1064,6 +1066,9 @@ const STROLLING_PERMILLE: f32 = 20.0;
 const TRIP_M: [f32; 2] = [35.0, 600.0];
 /// Part des sorties de jour qui vont au parc ou en reviennent.
 const LEISURE_SHARE: f32 = 0.25;
+/// Part des sorties qui vont à l'école ou en reviennent, aux heures de
+/// classe.
+const SCHOOL_SHARE: f32 = 0.45;
 
 /// Listes de portes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1071,6 +1076,7 @@ enum Places {
     Homes,
     Others,
     Parks,
+    Schools,
 }
 
 /// Toute la foule visible.
@@ -1085,6 +1091,8 @@ pub struct CrowdView {
     others: Vec<(u64, usize)>,
     /// Entrées des parcs (loisirs), pondérées par la surface.
     parks: Vec<(u64, usize)>,
+    /// Entrées des écoles (primaire, secondaire), pondérées par les élèves.
+    schools: Vec<(u64, usize)>,
     residents: u32,
     /// Hiver (0..1, `SeasonLook::winter`) et pluie du moment.
     winter: f32,
@@ -1092,7 +1100,7 @@ pub struct CrowdView {
     /// Actifs à pied selon la simulation, et si elle les compte (règles 3).
     on_foot: u64,
     counts_walking: bool,
-    signature: (u32, u32, u32, usize),
+    signature: (u32, u32, u32, usize, u32),
     revision: u32,
     seed: u64,
     credit: f32,
@@ -1115,12 +1123,13 @@ impl Default for CrowdView {
             homes: Vec::new(),
             others: Vec::new(),
             parks: Vec::new(),
+            schools: Vec::new(),
             residents: 0,
             winter: 0.0,
             raining: false,
             on_foot: 0,
             counts_walking: true,
-            signature: (u32::MAX, 0, 0, 0),
+            signature: (u32::MAX, 0, 0, 0, 0),
             revision: 0,
             seed: 0x5EED_F007,
             credit: 0.0,
@@ -1191,7 +1200,10 @@ impl CrowdView {
 
     /// Portes des bâtiments livrés, d'après la ville du moment.
     fn refresh_doors(&mut self, world: &World) {
-        let signature = (world.traffic().generation(), world.buildings().live_count(), self.revision, world.services().len());
+        // Élèves inscrits, arrondis à la centaine : les portes des écoles
+        // suivent les inscriptions sans tout recalculer à chaque tournée.
+        let pupils = world.education().map_or(0, |e| (e.enrolled_total[0] + e.enrolled_total[1]) / 100);
+        let signature = (world.traffic().generation(), world.buildings().live_count(), self.revision, world.services().len(), pupils);
         if signature == self.signature {
             return;
         }
@@ -1200,6 +1212,7 @@ impl CrowdView {
         self.homes.clear();
         self.others.clear();
         self.parks.clear();
+        self.schools.clear();
         self.by_walk = vec![Vec::new(); self.network.walks.len()];
         self.residents = 0;
         self.on_foot = world.traffic().modes().0;
@@ -1215,7 +1228,7 @@ impl CrowdView {
             let (x, z) = (lot.center.x.to_f32() + lot.front.x.to_f32() * reach, lot.center.y.to_f32() + lot.front.y.to_f32() * reach);
             let Some((walk, s, _)) = self.network.nearest(x, z) else { continue };
             let door = self.doors.len();
-            self.doors.push(Door { walk, s, home, shop: b.kind == BuildingKind::Shop });
+            self.doors.push(Door { walk, s, home, shop: b.kind == BuildingKind::Shop, school: None });
             self.by_walk[walk].push(door);
             if home {
                 homes += u64::from(b.occupants);
@@ -1240,11 +1253,35 @@ impl CrowdView {
                 continue;
             }
             let door = self.doors.len();
-            self.doors.push(Door { walk, s, home: false, shop: false });
+            self.doors.push(Door { walk, s, home: false, shop: false, school: None });
             self.by_walk[walk].push(door);
             let (w, d) = service.kind.cells();
             parks += (w * d).max(1) as u64;
             self.parks.push((parks, door));
+        }
+        // Écoles : une entrée au milieu de la façade, pondérée par les
+        // élèves inscrits (primaire et secondaire : on y va à pied).
+        let mut pupils = 0u64;
+        if let Some(education) = world.education() {
+            for (index, service) in world.services().iter().enumerate() {
+                let Some(level) = service.kind.school_level().filter(|l| *l < 2) else { continue };
+                let students = education.students(index);
+                if students == 0 {
+                    continue;
+                }
+                let plot = &service.plot;
+                let reach = plot.half_depth.to_f32();
+                let (x, z) = (plot.center.x.to_f32() + plot.front.x.to_f32() * reach, plot.center.y.to_f32() + plot.front.y.to_f32() * reach);
+                let Some((walk, s, gap)) = self.network.nearest(x, z) else { continue };
+                if gap > 12.0 {
+                    continue;
+                }
+                let door = self.doors.len();
+                self.doors.push(Door { walk, s, home: false, shop: false, school: Some(level as u8) });
+                self.by_walk[walk].push(door);
+                pupils += u64::from(students);
+                self.schools.push((pupils, door));
+            }
         }
     }
 
@@ -1342,15 +1379,22 @@ impl CrowdView {
             };
         // Loisirs : du parc ou vers le parc, en journée, moins sous la pluie.
         let leisure = !self.parks.is_empty() && (9.0..20.5).contains(&hour) && self.unit() < if self.raining { 0.08 } else { LEISURE_SHARE };
-        let (origin, target) = match (leisure, from_home) {
-            (true, true) => (Places::Homes, Places::Parks),
-            (true, false) => (Places::Parks, Places::Homes),
-            (false, true) => (Places::Homes, Places::Others),
-            (false, false) => (Places::Others, Places::Homes),
+        // Heures de classe : beaucoup d'élèves vont à l'école (le matin) ou
+        // en reviennent (l'après-midi).
+        let schooling = !self.schools.is_empty() && crate::vehicles::school_run(hour) && self.unit() < SCHOOL_SHARE;
+        let (origin, target) = match (schooling, leisure, from_home) {
+            (true, ..) if hour < 12.0 => (Places::Homes, Places::Schools),
+            (true, ..) => (Places::Schools, Places::Homes),
+            (false, true, true) => (Places::Homes, Places::Parks),
+            (false, true, false) => (Places::Parks, Places::Homes),
+            (false, false, true) => (Places::Homes, Places::Others),
+            (false, false, false) => (Places::Others, Places::Homes),
         };
         let roll = self.random();
         let Some(door) = Self::pick(self.places(origin), roll).or_else(|| Self::pick(self.places(target), roll)) else { return };
-        let Door { walk, s: start, home, .. } = self.doors[door];
+        let Door { walk, s: start, home, school: from_school, .. } = self.doors[door];
+        // Niveau de l'école du trajet, s'il en est un.
+        let mut level = from_school;
         let target = if home == (origin == Places::Homes) { target } else { origin };
         let promenade = &self.network.walks[walk];
         let (length, closed) = (promenade.length, promenade.closed);
@@ -1362,7 +1406,7 @@ impl CrowdView {
         for _ in 0..6 {
             let roll = self.random();
             let Some(other) = Self::pick(self.places(target), roll) else { break };
-            let Door { walk: to, s: at, .. } = self.doors[other];
+            let Door { walk: to, s: at, school: to_school, .. } = self.doors[other];
             let (there, _) = self.network.walks[to].at(at, 0.0);
             let crow = ((there[0] - here[0]).powi(2) + (there[2] - here[2]).powi(2)).sqrt();
             if !(TRIP_M[0]..TRIP_M[1] * 0.75).contains(&crow) {
@@ -1375,6 +1419,7 @@ impl CrowdView {
             let Hop::Walk { dir, length, .. } = hops[0] else { continue };
             goal = Some((dir, length));
             plan = hops[1..].iter().rev().copied().collect();
+            level = level.or(to_school);
             break;
         }
         for attempt in 0..8 {
@@ -1416,9 +1461,19 @@ impl CrowdView {
                 (dir, room.min(60.0 + self.unit() * 140.0))
             }
         };
-        // Qui : ni enfants ni adolescents seuls la nuit.
+        // Qui : ni enfants ni adolescents seuls la nuit ; vers l'école ou en
+        // revenant, des écoliers (quelques parents au primaire) ou des
+        // lycéens.
         let late = !(6.5..21.5).contains(&hour);
-        let weight = |p: &(&str, f32, f32, u32, Age)| if late && matches!(p.4, Age::Child | Age::Teen) { 0 } else { p.3 };
+        let weight = |p: &(&str, f32, f32, u32, Age)| match (level, p.4) {
+            (Some(0), Age::Child) => 10,
+            (Some(0), Age::Adult) => p.3 / 4,
+            (Some(0), _) => 0,
+            (Some(_), Age::Teen) => 10,
+            (Some(_), _) => 0,
+            (None, Age::Child | Age::Teen) if late => 0,
+            (None, _) => p.3,
+        };
         let total: u32 = PEOPLE.iter().map(weight).sum();
         let mut roll = (self.random() % u64::from(total)) as u32;
         let mut model = 0;
@@ -1507,6 +1562,7 @@ impl CrowdView {
             Places::Homes => &self.homes,
             Places::Others => &self.others,
             Places::Parks => &self.parks,
+            Places::Schools => &self.schools,
         }
     }
 

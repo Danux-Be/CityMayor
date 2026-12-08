@@ -94,6 +94,9 @@ pub struct SimConfig {
     /// Incendies et pompiers (règles [`FIRE_RULES`] et plus). `false` :
     /// aucun feu.
     pub fire_required: bool,
+    /// Écoles et niveau d'études (règles [`EDUCATION_RULES`] et plus).
+    /// `false` : personne ne va à l'école, et personne ne s'en plaint.
+    pub education_required: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -162,6 +165,7 @@ impl Default for SimConfig {
             health_required: true,
             police_required: true,
             fire_required: true,
+            education_required: true,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -405,6 +409,7 @@ pub struct World {
     health: crate::health::Health,
     police: crate::police::Police,
     fire: crate::fire::Fire,
+    education: crate::education::Education,
     /// Pollution (règles [`POLLUTION_RULES`] et plus).
     pollution: crate::pollution::Pollution,
 }
@@ -440,7 +445,10 @@ pub struct World {
 ///     cellules et prisons ; un quartier peu sûr rend moins heureux.
 /// 11. Incendies : départs de feu (genre, taille, météo), propagation,
 ///     casernes et camions par la route ; un bâtiment brûlé est détruit.
-pub const RULES: u32 = 11;
+/// 12. Éducation : élèves par logement, écoles à places, inscription par la
+///     route ; un enfant sans école rend moins heureux ; le niveau d'études
+///     donne des emplois qualifiés (plus d'impôts).
+pub const RULES: u32 = 12;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -466,6 +474,9 @@ pub const POLICE_RULES: u32 = 10;
 
 /// Première version des règles où les incendies comptent.
 pub const FIRE_RULES: u32 = 11;
+
+/// Première version des règles où l'éducation compte.
+pub const EDUCATION_RULES: u32 = 12;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -551,6 +562,7 @@ impl World {
             health: crate::health::Health::default(),
             police: crate::police::Police::default(),
             fire: crate::fire::Fire::default(),
+            education: crate::education::Education::default(),
             pollution: crate::pollution::Pollution::default(),
         }
     }
@@ -738,7 +750,8 @@ impl World {
         let health_upkeep: i64 = if self.rules >= HEALTH_RULES { self.services.iter().map(|s| s.kind.health_upkeep_cents()).sum() } else { 0 };
         let police_upkeep: i64 = if self.rules >= POLICE_RULES { self.services.iter().map(|s| s.kind.police_upkeep_cents()).sum() } else { 0 };
         let fire_upkeep: i64 = if self.rules >= FIRE_RULES { self.services.iter().map(|s| s.kind.fire_upkeep_cents()).sum() } else { 0 };
-        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep + fire_upkeep;
+        let education_upkeep: i64 = if self.rules >= EDUCATION_RULES { self.services.iter().map(|s| s.kind.education_upkeep_cents()).sum() } else { 0 };
+        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep + fire_upkeep + education_upkeep;
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -748,6 +761,7 @@ impl World {
             service_upkeep_cents,
             power_sales_cents: price(sold_kw, crate::transmission::EXPORT_CENTS_PER_MW_MONTH),
             power_purchases_cents: price(bought_kw, crate::transmission::IMPORT_CENTS_PER_MW_MONTH),
+            skilled_bonus_permille: if self.education_on() { self.education.skilled_bonus_permille() } else { 0 },
         }
     }
 
@@ -800,6 +814,7 @@ impl World {
             Overlay::Health => self.health_on(),
             Overlay::Crime => self.police_on(),
             Overlay::Fire => self.fire_on(),
+            Overlay::Education => self.education_on(),
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => self.pollution_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
@@ -866,6 +881,7 @@ impl World {
             self.health.mark_dirty();
             self.police.mark_dirty();
             self.fire.mark_dirty();
+            self.education.mark_dirty();
         }
         self.apply_commands();
         self.open_finished_roads();
@@ -911,7 +927,8 @@ impl World {
         let garbage = self.step_garbage();
         let (sick, mourning) = self.step_health();
         let crime = self.step_police();
-        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage, sick, mourning, crime };
+        let unschooled = self.step_education();
+        let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage, sick, mourning, crime, unschooled };
         self.census =
             Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, shortfalls);
         self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
@@ -1354,6 +1371,38 @@ impl World {
             self.police.update(&input);
         }
         self.police.unsafe_share(self.buildings.totals().population)
+    }
+
+    fn education_on(&self) -> bool {
+        self.rules >= EDUCATION_RULES && self.config.education_required
+    }
+
+    /// Élèves, inscriptions, niveau d'études ; part des habitants dont un
+    /// enfant n'a pas d'école.
+    fn step_education(&mut self) -> Fixed {
+        if !self.education_on() {
+            return Fixed::ZERO;
+        }
+        if self.education.due(self.tick) {
+            let powered: Vec<bool> = (0..self.services.len()).map(|i| !self.power_on() || self.power.service_powered(i)).collect();
+            let input = crate::education::EducationInputs {
+                roads: &self.roads,
+                lots: &self.lots,
+                buildings: &self.buildings,
+                services: &self.services,
+                powered: &powered,
+                ticks_per_day: self.config.ticks_per_day,
+                now: self.tick,
+            };
+            self.education.update(&input);
+        }
+        self.education.unschooled_share(self.buildings.totals().population)
+    }
+
+    /// Écoles et niveau d'études (règles [`EDUCATION_RULES`] et plus).
+    #[must_use]
+    pub fn education(&self) -> Option<&crate::education::Education> {
+        self.education_on().then_some(&self.education)
     }
 
     fn fire_on(&self) -> bool {
@@ -2243,6 +2292,14 @@ impl World {
                 self.buildings.get(id).filter(|b| b.complete && self.police_on())?;
                 Some(self.police.level(id.index()))
             }
+            // Éducation : part des élèves (primaire, secondaire) sans école.
+            Overlay::Education => {
+                let id = self.buildings.at(tile)?;
+                self.buildings.get(id).filter(|b| b.complete && b.is_household() && self.education_on())?;
+                let (p, e) = (self.education.pupils_at(id.index()), self.education.enrolled_at(id.index()));
+                let (pupils, missing) = (p[0] + p[1], (p[0] - e[0]) + (p[1] - e[1]));
+                Some(if pupils == 0 { Fixed::ZERO } else { Fixed::from_ratio(missing as i32, pupils as i32) })
+            }
             // Incendies : en feu, ou loin des casernes.
             Overlay::Fire => {
                 let id = self.buildings.at(tile)?;
@@ -2726,6 +2783,8 @@ mod tests {
     fn two_quarters(rules: u32, west: &[(ServiceKind, i32)], east: &[(ServiceKind, i32)]) -> World {
         let mut config = config();
         config.budget.start_funds_cents = 1_000_000_000;
+        // Ces quartiers testent l'électricité : ni école ni plainte.
+        config.education_required = false;
         let mut world = World::new(config, 11, Terrain::flat(96, 48));
         world.set_rules(rules);
         world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(34, 20), spec: crate::road::RoadSpec::TWO_WAY });
@@ -3208,6 +3267,102 @@ mod tests {
         world.buildings().iter().find(|(_, b)| b.complete).map(|(_, b)| b.tile).expect("aucun bâtiment")
     }
 
+    /// Ville de test où l'on va à l'école.
+    fn school_town(kinds: &[(ServiceKind, i32)]) -> World {
+        let mut town = health_town(kinds);
+        town.config.police_required = false;
+        town.config.education_required = true;
+        town
+    }
+
+    #[test]
+    fn children_without_a_school_are_flagged_and_schools_enroll_them() {
+        use crate::alerts::{AlertKind, Problem};
+        let mut alone = school_town(&[]);
+        let mut schooled = school_town(&[(ServiceKind::ElementarySchool, 45), (ServiceKind::HighSchool, 54)]);
+        let six_days = 6 * alone.config().ticks_per_day as u32;
+        live(&mut alone, six_days);
+        live(&mut schooled, six_days);
+        assert!(alone.census().population > 0 && schooled.census().population > 0);
+
+        // Sans école : des élèves, aucun inscrit, logements signalés.
+        let e = alone.education().unwrap();
+        assert!(e.eligible[0] > 0 && e.eligible[1] > 0, "{:?} élèves", e.eligible);
+        assert_eq!((e.enrolled_total, e.places), ([0; 3], [0; 3]));
+        assert!(e.unschooled_residents > 0 && e.level() == Fixed::ZERO);
+        let (tile, _) = alone.troubled_buildings().into_iter().find(|(_, p)| p.contains(Problem::NoSchool)).expect("aucun logement signalé");
+        assert_eq!(alone.overlay_cell(Overlay::Education, tile), Some(Fixed::ONE));
+        assert!(alone.alerts().iter().any(|a| a.kind == AlertKind::Problem(Problem::NoSchool) && a.residents > 0));
+        let calm = Census { unschooled_share: Fixed::ZERO, ..*alone.census() };
+        assert!(alone.census().happiness_target() < calm.happiness_target());
+        assert_eq!(alone.budget_estimate().education_income_cents, 0);
+
+        // École et lycée au bout de la rue : tout le monde est inscrit, et
+        // le niveau d'études monte, avec les impôts.
+        let e = schooled.education().unwrap();
+        assert_eq!(e.enrolled_total[0], e.eligible[0]);
+        assert_eq!(e.enrolled_total[1], e.eligible[1]);
+        assert_eq!(e.enrolled_total[2], 0, "pas de haute école");
+        assert_eq!(e.unschooled_residents, 0);
+        assert_eq!(e.students(0) + e.students(1), e.eligible[0] + e.eligible[1]);
+        let home =
+            schooled.buildings().iter().find(|(id, b)| b.is_household() && b.complete && e.pupils_at(id.index())[0] > 0).map(|(id, _)| id.index()).unwrap();
+        assert_eq!((e.school_of(home, 0), e.school_of(home, 1)), (Some(0), Some(1)));
+        assert!(e.learned()[0] > Fixed::from_permille(400) && e.learned()[2] == Fixed::ZERO, "{:?}", e.learned());
+        assert!(schooled.troubled_buildings().iter().all(|(_, p)| !p.contains(Problem::NoSchool)));
+        let budget = schooled.budget_estimate();
+        assert!(budget.education_income_cents > 0);
+        assert!(budget.education_income_cents * 1_000 <= (budget.residential_tax_cents + budget.business_tax_cents) * crate::education::SKILLED_BONUS_PERMILLE);
+        assert!(
+            schooled.nature_budget().service_upkeep_cents
+                >= ServiceKind::ElementarySchool.education_upkeep_cents() + ServiceKind::HighSchool.education_upkeep_cents()
+        );
+    }
+
+    #[test]
+    fn a_full_school_leaves_the_farthest_children_out() {
+        let mut town = school_town(&[(ServiceKind::ElementarySchool, 45)]);
+        town.education.cap = Some(3);
+        let four_days = 4 * town.config().ticks_per_day as u32;
+        live(&mut town, four_days);
+        let e = town.education().unwrap();
+        assert!(e.eligible[0] > 3, "{} élèves", e.eligible[0]);
+        assert_eq!((e.enrolled_total[0], e.students(0)), (3, 3));
+        assert!(e.unschooled_residents > 0);
+        // Les inscrits habitent plus près de l'école que les autres.
+        let width = town.zoning().width() as usize;
+        let east = |slot: usize| slot % width;
+        let homes: Vec<usize> =
+            town.buildings().iter().filter(|(id, b)| b.is_household() && b.complete && e.pupils_at(id.index())[0] > 0).map(|(id, _)| id.index()).collect();
+        let nearest_out = homes.iter().filter(|s| e.enrolled_at(**s)[0] < e.pupils_at(**s)[0]).map(|s| east(*s)).max().unwrap();
+        let farthest_in = homes.iter().filter(|s| e.enrolled_at(**s)[0] > 0).map(|s| east(*s)).min().unwrap();
+        assert!(farthest_in >= nearest_out, "inscrit en {farthest_in}, refusé en {nearest_out}");
+    }
+
+    #[test]
+    fn a_school_without_power_teaches_nobody() {
+        let mut config = SimConfig { road_construction: false, building_construction: false, water_required: false, ..SimConfig::default() };
+        config.budget.start_funds_cents = 100_000_000;
+        let mut world = World::new(config, 9, Terrain::flat(64, 48));
+        world.queue(Command::BuildRoad { from: tile_point(1, 20), to: tile_point(62, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::BuildService { kind: ServiceKind::ElementarySchool, at: tile_point(45, 16) });
+        live(&mut world, 2 * crate::education::ROUND_TICKS as u32);
+        assert_eq!(world.services().len(), 1);
+        assert!(world.service_problems(0).contains(crate::alerts::Problem::NoPower));
+        assert_eq!(world.education().unwrap().places, [0; 3]);
+    }
+
+    #[test]
+    fn old_saves_ignore_education() {
+        let mut world = smog_town(EDUCATION_RULES - 1, &[]);
+        world.config.education_required = true;
+        let four_days = 4 * world.config().ticks_per_day as u32;
+        live(&mut world, four_days);
+        assert!(world.education().is_none() && !world.has_overlay(Overlay::Education));
+        assert_eq!(world.census().unschooled_share, Fixed::ZERO);
+        assert_eq!(world.budget_estimate().education_income_cents, 0);
+    }
+
     #[test]
     fn old_saves_ignore_police() {
         let mut world = smog_town(POLICE_RULES - 1, &[]);
@@ -3270,6 +3425,9 @@ mod tests {
         // aussi (il détruirait des bâtiments au hasard des tirages).
         config.police_required = false;
         config.fire_required = false;
+        // L'éducation aussi : sans école, tout logement à enfants serait
+        // signalé.
+        config.education_required = false;
         let mut world = World::new(config, 9, Terrain::flat(64, 48));
         world.set_rules(rules);
         world.queue(Command::BuildRoad { from: tile_point(1, 20), to: tile_point(62, 20), spec: crate::road::RoadSpec::TWO_WAY });

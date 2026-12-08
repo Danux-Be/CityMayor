@@ -161,6 +161,10 @@ pub const AMBULANCE: usize = 13;
 pub const POLICE_CAR: usize = 14;
 /// Camion de pompiers.
 pub const FIRE_TRUCK: usize = 15;
+/// Bus scolaire.
+pub const SCHOOL_BUS: usize = 17;
+/// Élèves par bus scolaire.
+const PUPILS_PER_BUS: u64 = 50;
 /// Teinte des corbillards (fourgon noir).
 const HEARSE_PAINT: [f32; 3] = [0.04, 0.04, 0.05];
 
@@ -172,6 +176,17 @@ pub enum Duty {
     Hearse,
     Police,
     Fire,
+    SchoolBus,
+}
+
+/// Heures du ramassage scolaire : le matin vers l'école, l'après-midi
+/// retour.
+const SCHOOL_RUNS: [(f32, f32); 2] = [(7.0, 8.75), (15.5, 17.25)];
+
+/// Le ramassage scolaire roule à cette heure.
+#[must_use]
+pub fn school_run(hour: f32) -> bool {
+    SCHOOL_RUNS.iter().any(|(a, b)| (*a..*b).contains(&hour))
 }
 
 /// Tournée d'une installation : où vont ses véhicules.
@@ -820,6 +835,12 @@ const HARD_BRAKE: f32 = 6.0;
 /// Distance minimale entre une place de stationnement et le bout de la rue
 /// (m) : l'avant d'un véhicule garé reste hors du carrefour.
 const PARK_MARGIN_M: f32 = 3.0;
+/// Place d'un véhicule dans une file : avant, arrière, vitesse.
+type QueueEntry = (f32, f32, f32);
+/// Au-delà de cette longueur (bus), on s'arrête et on repart dans sa voie.
+const LONG_M: f32 = 10.0;
+/// Décalage d'un bus vers le bord, dans la voie du bord (m).
+const LONG_HUG_M: f32 = 0.28;
 /// Pas de changement de voie si près de l'entrée d'une rue (m) : ceux qui
 /// sortent encore du carrefour n'y sont pas encore visibles.
 const NO_LANE_CHANGE_AFTER_JUNCTION_M: f32 = 12.0;
@@ -1353,7 +1374,13 @@ impl TrafficView {
         let (garbage, health) = (world.garbage(), world.health());
         let n = world.services().len();
         let police = world.police();
-        let rate = |i: usize| garbage.map_or(0, |g| g.rate_kg_day(i)) + health.map_or(0, |h| h.rate_per_day(i)) + police.map_or(0, |p| p.rate_per_day(i));
+        let education = world.education();
+        let rate = |i: usize| {
+            garbage.map_or(0, |g| g.rate_kg_day(i))
+                + health.map_or(0, |h| h.rate_per_day(i))
+                + police.map_or(0, |p| p.rate_per_day(i))
+                + education.map_or(0, |e| u64::from(e.students(i)))
+        };
         // Feux : la moindre intervention doit se voir tout de suite.
         let fire = world.fire();
         let blazes = fire.map_or(0, |f| f.blazes().map(|(slot, b)| (slot as u64 + 1) * (1 + u64::from(b.truck.is_some()))).sum::<u64>());
@@ -1400,6 +1427,17 @@ impl TrafficView {
                 let busy = busy(p.rate_per_day(i), per_vehicle, fleet).max(2.min(fleet as usize));
                 self.rounds.push(ServiceRound { service: i, duty: Duty::Police, served, busy });
             }
+            // Bus scolaires : vers les logements dont les enfants vont à
+            // cette école, un bus pour 50 élèves.
+            if let (Some(e), Some(level)) = (education.filter(|_| kind.school_buses() > 0 && education.is_some_and(|e| e.students(i) > 0)), kind.school_level())
+            {
+                let served: Vec<BuildingId> =
+                    e.round_of(i).iter().filter(|s| e.school_of(**s as usize, level) == Some(i)).take(400).map(|s| BuildingId::new(*s)).collect();
+                if !served.is_empty() {
+                    let busy = busy(u64::from(e.students(i)), PUPILS_PER_BUS, kind.school_buses());
+                    self.rounds.push(ServiceRound { service: i, duty: Duty::SchoolBus, served, busy });
+                }
+            }
             // Pompiers : vers les feux où cette caserne a envoyé un camion,
             // autant que de camions dehors.
             if let Some(f) = fire.filter(|_| kind.fire_trucks() > 0) {
@@ -1432,7 +1470,10 @@ impl TrafficView {
         }
         let k = (self.random() % self.rounds.len() as u64) as usize;
         let duty = self.rounds[k].duty;
-        if !matches!(duty, Duty::Ambulance | Duty::Police | Duty::Fire) && !(6.0..19.0).contains(&hour) {
+        if !matches!(duty, Duty::Ambulance | Duty::Police | Duty::Fire | Duty::SchoolBus) && !(6.0..19.0).contains(&hour) {
+            return None;
+        }
+        if duty == Duty::SchoolBus && !school_run(hour) {
             return None;
         }
         let wanted: usize = self.rounds.iter().filter(|r| r.duty == duty).map(|r| r.busy).sum();
@@ -1444,7 +1485,10 @@ impl TrafficView {
         let pick = (self.random() % count) as usize;
         let round = &self.rounds[k];
         let (service, building) = (round.service, round.served[pick]);
-        Some((service, building, self.unit() < 0.5, duty))
+        // Bus scolaire : le matin surtout vers l'école, l'après-midi surtout
+        // vers les logements.
+        let outbound = if duty == Duty::SchoolBus { self.unit() < if hour < 12.0 { 0.25 } else { 0.75 } } else { self.unit() < 0.5 };
+        Some((service, building, outbound, duty))
     }
 
     /// Véhicules visés à cette heure.
@@ -1616,12 +1660,18 @@ impl TrafficView {
             Duty::Hearse => VAN,
             Duty::Police => POLICE_CAR,
             Duty::Fire => FIRE_TRUCK,
+            Duty::SchoolBus => SCHOOL_BUS,
         });
         let length = if let Some(m) = duty_model { fleet()[m].length() } else { fleet()[..=TRUCK].iter().map(VehicleModel::length).fold(4.5, f32::max) };
         // On se gare avant le bout de la rue : l'avant ne déborde jamais
         // dans le carrefour (ni sur la rue d'après).
         let (e0, e1) = (e0.min(e1), (e1.max(e0) - PARK_MARGIN_M).max(e0.min(e1)));
         let Some(end) = self.off_zebra(last, end.clamp(e0, e1), length, e0, e1) else { return };
+        // Un bus arrêté tient tout entier dans sa dernière rue : son arrière
+        // ne déborde pas dans le carrefour.
+        if length >= LONG_M && end - e0 < length + 2.0 {
+            return;
+        }
         let r1 = (r1 - 1.0).max(r0);
         let Some(mut d) = self.off_zebra(first, start.clamp(r0, r1), length, r0, r1) else { return };
         if legs.len() == 1 && end - d < 12.0 {
@@ -1681,7 +1731,7 @@ impl TrafficView {
         let strip = &self.network.strips[legs[leg].strip as usize];
         let side = if legs[leg].forward { 1.0 } else { -1.0 };
         // Au départ, le véhicule quitte le bord de la chaussée.
-        let lat = if anywhere { self.network.lanes(legs[leg])[lane as usize] } else { side * (strip.half - 0.9) };
+        let lat = if anywhere || length >= LONG_M { self.network.lanes(legs[leg])[lane as usize] } else { side * (strip.half - 0.9) };
         // Lancé, mais de quoi s'arrêter avant la prochaine ligne d'arrêt.
         let cruise = if anywhere {
             let line = self.network.range(legs[leg]).1 - self.network.entry(legs[leg]).line - d - fleet()[model].front;
@@ -1800,7 +1850,7 @@ impl TrafficView {
                         members.push((k, Some(leg), to_exit));
                     }
                 }
-            } else if v.leg > 0 && v.d - m.wheelbase - m.rear < network.range(leg).0 + 1.0 {
+            } else if v.leg > 0 && v.d - m.wheelbase - m.rear < network.range(leg).0 + if m.length() >= LONG_M { 6.0 } else { 1.0 } {
                 members.push((k, None, 0.0));
             }
         }
@@ -2025,6 +2075,32 @@ impl TrafficView {
                     }
                 }
             }
+        }
+        // Bus : trop long pour rouler à côté d'un autre dans les virages
+        // serrés (rond-point). Il compte dans toutes les voies de son sens, et
+        // suit qui roule devant dans l'une d'elles.
+        let mut shared: Vec<(Track, Vec<QueueEntry>)> = Vec::new();
+        for v in self.vehicles.iter().filter(|v| v.connector.is_none() && models[v.model].length() >= LONG_M) {
+            let m = &models[v.model];
+            let leg = v.legs[v.leg];
+            let mut seen = Vec::new();
+            for other in (0..network.lanes(leg).len() as u8).filter(|o| *o != v.lane) {
+                let track = Track::Lane(leg, other);
+                seen.extend(queues.get(&track).into_iter().flatten().copied());
+                shared.push((track, vec![(v.d + m.front, v.d - m.wheelbase - m.rear, v.speed)]));
+            }
+            shared.push((v.track(), seen));
+            // Et dans la rue suivante (virages enchaînés du rond-point).
+            if let Some(&next) = v.legs.get(v.leg + 1) {
+                let mut ahead = Vec::new();
+                for other in (0..network.lanes(next).len() as u8).filter(|o| *o != v.next_lane) {
+                    ahead.extend(queues.get(&Track::Lane(next, other)).into_iter().flatten().copied());
+                }
+                shared.push((Track::Lane(next, v.next_lane), ahead));
+            }
+        }
+        for (track, entries) in shared {
+            queues.entry(track).or_default().extend(entries);
         }
         for q in queues.values_mut() {
             q.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2304,10 +2380,15 @@ impl TrafficView {
                 v.lane = v.lane.min(count - 1);
                 // Arrivée : le véhicule se range au bord.
                 // (depuis la voie de droite seulement : sinon on couperait
-                // celle-ci ; on s'arrête alors dans sa voie)
-                let parking = final_leg && v.end - v.d < 14.0 && v.lane == 0;
+                // celle-ci ; on s'arrête alors dans sa voie). Un bus s'arrête
+                // dans sa voie : rangé, son arrière balaierait la voisine.
+                let parking = final_leg && v.end - v.d < 14.0 && v.lane == 0 && m.length() < LONG_M;
                 let strip = &network.strips[leg.strip as usize];
-                let aim = if parking { (if leg.forward { 1.0 } else { -1.0 }) * (strip.half - 0.9) } else { lanes[v.lane as usize] };
+                let outward = if leg.forward { 1.0 } else { -1.0 };
+                // Un bus serre sa droite dans la voie du bord : en virage, sa
+                // caisse déborde vers l'intérieur.
+                let hug = if m.length() >= LONG_M && v.lane == 0 { outward * LONG_HUG_M } else { 0.0 };
+                let aim = if parking { outward * (strip.half - 0.9) } else { lanes[v.lane as usize] + hug };
                 let slide = (v.speed * 0.16).min(1.5) * dt;
                 v.lat += (aim - v.lat).clamp(-slide, slide);
                 if let Some(n) = next {
@@ -2537,7 +2618,9 @@ mod tests {
         );
         assert_eq!(reds, 0, "{reds} passages au rouge");
         assert!(red_stops > 1_000, "personne ne s'arrête au rouge ({red_stops})");
-        assert!(entered > 30 && stops > 5, "{entered} entrées, {stops} stops");
+        // (À 8 h, les bus scolaires ralentissent un peu la ville : 5 stops
+        // franchis au lieu de 7 ; on vérifie surtout qu'il y en a.)
+        assert!(entered > 30 && stops >= 4, "{entered} entrées, {stops} stops");
         assert_eq!(unhalted, 0);
         assert!(cut_in * 50 <= entered, "{cut_in} entrées sans créneau sur {entered}");
         assert!(moved > 100_000.0, "{moved} m");
@@ -2621,6 +2704,36 @@ mod tests {
         assert!(ambulances > 0 && ambulances <= wanted(Duty::Ambulance));
         assert!(hearses <= wanted(Duty::Hearse));
         assert!(view.vehicles().iter().filter(|v| v.duty == Some(Duty::Hearse)).all(|v| v.model == VAN && v.paint == HEARSE_PAINT));
+    }
+
+    #[test]
+    fn school_buses_run_at_school_hours_only() {
+        let mut world = crate::scene::demo_city();
+        for _ in 0..crate::session::NEW_GAME_TICKS {
+            world.tick();
+        }
+        let education = world.education().expect("éducation active dans la démo");
+        let school = world.services().iter().position(|s| s.kind.school_buses() > 0).expect("école");
+        assert!(education.students(school) > 0, "école vide");
+        let strips = crate::scene::roads(&world);
+        let (_, network, _) = LaneNetwork::with_mesh(&world, &strips);
+        let run = |hour: f32| {
+            let mut view = TrafficView::default();
+            view.set_network(network.clone());
+            let mut buses = 0;
+            for _ in 0..1_200 {
+                view.step(&world, hour, 0.05);
+                buses = buses.max(view.vehicles().iter().filter(|v| v.duty == Some(Duty::SchoolBus)).count());
+            }
+            assert!(view.vehicles().iter().filter(|v| v.duty == Some(Duty::SchoolBus)).all(|v| v.model == SCHOOL_BUS));
+            let wanted: usize = view.rounds.iter().filter(|r| r.duty == Duty::SchoolBus).map(|r| r.busy).sum();
+            (buses, wanted)
+        };
+        let (morning, wanted) = run(7.5);
+        eprintln!("{morning} bus scolaires à 7 h 30 ({wanted} visés)");
+        assert!(morning >= 1 && morning <= wanted);
+        assert_eq!(run(11.0).0, 0, "pas de ramassage en pleine matinée");
+        assert!(school_run(16.0) && !school_run(22.0));
     }
 
     #[test]

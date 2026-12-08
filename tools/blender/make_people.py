@@ -71,6 +71,14 @@ TOPS = {
     "male_casualsuit06": ([(0, 0, 1, .42)], [(.19, .10, .30, .18, 0, .12), (.42, .10, .65, .22, 0, .13), (.70, .13, .80, .20, 0, .10)]),
 }
 BROWS = {0: "eyebrow009", 1: "eyebrow001"}
+# Cartables des écoliers et lycéens : couleur du sac, de la poche et des
+# bretelles ; largeur, hauteur, épaisseur (m).
+BAGS = {
+    "garcon": ((.16, .36, .78), (.95, .72, .12), (.10, .12, .16), (.25, .30, .12)),
+    "fille": ((.86, .26, .42), (.98, .86, .30), (.22, .10, .16), (.24, .29, .12)),
+    "adolescent": ((.16, .18, .20), (.70, .16, .12), (.08, .08, .09), (.29, .38, .14)),
+    "adolescente": ((.12, .50, .52), (.86, .86, .82), (.06, .20, .22), (.27, .36, .13)),
+}
 
 
 # ------------------------------------------------------------------- modèle
@@ -272,6 +280,106 @@ def build(name):
     for data in (person.data, rig.data):
         data.transform(Matrix.Translation((0, 0, -low)))
     return person, rig
+
+
+def bag_image(name, colors):
+    """Trois bandes de couleur unie : sac, poche, bretelles (UV en x)."""
+    path = os.path.join(bpy.app.tempdir, f"{name}_sac.png")
+    img = bpy.data.images.new("sac", 24, 8, alpha=True)
+    px = np.ones((8, 24, 4), dtype=np.float32)
+    for k, c in enumerate(colors):
+        px[:, 8 * k:8 * k + 8, :3] = c
+    img.pixels.foreach_set(px.ravel())
+    img.filepath_raw, img.file_format = path, "PNG"
+    img.save()
+    return path
+
+
+def add_backpack(person, rig, name):
+    """Cartable sur le dos, porté par `spine_03` ; bretelles sur les épaules."""
+    bag_rgb, pocket_rgb, strap_rgb, (w, h, d) = BAGS[name]
+    bones = rig.data.bones
+    low, high = bones["spine_02"].head_local.z, bones["neck_01"].head_local.z
+    arm = abs(bones["upperarm_l"].head_local.x)
+    # Le dos : peau et habit seulement (pas la queue de cheval).
+    names = [m.name.split(".")[0] for m in person.data.materials]
+    body = {i for q in person.data.polygons if names[q.material_index] in ("peau", "habit") for i in q.vertices}
+    verts = [person.data.vertices[i].co.copy() for i in sorted(body)]
+
+    def back_y(x, z, r=0.04):
+        ys = [c.y for c in verts if abs(c.x - x) < r and abs(c.z - z) < r]
+        return max(ys) if ys else None
+
+    def front_y(x, z, r=0.03):
+        ys = [c.y for c in verts if abs(c.x - x) < r and abs(c.z - z) < r]
+        return min(ys) if ys else None
+
+    # Haut du sac sous les omoplates, bas vers la taille.
+    top = high - 0.075
+    bottom = top - h
+    back = max(back_y(0, z) or 0 for z in (bottom + 0.03, (top + bottom) / 2, top - 0.03))
+    bm = bmesh.new()
+    uv_of = {}
+
+    def box(x0, x1, y0, y1, z0, z1, band, bevel=0.0):
+        made = bmesh.ops.create_cube(bm, size=1.0)["verts"]
+        for v in made:
+            v.co = Vector(((x0 + x1) / 2 + v.co.x * (x1 - x0), (y0 + y1) / 2 + v.co.y * (y1 - y0), (z0 + z1) / 2 + v.co.z * (z1 - z0)))
+        faces = {f for v in made for f in v.link_faces}
+        if bevel:
+            edges = {e for f in faces for e in f.edges}
+            res = bmesh.ops.bevel(bm, geom=list(edges) + made, offset=bevel, segments=2, affect="EDGES", profile=0.5)
+            faces |= set(res["faces"])
+            faces = {f for f in faces if f.is_valid} | {f for v in res["verts"] for f in v.link_faces}
+        for f in faces:
+            uv_of[f] = band
+
+    # Corps du sac (arrondi), poche avant, rabat.
+    y0 = back + 0.006
+    box(-w / 2, w / 2, y0, y0 + d, bottom, top, 0, bevel=min(w, d) * 0.28)
+    box(-w * 0.36, w * 0.36, y0 + d - 0.01, y0 + d + 0.04, bottom + 0.03, bottom + h * 0.5, 1, bevel=0.012)
+    box(-w * 0.42, w * 0.42, y0 + d * 0.15, y0 + d + 0.012, top - h * 0.22, top + 0.008, 2, bevel=0.01)
+    # Bretelles : du haut du sac, par-dessus l'épaule, jusqu'à la poitrine.
+    for side in (-1, 1):
+        x = side * arm * 0.52
+        ridge = [c.z for c in verts if abs(c.x - x) < 0.015 and c.z < high + 0.02 and abs(c.y) < 0.08]
+        crest = max(ridge) if ridge else high
+        chest = crest - 0.13
+        fy = front_y(x, chest) or -0.08
+        path = [Vector((x, y0 + 0.02, top - 0.02)), Vector((x, 0.01, crest + 0.012)), Vector((x, fy - 0.008, chest))]
+        for a, b in zip(path, path[1:]):
+            axis = (b - a).normalized()
+            side_v = Vector((1, 0, 0))
+            normal = axis.cross(side_v).normalized()
+            ring = []
+            for p in (a, b):
+                for sx, sn in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                    ring.append(bm.verts.new(p + side_v * sx * 0.019 + normal * sn * 0.006))
+            for k in range(4):
+                q = bm.faces.new((ring[k], ring[(k + 1) % 4], ring[4 + (k + 1) % 4], ring[4 + k]))
+                uv_of[q] = 2
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    layer = bm.loops.layers.uv.new("source")
+    # Chaque face prend un petit carré dans la bande de sa couleur (des UV
+    # sans surface ne se cuisent pas).
+    for f in bm.faces:
+        band = uv_of.get(f, 0)
+        n = f.normal
+        for loop in f.loops:
+            c = loop.vert.co
+            a, b = (c.y, c.z) if abs(n.x) > max(abs(n.y), abs(n.z)) else (c.x, c.z) if abs(n.y) >= abs(n.z) else (c.x, c.y)
+            loop[layer].uv = ((band * 8 + 1 + (a * 20) % 6) / 24, (1 + (b * 20) % 6) / 8)
+    mesh = bpy.data.meshes.new("sac")
+    bm.to_mesh(mesh)
+    bm.free()
+    bag = bpy.data.objects.new("sac", mesh)
+    bpy.context.scene.collection.objects.link(bag)
+    group = bag.vertex_groups.new(name="spine_03")
+    group.add(list(range(len(mesh.vertices))), 1.0, "REPLACE")
+    bag.data.materials.append(material("sac", bag_image(name, (bag_rgb, pocket_rgb, strap_rgb)), "sac", None))
+    select(person, bag)
+    bpy.ops.object.join()
+    return person
 
 
 def drop_hidden(person):
@@ -712,6 +820,8 @@ def main():
         if ONLY and name not in ONLY:
             continue
         person, rig = build(name)
+        if name in BAGS:
+            add_backpack(person, rig, name)
         full, tall = tris(person), max(v.co.z for v in person.data.vertices)
         drop_hidden(person)
         keep_eyes(person)

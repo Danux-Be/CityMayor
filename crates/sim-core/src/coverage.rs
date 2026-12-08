@@ -45,7 +45,8 @@ pub struct Reach {
 
 impl Reach {
     /// Portées des services dont le genre passe `wants`, jusqu'à `range_ms`
-    /// de route.
+    /// de route. Tous les bâtiments d'un tronçon sont à mi-tronçon (voir
+    /// [`Reach::compute_along`] pour tenir compte de leur place).
     pub fn compute(
         roads: &RoadNetwork,
         lots: &LotLayer,
@@ -54,6 +55,36 @@ impl Reach {
         now: Tick,
         range_ms: u64,
         wants: impl Fn(ServiceKind) -> bool,
+    ) -> Self {
+        Self::compute_with(roads, lots, buildings, services, now, range_ms, wants, false)
+    }
+
+    /// Comme [`Reach::compute`], mais chaque bâtiment est placé le long de
+    /// son tronçon : on compte la part du tronçon à parcourir depuis le bout
+    /// par lequel on arrive (ou depuis la façade de l'installation, sur son
+    /// propre tronçon). Les plus proches sont alors vraiment servis d'abord.
+    pub fn compute_along(
+        roads: &RoadNetwork,
+        lots: &LotLayer,
+        buildings: &Buildings,
+        services: &[Service],
+        now: Tick,
+        range_ms: u64,
+        wants: impl Fn(ServiceKind) -> bool,
+    ) -> Self {
+        Self::compute_with(roads, lots, buildings, services, now, range_ms, wants, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compute_with(
+        roads: &RoadNetwork,
+        lots: &LotLayer,
+        buildings: &Buildings,
+        services: &[Service],
+        now: Tick,
+        range_ms: u64,
+        wants: impl Fn(ServiceKind) -> bool,
+        along: bool,
     ) -> Self {
         let slots = buildings.slot_len();
         let mut out = Self {
@@ -73,21 +104,43 @@ impl Reach {
             if !wants(service.kind) {
                 continue;
             }
-            let Some((start_seg, _)) = service_road(roads, service) else { continue };
+            let Some((start_seg, face)) = service_road(roads, service) else { continue };
             let dist = travel_times(roads, start_seg, now, range_ms);
             let mut found: Vec<(u64, u32)> = Vec::new();
             for (seg_raw, homes) in &by_segment {
                 let seg = SegmentId::new(*seg_raw);
                 let Some(s) = roads.segment(seg) else { continue };
-                let half = crate::traffic::travel_ms(roads, seg) / 2;
-                let cost = if seg == start_seg {
-                    half
-                } else {
-                    let at = |n: NodeId| dist.get(&n.raw()).copied().unwrap_or(u64::MAX);
-                    at(s.a).min(at(s.b)).saturating_add(half)
+                let whole = crate::traffic::travel_ms(roads, seg);
+                let half = whole / 2;
+                let at = |n: NodeId| dist.get(&n.raw()).copied().unwrap_or(u64::MAX);
+                if !along {
+                    let cost = if seg == start_seg { half } else { at(s.a).min(at(s.b)).saturating_add(half) };
+                    if cost <= range_ms {
+                        found.extend(homes.iter().map(|slot| (cost, *slot)));
+                    }
+                    continue;
+                }
+                let (Some(a), Some(b)) = (roads.node(s.a), roads.node(s.b)) else { continue };
+                // Part du tronçon depuis `a` (millièmes), d'après les distances
+                // aux deux bouts.
+                let share = |p: Point| {
+                    let (da, db) = (distance_raw(a.pos, p), distance_raw(b.pos, p));
+                    (da * 1_000).checked_div(da + db).map_or(500, |f| f as u64)
                 };
-                if cost <= range_ms {
-                    found.extend(homes.iter().map(|slot| (cost, *slot)));
+                let face_share = share(face);
+                for slot in homes {
+                    let Some(lot) = buildings.get(crate::ids::BuildingId::new(*slot)).and_then(|b| lots.at(b.tile)) else { continue };
+                    let f = share(lot.center);
+                    let cost = if seg == start_seg {
+                        whole * f.abs_diff(face_share) / 1_000
+                    } else {
+                        let via_a = at(s.a).saturating_add(whole * f / 1_000);
+                        let via_b = at(s.b).saturating_add(whole * (1_000 - f) / 1_000);
+                        via_a.min(via_b)
+                    };
+                    if cost <= range_ms {
+                        found.push((cost, *slot));
+                    }
                 }
             }
             found.sort_unstable();
@@ -121,6 +174,12 @@ impl Reach {
     pub fn round(&self, index: usize) -> &[u32] {
         self.rounds.get(index).map_or(&[], Vec::as_slice)
     }
+}
+
+/// Distance entre deux points (unités brutes de [`Fixed`]), en entiers.
+fn distance_raw(p: Point, q: Point) -> u128 {
+    let (dx, dy) = (i128::from((p.x - q.x).raw()), i128::from((p.y - q.y).raw()));
+    ((dx * dx + dy * dy) as u128).isqrt()
 }
 
 /// Temps de route (ms) depuis un segment vers chaque nœud, jusqu'à
@@ -188,7 +247,7 @@ pub fn draw(n: u64, bp: u64, round_ticks: u64, per_day: u64, seed: u64) -> u64 {
 }
 
 /// Hachage SplitMix64.
-const fn mix(seed: u64) -> u64 {
+pub(crate) const fn mix(seed: u64) -> u64 {
     let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);

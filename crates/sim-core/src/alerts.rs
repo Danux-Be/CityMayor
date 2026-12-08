@@ -35,11 +35,13 @@ pub enum Problem {
     /// Délits impunis (au moins [`crate::police::CASES_FLAG`] affaires
     /// ouvertes).
     Crime,
+    /// Un enfant (primaire ou secondaire) n'a pas d'école.
+    NoSchool,
     Pollution,
 }
 
 impl Problem {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Burning,
         Self::NoPower,
         Self::NoWater,
@@ -49,6 +51,7 @@ impl Problem {
         Self::Mourning,
         Self::Garbage,
         Self::Crime,
+        Self::NoSchool,
         Self::Pollution,
     ];
 
@@ -68,6 +71,7 @@ impl Problem {
             Self::Mourning => "problem-mourning",
             Self::Garbage => "problem-garbage",
             Self::Crime => "problem-crime",
+            Self::NoSchool => "problem-no-school",
             Self::Pollution => "problem-pollution",
         }
     }
@@ -201,6 +205,9 @@ impl World {
         }
         if self.police().is_some_and(|p| p.is_unsafe(tile.index())) {
             problems.insert(Problem::Crime);
+        }
+        if b.is_household() && self.education().is_some_and(|e| e.is_unschooled(tile.index())) {
+            problems.insert(Problem::NoSchool);
         }
         if b.is_household() && self.exposure_at(tile) >= Fixed::from_permille(HEAVY_EXPOSURE_PERMILLE) {
             problems.insert(Problem::Pollution);

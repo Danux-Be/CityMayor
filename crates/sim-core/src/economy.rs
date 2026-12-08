@@ -60,6 +60,8 @@ pub struct BudgetBreakdown {
     pub power_sales_cents: i64,
     /// Électricité achetée à l'extérieur.
     pub power_purchases_cents: i64,
+    /// Emplois qualifiés : impôts en plus grâce au niveau d'études.
+    pub education_income_cents: i64,
     /// Travaux déjà payés dans le mois (terrassement), remboursements déduits.
     pub works_cents: i64,
 }
@@ -73,12 +75,18 @@ pub struct NatureBudget {
     pub service_upkeep_cents: i64,
     pub power_sales_cents: i64,
     pub power_purchases_cents: i64,
+    /// Emplois qualifiés : impôts en plus, en millièmes des impôts.
+    pub skilled_bonus_permille: i64,
 }
 
 impl BudgetBreakdown {
     #[must_use]
     pub const fn income_cents(&self) -> i64 {
-        self.residential_tax_cents.saturating_add(self.business_tax_cents).saturating_add(self.resource_income_cents).saturating_add(self.power_sales_cents)
+        self.residential_tax_cents
+            .saturating_add(self.business_tax_cents)
+            .saturating_add(self.resource_income_cents)
+            .saturating_add(self.power_sales_cents)
+            .saturating_add(self.education_income_cents)
     }
 
     #[must_use]
@@ -150,9 +158,12 @@ impl Treasury {
     pub fn estimate(&self, census: &Census, road_segments: u32, buildings: u32, nature: NatureBudget, params: &BudgetParams) -> BudgetBreakdown {
         let scaled =
             |base: i64, count: u32, percent: u8| i64::from(count).saturating_mul(base).saturating_mul(i64::from(percent)) / i64::from(NEUTRAL_TAX_PERCENT);
+        let residential_tax_cents = scaled(params.tax_per_resident_cents, census.population, self.tax_percent[0]);
+        let business_tax_cents = scaled(params.tax_per_job_cents, census.employed, self.tax_percent[1]);
         BudgetBreakdown {
-            residential_tax_cents: scaled(params.tax_per_resident_cents, census.population, self.tax_percent[0]),
-            business_tax_cents: scaled(params.tax_per_job_cents, census.employed, self.tax_percent[1]),
+            residential_tax_cents,
+            business_tax_cents,
+            education_income_cents: residential_tax_cents.saturating_add(business_tax_cents).saturating_mul(nature.skilled_bonus_permille) / 1_000,
             road_upkeep_cents: i64::from(road_segments).saturating_mul(params.upkeep_per_segment_cents),
             building_upkeep_cents: i64::from(buildings).saturating_mul(params.upkeep_per_building_cents),
             resource_income_cents: nature.resource_income_cents,
