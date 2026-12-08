@@ -535,10 +535,10 @@ impl Transit {
         self.revision
     }
 
-    /// Bus en service, toutes lignes confondues.
+    /// Bus en service, toutes lignes de bus confondues (sans les trams).
     #[must_use]
     pub fn running_buses(&self) -> u32 {
-        self.status.iter().map(|s| s.running).sum()
+        self.lines.iter().zip(&self.status).filter(|(l, _)| !l.tram).map(|(_, s)| s.running).sum()
     }
 
     /// Lignes qui passent par l'arrêt `id`.

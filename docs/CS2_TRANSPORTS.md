@@ -301,6 +301,69 @@ sorties, voyageurs), `sim-core/src/traffic.rs` (choix du taxi),
   pas de vraie ligne de car vers une autre ville (les voyageurs sortent et
   reviennent par la sortie) ; les arbres de rue n'évitent pas les arrêts.
 
+## Lot T3 : tram (fait, règles 17)
+
+Rails sur les rues, arrêts de tram, lignes et rames articulées. Code :
+`sim-core/src/road.rs` (rails d'un tronçon), `sim-core/src/transit.rs`
+(arrêts, lignes, flotte, entretien), `sim-core/src/world.rs` (commandes),
+`render/src/roads.rs` (rails et caténaire), `render/src/vehicles.rs`
+(rames), `render/src/hud/transit.rs` (fiches).
+
+- **Rails** (`Command::LayTramTracks`, au clic sur une rue) : posés sur une
+  rue, une avenue ou un boulevard (pas d'autoroute, de chemin ni d'anneau
+  de rond-point), 4 $ par mètre, 300 $ par km et par mois ; un second clic
+  les retire (sans remboursement). Les rails sont un attribut du tronçon :
+  ils suivent les coupures aux carrefours, et la route garde ses voitures.
+- **Arrêts de tram** (`Command::BuildTramStop`, 800 $, 20 $ par mois) :
+  mêmes règles de place qu'un arrêt de bus, mais seulement au bord d'une
+  rue à rails (« no tram tracks here »).
+- **Lignes** : l'outil de ligne garde le genre de son premier arrêt ; une
+  ligne de tram ne prend que des arrêts de tram (« mixed stops ») et ne
+  roule que sur les rails (sinon « no route between two stops »). Une rame
+  porte 200 voyageurs, roule à 60 km/h au plus et perd 3 s par carrefour
+  (6 s pour un bus) ; le choix du mode et les voyageurs sont ceux des bus.
+- **Dépôts de tram** : 10 rames chacun (4 000 $ par mois, plus 900 $ par
+  rame en service), une flotte à part de celle des bus. Sans dépôt, la
+  ligne est « no tram available ».
+- **Progression** : rails, arrêts et lignes s'ouvrent avec le dépôt de
+  tram (palier 4, `Feature::TramLines`).
+- **Règles 17** : tout ce qui précède. Sous les règles 16, ces commandes
+  sont refusées et les parties se rejouent à l'identique (testé : démo
+  aux règles 16, partie de taxis sans tram).
+- **Interface** : outils Rails de tram et Arrêt de tram dans le menu
+  Transports (fantôme : la rue visée verte à la pose, rouge au retrait ou
+  au refus ; coût, entretien, raison d'un refus) ; le panneau des lignes a
+  une ligne Trams (rames en service, flotte, km de rails) et compte les
+  rames de chaque ligne de tram ; la fiche d'une ligne de tram donne ses
+  rames et le véhicule (rame à trois caisses), celle d'un arrêt de tram ses
+  lignes et ses montées, celle du dépôt la flotte et les rails.
+- **Rendu** : rails sous la voie de bord de chaque sens (socle de béton,
+  deux rails d'acier), **caténaire** (mâts des deux côtés tous les 30 m,
+  câble transversal, fil de contact à 5,6 m, pendules). **Rame articulée**
+  modélisée dans Blender (`tools/blender/make_tram.py` : tête et caisse
+  centrale, la queue est la tête retournée ; baies, portes, pantographe,
+  bogies, soufflets, trois niveaux de détail) : la caisse centrale et la
+  queue sont tirées par leur attelage, comme l'essieu arrière d'une
+  voiture ; files et distances comptent la rame entière (26 m). Une rame
+  qui attend depuis 8 s à un carrefour encombré s'engage avec la place de
+  sa seule tête (sinon les voitures prennent chaque trou avant elle).
+  **Arrêt de tram** modélisé (`stop.tram_stop` : abri vitré, mât à
+  drapeau vert et pictogramme, distributeur de billets, bande podotactile).
+- **Démo** : un dépôt de tram à l'ouest, des rails autour du pâté nord
+  (rue ouest, rue à sens unique, avenue, rue du nord), trois arrêts, une
+  ligne de trois rames.
+- Captures : `CITYMAYOR_TRANSIT=1` (avec `arret-tram-0..3`, `tram`,
+  `rails-N`, `rails-pres-N`, `rails-long-N`, `rame-0..3` qui suivent une
+  rame), `CITYMAYOR_PANEL=lines`, `CITYMAYOR_TOOL=tram-tracks|tram-stop`.
+- **Au passage** : une voiture lente déjà trop près d'un passage pour
+  s'arrêter avant les bandes ne cède plus à un piéton encore loin (elle
+  s'arrêtait le nez sur la bande) ; le test des priorités ignore, comme
+  les conducteurs, un prioritaire arrêté avant le carrefour.
+- **Pas encore** : voies de tram à part (surface, pont, viaduc), reportées
+  au lot T4 qui pose le graphe des voies ; les rails s'arrêtent au bord
+  des carrefours ; sur les rues de 2 m de trottoir, l'abri de tram déborde ;
+  la caisse d'une rame est un rectangle droit pour les collisions.
+
 ## Points d'attention
 
 - **Coût par tick** : le choix du mode et la charge des lignes se calculent

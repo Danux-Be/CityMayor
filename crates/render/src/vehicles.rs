@@ -128,7 +128,7 @@ impl VehicleModel {
 }
 
 /// Couches de texture, dans l'ordre des modèles (`fleet`).
-pub const VEHICLE_NAMES: [&str; 21] = [
+pub const VEHICLE_NAMES: [&str; 23] = [
     "citadine",
     "compacte",
     "berline",
@@ -150,6 +150,8 @@ pub const VEHICLE_NAMES: [&str; 21] = [
     "bus",
     "voirie",
     "autocar",
+    "tram",
+    "tram_milieu",
 ];
 /// Taxi (règles 16 et plus : seulement les courses de la simulation).
 pub const TAXI: usize = 10;
@@ -170,6 +172,21 @@ pub const SCHOOL_BUS: usize = 17;
 pub const CITY_BUS: usize = 18;
 /// Autocar (cars interurbains, règles 16 et plus).
 pub const COACH: usize = 20;
+/// Rame de tram (règles 17 et plus) : caisse de tête (la queue est la même,
+/// retournée) et caisse du milieu.
+pub const TRAM: usize = 21;
+pub const TRAM_MIDDLE: usize = 22;
+/// Rame de tram (`tools/blender/make_tram.py`) : du milieu de la caisse de
+/// tête au bout de son soufflet, demi-longueur de la caisse du milieu
+/// soufflets compris, caisse de queue du soufflet au nez (m).
+const TRAM_HEAD_REAR_M: f32 = 4.76;
+const TRAM_MIDDLE_HALF_M: f32 = 3.46;
+const TRAM_TAIL_M: f32 = 9.36;
+/// Longueur des caisses qui suivent la tête (m).
+const TRAM_TRAIL_M: f32 = 2.0 * TRAM_MIDDLE_HALF_M + TRAM_TAIL_M;
+/// Attente (s) après laquelle une rame s'engage avec la place de sa seule
+/// tête à la sortie d'un carrefour encombré.
+const TRAM_PATIENCE_S: f32 = 8.0;
 /// Livrée des autocars (sRGB).
 const COACH_PAINT: [f32; 3] = [0.12, 0.33, 0.52];
 /// Portière ouverte d'un taxi à sa station (s).
@@ -257,6 +274,8 @@ struct LinePlan {
     /// Bus en service (simulation).
     running: usize,
     paint: [f32; 3],
+    /// Ligne de tram : des rames.
+    tram: bool,
 }
 
 /// Heures du ramassage scolaire : le matin vers l'école, l'après-midi
@@ -297,9 +316,17 @@ pub fn fleet() -> &'static [VehicleModel] {
             "citadine" => 14, "compacte" => 18, "berline" => 18, "break" => 10, "coupe" => 5, "monospace" => 8,
             "suv" => 12, "tout_terrain" => 3, "pickup" => 5, "sportive" => 1, "taxi" => 4, "fourgon" => 5, "camion" => 2,
             "ambulance" => 0, "police" => 0, "pompiers" => 0, "benne" => 0, "bus_scolaire" => 0, "bus" => 0, "voirie" => 0, "autocar" => 0,
+            "tram" => 0, "tram_milieu" => 0,
         )
         .into_iter()
-        .map(|(name, bytes, weight): (&'static str, &[u8], u32)| VehicleModel::from_glb(name, bytes, weight).unwrap_or_else(|e| panic!("{name} : {e}")))
+        .map(|(name, bytes, weight): (&'static str, &[u8], u32)| {
+            let mut model = VehicleModel::from_glb(name, bytes, weight).unwrap_or_else(|e| panic!("{name} : {e}"));
+            // La tête d'une rame tient la place de toute la rame derrière elle.
+            if name == "tram" {
+                model.rear += TRAM_TRAIL_M;
+            }
+            model
+        })
         .collect()
     })
 }
@@ -656,6 +683,9 @@ pub struct Vehicle {
     /// Taxi pris à sa station : portière ouverte encore (s), station.
     hail: f32,
     stand: u32,
+    /// Rame de tram : arrière de la caisse du milieu, nez de la caisse de
+    /// queue (traînés derrière la tête, comme une remorque).
+    trail: [[f32; 3]; 2],
     /// Numéro unique (suivi d'une image à l'autre, dans les tests).
     #[cfg_attr(not(test), allow(dead_code))]
     serial: u32,
@@ -698,6 +728,66 @@ impl Vehicle {
             steer,
             braking: self.braking,
         }
+    }
+
+    /// Caisses qui suivent la tête d'une rame de tram : (modèle, pose).
+    #[must_use]
+    pub fn sections(&self) -> Vec<(usize, VehiclePose)> {
+        if self.model != TRAM {
+            return Vec::new();
+        }
+        let coupling = self.coupling();
+        let [joint, nose] = self.trail;
+        let middle = normalize(sub(coupling, joint));
+        let tail = normalize(sub(joint, nose));
+        let pose = |position: [f32; 3], direction: [f32; 3], roll: f32| VehiclePose {
+            position,
+            direction,
+            scale: self.scale,
+            roll,
+            steer: 0.0,
+            braking: self.braking,
+        };
+        let mid = [(coupling[0] + joint[0]) * 0.5, (coupling[1] + joint[1]) * 0.5, (coupling[2] + joint[2]) * 0.5];
+        let back = [joint[0] - tail[0] * TRAM_HEAD_REAR_M, joint[1] - tail[1] * TRAM_HEAD_REAR_M, joint[2] - tail[2] * TRAM_HEAD_REAR_M];
+        vec![(TRAM_MIDDLE, pose(mid, middle, self.roll)), (TRAM, pose(back, [-tail[0], -tail[1], -tail[2]], -self.roll))]
+    }
+
+    /// Caisses du véhicule : (pose, porte-à-faux avant, arrière), mesurés
+    /// depuis la pose. Une rame de tram en a trois, chacune à sa place.
+    #[must_use]
+    pub fn boxes(&self, network: &LaneNetwork) -> Vec<(VehiclePose, f32, f32)> {
+        let m = &fleet()[self.model];
+        let ahead = m.wheelbase * 0.5 + m.front;
+        if self.model != TRAM {
+            return vec![(self.pose(network), ahead, m.wheelbase * 0.5 + m.rear)];
+        }
+        let mut boxes = vec![(self.pose(network), ahead, TRAM_HEAD_REAR_M)];
+        for (model, pose) in self.sections() {
+            boxes.push(if model == TRAM { (pose, ahead, TRAM_HEAD_REAR_M) } else { (pose, TRAM_MIDDLE_HALF_M, TRAM_MIDDLE_HALF_M) });
+        }
+        boxes
+    }
+
+    /// Bout du soufflet arrière de la tête d'une rame.
+    fn coupling(&self) -> [f32; 3] {
+        let u = normalize(sub(self.front, self.back));
+        let h = [(self.front[0] + self.back[0]) * 0.5, (self.front[1] + self.back[1]) * 0.5, (self.front[2] + self.back[2]) * 0.5];
+        [h[0] - u[0] * TRAM_HEAD_REAR_M, h[1] - u[1] * TRAM_HEAD_REAR_M, h[2] - u[2] * TRAM_HEAD_REAR_M]
+    }
+
+    /// Les caisses d'une rame suivent la tête : chacune est tirée par son
+    /// attelage (comme l'essieu arrière par l'avant). `straight` : remises
+    /// dans l'axe (apparition).
+    fn drag_trail(&mut self, straight: bool) {
+        let coupling = self.coupling();
+        let u = normalize(sub(self.front, self.back));
+        let pull = |from: [f32; 3], old: [f32; 3], span: f32| {
+            let d = if straight { u } else { normalize(sub(from, old)) };
+            [from[0] - d[0] * span, from[1] - d[1] * span, from[2] - d[2] * span]
+        };
+        self.trail[0] = pull(coupling, self.trail[0], 2.0 * TRAM_MIDDLE_HALF_M);
+        self.trail[1] = pull(self.trail[0], self.trail[1], TRAM_TAIL_M);
     }
 
     fn tangent(&self, network: &LaneNetwork) -> [f32; 2] {
@@ -1698,7 +1788,7 @@ impl TrafficView {
             previous = Some(leg);
             map.push(li);
         }
-        let length = fleet()[CITY_BUS].length();
+        let length = fleet()[if line.tram { TRAM } else { CITY_BUS }].length().min(fleet()[CITY_BUS].length());
         let mut stops = Vec::with_capacity(line.stops.len());
         for (k, &(ri, _)) in route.stops.iter().take(line.stops.len()).enumerate() {
             let place = transit.place(transit.stop_index(line.stops[k])?)?;
@@ -1709,7 +1799,15 @@ impl TrafficView {
             stops.push((li, (d + 4.0).min(r1 - 1.0).max((r0 + length).min(r1 - 1.0))));
         }
         let rgb = line.rgb();
-        Some(LinePlan { line: line.id, route: route.route.clone(), legs, stops, running: status.running as usize, paint: rgb.map(|c| f32::from(c) / 255.0) })
+        Some(LinePlan {
+            line: line.id,
+            route: route.route.clone(),
+            legs,
+            stops,
+            running: status.running as usize,
+            paint: rgb.map(|c| f32::from(c) / 255.0),
+            tram: line.tram,
+        })
     }
 
     /// Un bus de la ligne `k` qui part de l'arrêt `stop` (portes ouvertes).
@@ -1718,7 +1816,8 @@ impl TrafficView {
         let Some(&(leg_index, d)) = plan.stops.get(stop) else { return };
         let leg = plan.legs[leg_index];
         let Some(&lat) = self.network.lanes(leg).first() else { return };
-        let model = &fleet()[CITY_BUS];
+        let kind = if plan.tram { TRAM } else { CITY_BUS };
+        let model = &fleet()[kind];
         let (front, t) = self.network.pose(leg, d, lat);
         let back = [front[0] - t[0] * model.wheelbase, front[1], front[2] - t[1] * model.wheelbase];
         let shape = Shape::of(model, front, back, 1.0);
@@ -1746,7 +1845,7 @@ impl TrafficView {
         let habit = (self.random() % 8) as u8;
         self.serials = self.serials.wrapping_add(1);
         self.vehicles.push(Vehicle {
-            model: CITY_BUS,
+            model: kind,
             paint,
             duty: Some(Duty::Line),
             route,
@@ -1773,8 +1872,12 @@ impl TrafficView {
             run: Some(Box::new(run)),
             hail: 0.0,
             stand: 0,
+            trail: [[0.0; 3]; 2],
             serial: self.serials,
         });
+        if let Some(v) = self.vehicles.last_mut().filter(|v| v.model == TRAM) {
+            v.drag_trail(true);
+        }
     }
 
     /// Une tournée de service au hasard : installation, bâtiment, aller ?,
@@ -2186,6 +2289,7 @@ impl TrafficView {
             run: None,
             hail: if hail.is_some() { HAIL_S } else { 0.0 },
             stand: hail.unwrap_or(0),
+            trail: [[0.0; 3]; 2],
             serial: self.serials,
         });
         true
@@ -2657,12 +2761,15 @@ impl TrafficView {
                     }
                 }
             }
-            // Place pour tout le véhicule à la sortie du carrefour ?
+            // Place pour tout le véhicule à la sortie du carrefour ? (Une rame
+            // de tram qui attend depuis un moment se contente de la place de
+            // sa tête : sinon les voitures prennent chaque trou avant elle.)
+            let room = if v.model == TRAM && v.stuck > TRAM_PATIENCE_S { m.length() - TRAM_TRAIL_M } else { m.length() };
             let jammed = match (&v.connector, next) {
                 (None, Some(n)) => {
                     let start = network.range(n).0;
                     let target = v.next_lane.min(network.lanes(n).len().saturating_sub(1) as u8);
-                    ahead(&Track::Lane(n, target), start - 1.0).is_some_and(|(rear, s)| s < 2.0 && rear - start < m.length() + 2.0 * MIN_GAP_M)
+                    ahead(&Track::Lane(n, target), start - 1.0).is_some_and(|(rear, s)| s < 2.0 && rear - start < room + 2.0 * MIN_GAP_M)
                 }
                 _ => false,
             };
@@ -2747,7 +2854,10 @@ impl TrafficView {
                 // piéton garde la voie jusqu'à l'avoir franchie.
                 let room = gap.max(0.0) + span + body + 0.5;
                 let free = queue.is_none_or(|(g, _)| g > room + 2.0 * MIN_GAP_M);
-                let clear_s = if v.speed > 3.0 && free { room / v.speed } else { f32::INFINITY };
+                // Lent mais trop près pour s'arrêter avant les bandes : on
+                // passe aussi, si le piéton est encore loin.
+                let committed = v.speed > 0.5 && gap > 0.0 && gap - margin < v.speed * v.speed / (2.0 * 6.0);
+                let clear_s = if (v.speed > 3.0 || committed) && free { room / v.speed } else { f32::INFINITY };
                 let engaged = gap > -0.2 && c.blocks(lat, clear_s);
                 let courtesy = c.waiting && v.stuck <= TURN_S && gap - 0.8 >= v.speed * v.speed / (2.0 * 3.5);
                 if (engaged || courtesy) && gap < LOOK_AHEAD_M {
@@ -2783,8 +2893,9 @@ impl TrafficView {
                 let (entry, exit) = network.range(leg);
                 let wanted = if final_leg {
                     if v.end - v.d < 90.0 { 0 } else { v.habit % count }
-                } else if v.run.as_ref().is_some_and(|r| r.stops.get(r.next).is_some_and(|(li, _)| *li == v.leg || *li == v.leg + 1)) {
-                    // Bus de ligne : la voie du bord avant son arrêt.
+                } else if v.model == TRAM || v.run.as_ref().is_some_and(|r| r.stops.get(r.next).is_some_and(|(li, _)| *li == v.leg || *li == v.leg + 1)) {
+                    // Tram : sur ses rails, la voie du bord ; bus de ligne :
+                    // la voie du bord avant son arrêt.
                     0
                 } else {
                     match next.map(|n| network.turn(leg, n)) {
@@ -2942,6 +3053,9 @@ impl TrafficView {
                 v.leaving = true;
             }
             v.scale = (v.scale + if v.leaving { -dt } else { dt } * 2.5).clamp(0.0, 1.0);
+            if v.model == TRAM {
+                v.drag_trail(false);
+            }
         }
         // Où un piéton ne peut pas s'engager : une voiture dessus, une qui ne
         // cède pas et ne pourrait plus s'arrêter, ou une qui attend depuis
@@ -2992,6 +3106,8 @@ mod tests {
             // Véhicules de service (après le camion) : bus et poids lourds.
             let heavy = VEHICLE_NAMES.iter().position(|n| *n == name).is_some_and(|i| i > TRUCK);
             let (wheelbase, radius, length, half) = if heavy { (2.5..8.0, 0.3..0.7, 4.5..13.0, 0.9..1.8) } else { (2.0..4.5, 0.25..0.5, 3.5..7.6, 0.8..1.3) };
+            // Rame de tram : la tête compte toute la rame (25 à 27 m).
+            let length = if name == "tram" { 25.0..27.0 } else { length };
             assert!(wheelbase.contains(&m.wheelbase) && radius.contains(&m.wheel_radius), "{name} : {} {}", m.wheelbase, m.wheel_radius);
             assert!(length.contains(&m.length()) && half.contains(&m.half_width), "{name} : {} {}", m.length(), m.half_width);
             assert_eq!(m.weight == 0, heavy, "{name} : seuls les véhicules de service restent hors de la circulation");
@@ -3064,13 +3180,14 @@ mod tests {
                         entered += 1;
                         stops += usize::from(entry.control == Control::Stop);
                         unhalted += usize::from(entry.control == Control::Stop && !halted && !v.halted);
-                        // Un prioritaire à moins d'une seconde du carrefour.
+                        // Un prioritaire lancé à moins d'une seconde du carrefour
+                        // (arrêté avant, il attend : comme `conflict`).
                         let late = waited.get(&(v.serial, leg)).is_some_and(|w| *w >= GIVE_UP_YIELD_S - 0.1);
                         let close = junctions
                             .get(&entry.junction)
                             .into_iter()
                             .flatten()
-                            .any(|a| a.vehicle != k && a.from != l && a.control == Control::Priority && !a.inside && a.eta < 1.0);
+                            .any(|a| a.vehicle != k && a.from != l && a.control == Control::Priority && !a.inside && a.speed > 1.0 && a.eta < 1.0);
                         cut_in += usize::from(close && !late);
                     }
                     Control::Priority => {}
@@ -3158,11 +3275,16 @@ mod tests {
         });
         let wanted: usize = view.lines.iter().map(|p| p.running).sum();
         eprintln!("{most} bus de ligne au plus ({wanted} en service) ; arrêts servis : {served:?}");
-        assert_eq!(view.lines.len(), 2, "deux lignes qui roulent");
+        assert_eq!(view.lines.iter().filter(|p| !p.tram).count(), 2, "deux lignes de bus qui roulent");
+        assert_eq!(view.lines.iter().filter(|p| p.tram).count(), 1, "une ligne de tram");
         assert!(most > 0 && most <= wanted);
-        assert!(view.vehicles().iter().filter(|v| v.duty == Some(Duty::Line)).all(|v| v.model == CITY_BUS && v.line().is_some()));
-        // Chaque ligne a un bus qui a fait au moins deux arrêts : il roule
-        // d'arrêt en arrêt sans se perdre.
+        // Un bus sur les lignes de bus, une rame sur la ligne de tram.
+        for v in view.vehicles().iter().filter(|v| v.duty == Some(Duty::Line)) {
+            let plan = view.lines.iter().find(|p| Some(p.line) == v.line()).expect("ligne du véhicule");
+            assert_eq!(v.model, if plan.tram { TRAM } else { CITY_BUS });
+        }
+        // Chaque ligne a un véhicule qui a fait au moins deux arrêts : il
+        // roule d'arrêt en arrêt sans se perdre.
         for plan in &view.lines {
             assert!(served.values().any(|(line, stops)| *line == plan.line && stops.len() >= 2), "ligne {}", plan.line);
         }

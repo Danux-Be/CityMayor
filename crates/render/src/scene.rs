@@ -56,6 +56,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let schooled = rules >= sim_core::EDUCATION_RULES;
     let bused = rules >= sim_core::TRANSIT_RULES;
     let taxied = rules >= sim_core::TAXI_RULES;
+    let trammed = rules >= sim_core::TRAM_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -89,6 +90,10 @@ pub fn demo_city_with_rules(rules: u32) -> World {
         budget.start_funds_cents +=
             DEMO_TAXIS.iter().map(|(kind, _)| kind.cost_cents()).sum::<i64>() + DEMO_TAXI_STANDS as i64 * sim_core::transit::STAND_COST_CENTS;
     }
+    if trammed {
+        budget.start_funds_cents +=
+            DEMO_TRAM_DEPOT.0.cost_cents() + DEMO_TRAM_STOPS as i64 * sim_core::transit::TRAM_STOP_COST_CENTS + DEMO_TRACK_ALLOWANCE_CENTS;
+    }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
     let mut plan = DemoPlan::default();
@@ -112,13 +117,17 @@ pub fn demo_city_with_rules(rules: u32) -> World {
 
     // --- rues courbes d'ouest en est, d'une rue de bord à l'autre : elles
     // croisent l'avenue et l'axe du rond-point (carrefours en croix).
-    let mut street_74 = Vec::new();
+    let (mut street_30, mut street_42, mut street_74) = (Vec::new(), Vec::new(), Vec::new());
     for (k, y) in [30.0f32, 42.0, 74.0, 86.0].into_iter().enumerate() {
         let (Some(a), Some(b)) = (at_row(&west, y), at_row(&east, y)) else { continue };
         let wave = if k % 2 == 0 { 2.5 } else { -2.5 };
         let spec = if k == 1 { RoadSpec::ONE_WAY_SINGLE } else { RoadSpec::TWO_WAY };
         let line = plan.road(&mut world, &[a, [38.0, y + wave], [60.0, y - wave], [86.0, y + wave], b], spec);
-        if k == 2 {
+        if k == 0 {
+            street_30 = line;
+        } else if k == 1 {
+            street_42 = line;
+        } else if k == 2 {
             street_74 = line;
         }
     }
@@ -200,6 +209,37 @@ pub fn demo_city_with_rules(rules: u32) -> World {
             world.queue(Command::BuildTaxiStand { at });
         }
     }
+    // Tram (règles 17) : des rails autour du pâté nord (rue ouest, rue à
+    // sens unique, avenue, rue du nord), trois arrêts, une ligne dans le sens
+    // de la rue à sens unique.
+    if trammed {
+        // Chaque rue du tour, entre ses deux carrefours du pâté (tuiles :
+        // y pour les rues nord-sud, x pour les autres).
+        let loop_roads: [(&Vec<[f32; 2]>, usize, f32, f32); 4] =
+            [(&west, 1, 30.8, 42.2), (&street_42, 0, 24.2, 45.2), (&avenue, 1, 32.3, 40.2), (&street_30, 0, 21.8, 43.4)];
+        let crossings = [&west, &street_42, &avenue, &street_30];
+        for (line, axis, from, to) in loop_roads {
+            for p in samples(line, TILE_M / 2.0) {
+                let along = p[axis] / TILE_M - 0.5;
+                // Pas exactement sur un carrefour : la rue visée est celle-ci.
+                let clear = crossings.iter().filter(|other| !std::ptr::eq(**other, line)).all(|other| distance_to(other, p) > 0.4 * TILE_M);
+                if (from..=to).contains(&along) && clear {
+                    let fixed = |v: f32| Fixed::from_raw((f64::from(v) * 65_536.0).round() as i64);
+                    world.queue(Command::LayTramTracks { at: Point::new(fixed(p[0]), fixed(p[1])), on: true });
+                }
+            }
+        }
+        let stops = [
+            beside_along(&street_42, [tile_m(31.0), tile_m(41.3)], 1.0),
+            beside_along(&street_30, [tile_m(31.0), tile_m(31.5)], -1.0),
+            beside_along(&west, [tile_m(23.0), tile_m(39.5)], 1.0),
+        ];
+        for at in stops.into_iter().flatten() {
+            world.queue(Command::BuildTramStop { at });
+        }
+        let first = (DEMO_BUS_STOPS + if taxied { DEMO_TAXI_STANDS } else { 0 }) as u32;
+        world.queue(Command::CreateLine { stops: (first..first + DEMO_TRAM_STOPS as u32).collect() });
+    }
     // Police : un commissariat central à l'est, une prison au nord.
     if policed {
         for (kind, [x, y]) in DEMO_POLICE {
@@ -236,6 +276,10 @@ pub fn demo_city_with_rules(rules: u32) -> World {
         for (kind, [x, y]) in DEMO_TAXIS {
             world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
         }
+    }
+    if trammed {
+        let (kind, [x, y]) = DEMO_TRAM_DEPOT;
+        world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
     }
 
     plan.zone(&mut world);
@@ -283,6 +327,38 @@ const DEMO_TAXIS: [(sim_core::ServiceKind, [f32; 2]); 2] =
     [(sim_core::ServiceKind::TaxiDepot, [76.0, 22.0]), (sim_core::ServiceKind::BusStation, [40.0, 19.0])];
 /// Stations de taxis de la démo.
 const DEMO_TAXI_STANDS: usize = 2;
+/// Dépôt de tram de la démo (tuiles), arrêts de tram, et de quoi payer les
+/// rails (centimes).
+const DEMO_TRAM_DEPOT: (sim_core::ServiceKind, [f32; 2]) = (sim_core::ServiceKind::TramDepot, [18.0, 47.0]);
+const DEMO_TRAM_STOPS: usize = 3;
+const DEMO_TRACK_ALLOWANCE_CENTS: i64 = 1_000_000;
+
+/// Points d'une polyligne (mètres) tous les `step` mètres.
+fn samples(line: &[[f32; 2]], step: f32) -> Vec<[f32; 2]> {
+    let mut out = Vec::new();
+    for w in line.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        let n = (len / step).ceil().max(1.0) as usize;
+        out.extend((0..n).map(|i| {
+            let t = i as f32 / n as f32;
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        }));
+    }
+    out
+}
+
+/// Distance d'un point à une polyligne (mètres).
+fn distance_to(line: &[[f32; 2]], p: [f32; 2]) -> f32 {
+    line.windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+            ((a[0] + dx * t - p[0]).powi(2) + (a[1] + dy * t - p[1]).powi(2)).sqrt()
+        })
+        .fold(f32::MAX, f32::min)
+}
 
 /// Point où poser un arrêt au bord d'une polyligne (mètres), près de
 /// `near` : côté des véhicules qui la parcourent dans son sens (`side` 1),
@@ -302,6 +378,31 @@ fn beside(line: &[[f32; 2]], near: [f32; 2], side: f32) -> Option<Point> {
     let (nx, ny) = (-dy / len * side, dx / len * side);
     let fixed = |v: f32| Fixed::from_raw((f64::from(v) * 65_536.0).round() as i64);
     Some(Point::new(fixed(line[k][0] + nx * 9.0), fixed(line[k][1] + ny * 9.0)))
+}
+
+/// Comme [`beside`], mais au pied de `near` sur la polyligne (pas à son
+/// sommet le plus proche, souvent un carrefour).
+fn beside_along(line: &[[f32; 2]], near: [f32; 2], side: f32) -> Option<Point> {
+    let (a, b, t) = line
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let t = (((near[0] - a[0]) * dx + (near[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+            (a, b, t)
+        })
+        .min_by(|x, y| {
+            let d = |(a, b, t): &([f32; 2], [f32; 2], f32)| (a[0] + (b[0] - a[0]) * t - near[0]).powi(2) + (a[1] + (b[1] - a[1]) * t - near[1]).powi(2);
+            d(x).total_cmp(&d(y))
+        })?;
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1e-3 {
+        return None;
+    }
+    let (nx, ny) = (-dy / len * side, dx / len * side);
+    let fixed = |v: f32| Fixed::from_raw((f64::from(v) * 65_536.0).round() as i64);
+    Some(Point::new(fixed(a[0] + dx * t + nx * 9.0), fixed(a[1] + dy * t + ny * 9.0)))
 }
 
 /// Mètres par tuile (démo).
@@ -876,6 +977,8 @@ pub struct RoadStrip {
     pub ring_center: Option<[f32; 2]>,
     /// Nature de chaque point : au sol, pont ou tunnel (`profile`).
     pub structure: Vec<crate::profile::Structure>,
+    /// Rails de tram dans la chaussée (règles 17 et plus).
+    pub tram: bool,
 }
 
 /// Maillage de terrain prêt à téléverser.
@@ -1013,6 +1116,7 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
             progress: segment.construction_progress(world.current_tick()).to_f32(),
             ring_center,
             structure,
+            tram: segment.tram,
         });
     }
     strips.extend(done.into_iter().flatten());
@@ -1179,7 +1283,7 @@ mod tests {
             world.tick();
         }
         let transit = world.transit().expect("transports");
-        assert_eq!((transit.stops().len(), transit.lines().len()), (DEMO_BUS_STOPS + DEMO_TAXI_STANDS, 2));
+        assert_eq!((transit.stops().len(), transit.lines().len()), (DEMO_BUS_STOPS + DEMO_TAXI_STANDS + DEMO_TRAM_STOPS, 3));
         for i in 0..2 {
             let status = transit.status(i).unwrap();
             assert_eq!(status.state, sim_core::LineState::Running, "ligne {i}");
@@ -1221,6 +1325,26 @@ mod tests {
         old.set_rules(sim_core::TAXI_RULES - 1);
         assert_eq!(old.tick().rejects().count(), 0);
         assert!(old.services().iter().all(|s| !matches!(s.kind, sim_core::ServiceKind::TaxiDepot | sim_core::ServiceKind::BusStation)));
+    }
+
+    #[test]
+    fn the_demo_has_a_tram_line() {
+        let mut world = demo_city_with_rules(sim_core::RULES);
+        let rejects: Vec<_> = world.tick().rejects().cloned().collect();
+        assert!(rejects.is_empty(), "{rejects:?}");
+        world.tick();
+        let transit = world.transit().expect("transports");
+        let trams = transit.stops().iter().filter(|s| s.kind == sim_core::transit::StopKind::Tram).count();
+        assert_eq!(trams, DEMO_TRAM_STOPS);
+        let index = transit.lines().iter().position(|l| l.tram).expect("ligne de tram");
+        let status = transit.status(index).unwrap();
+        assert_eq!((status.state, status.running), (sim_core::LineState::Running, 3), "{status:?}");
+        assert_eq!(transit.running_trams(), (3, sim_core::transit::TRAMS_PER_DEPOT));
+        let railed = world.roads().segments().filter(|(_, s)| s.tram).count();
+        assert_eq!(railed, 7, "tronçons à rails");
+        // Le tracé ne passe que sur des rails, tous posés autour du pâté.
+        assert!(status.route.as_ref().unwrap().route.iter().all(|(s, _)| world.roads().segment(*s).is_some_and(|seg| seg.tram)));
+        assert!(world.roads().tram_track_m().to_f32() < 1_600.0, "{} m de rails", world.roads().tram_track_m().to_f32());
     }
 
     /// Le pâté de test se peuple (les verrous du terrassement s'y vérifient).
@@ -1293,7 +1417,7 @@ mod tests {
         // Centrale, eau et décharge posées.
         assert_eq!(
             world.services().len(),
-            1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len() + 1 + DEMO_TAXIS.len()
+            1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len() + 1 + DEMO_TAXIS.len() + 1
         );
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.

@@ -144,9 +144,9 @@ pub enum Command {
     /// Cars d'une gare routière (identifiant du service) : départs par
     /// heure (0 : aucun), prix du billet.
     SetCoaches { station: u32, departures: u8, fare_cents: u16 },
-    /// Pose (`on`) ou retire les rails de tram d'une rue, d'une avenue ou
-    /// d'un boulevard (règles 17 et plus).
-    LayTramTracks { segment: SegmentId, on: bool },
+    /// Pose (`on`) ou retire les rails de tram de la rue, de l'avenue ou du
+    /// boulevard la plus proche de `at` (règles 17 et plus).
+    LayTramTracks { at: Point, on: bool },
     /// Pose un arrêt de tram au bord de la route à rails la plus proche
     /// (règles 17 et plus) ; il se retire comme un arrêt (`RemoveBusStop`).
     BuildTramStop { at: Point },

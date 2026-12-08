@@ -51,8 +51,11 @@ pub fn stop_props(world: &World) -> UrbanMesh {
     let (pole, shelter) = catalog::bus_stop();
     for index in 0..transit.stops().len() {
         let Some(spot) = stop_spot(world, index) else { continue };
-        let part = if transit.stops()[index].kind == sim_core::transit::StopKind::Taxi {
+        let kind = transit.stops()[index].kind;
+        let part = if kind == sim_core::transit::StopKind::Taxi {
             catalog::taxi_stand()
+        } else if kind == sim_core::transit::StopKind::Tram {
+            catalog::tram_stop()
         } else if spot.sidewalk >= SHELTER_SIDEWALK_M {
             shelter
         } else {

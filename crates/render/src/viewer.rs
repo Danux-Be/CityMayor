@@ -568,6 +568,9 @@ impl City {
         let now = world.current_tick();
         let works: u32 =
             world.roads().segments().filter(|(_, s)| !s.is_open(now)).map(|(_, s)| (s.construction_progress(now).to_f32() * 20.0) as u32 + 1).sum();
+        // Rails de tram posés ou retirés : le ruban se redessine.
+        let rails = world.roads().segments().filter(|(_, s)| s.tram).fold(0u32, |h, (id, _)| h.wrapping_add(id.raw().wrapping_mul(0x9E37_79B9) | 1));
+        let works = works.wrapping_add(rails.rotate_left(16));
         let signature = (world.roads().live_segments(), works);
         let network_changed = signature.0 != self.road_signature.0 || self.chunks.is_empty();
         if signature != self.road_signature || self.chunks.is_empty() || terrain_rect.is_some() {
@@ -1261,8 +1264,17 @@ fn animate_traffic(
     }
     let eye = camera.iter().next().map_or(Vec3::ZERO, |t| t.translation);
     let detail = cars.detail_m.max(20.0);
-    for (index, vehicle) in cars.view.vehicles().iter().enumerate() {
-        let pose = vehicle.pose(cars.view.network());
+    // Une entité par caisse : les rames de tram en ont trois.
+    let bodies: Vec<(usize, [f32; 3], vehicles::VehiclePose, bool)> = cars
+        .view
+        .vehicles()
+        .iter()
+        .flat_map(|v| {
+            std::iter::once((v.model, v.paint, v.pose(cars.view.network()), true))
+                .chain(v.sections().into_iter().map(|(model, pose)| (model, v.paint, pose, false)))
+        })
+        .collect();
+    for (index, &(model, paint, pose, head)) in bodies.iter().enumerate() {
         let position = Vec3::from(pose.position);
         let distance = eye.distance(position);
         let lod = if distance < detail {
@@ -1277,8 +1289,8 @@ fn animate_traffic(
         let x = Vec3::Y.cross(z).normalize_or(Vec3::X);
         let transform =
             Transform { translation: position, rotation: Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)), scale: Vec3::splat(pose.scale.max(0.01)) };
-        let tag = vehicles::instance_tag(vehicle.model, vehicle.paint, &pose);
-        let beam_on = visible && sky.night > 0.25 && distance < BEAM_RANGE_M && pose.scale > 0.9;
+        let tag = vehicles::instance_tag(model, paint, &pose);
+        let beam_on = head && visible && sky.night > 0.25 && distance < BEAM_RANGE_M && pose.scale > 0.9;
         let show = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
         if index >= cars.pool.len() {
             let beam = commands
@@ -1294,7 +1306,7 @@ fn animate_traffic(
                 .id();
             let entity = commands
                 .spawn((
-                    Mesh3d(cars.meshes[vehicle.model][lod].clone()),
+                    Mesh3d(cars.meshes[model][lod].clone()),
                     MeshMaterial3d(cars.material.clone()),
                     bevy::mesh::MeshTag::new(tag),
                     transform,
@@ -1302,7 +1314,7 @@ fn animate_traffic(
                 ))
                 .add_child(beam)
                 .id();
-            cars.pool.push((entity, beam, (vehicle.model, lod)));
+            cars.pool.push((entity, beam, (model, lod)));
             continue;
         }
         let (entity, beam, current) = &mut cars.pool[index];
@@ -1311,16 +1323,16 @@ fn animate_traffic(
         if visible {
             *t = transform;
             mesh_tag.value = tag;
-            if *current != (vehicle.model, lod) {
-                *current = (vehicle.model, lod);
-                mesh3d.0 = cars.meshes[vehicle.model][lod].clone();
+            if *current != (model, lod) {
+                *current = (model, lod);
+                mesh3d.0 = cars.meshes[model][lod].clone();
             }
         }
         if let Ok(mut v) = beams.get_mut(*beam) {
             v.set_if_neq(show(beam_on));
         }
     }
-    for (entity, _, _) in &cars.pool[cars.view.vehicles().len().min(cars.pool.len())..] {
+    for (entity, _, _) in &cars.pool[bodies.len().min(cars.pool.len())..] {
         if let Ok((_, mut visibility, _, _)) = shown.get_mut(*entity) {
             visibility.set_if_neq(Visibility::Hidden);
         }
@@ -1676,6 +1688,8 @@ fn vehicle_layers() -> (Image, Image) {
         "bus",
         "voirie",
         "autocar",
+        "tram",
+        "tram_milieu",
     );
     const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
         "_masque.jpg",
@@ -1700,6 +1714,8 @@ fn vehicle_layers() -> (Image, Image) {
         "bus",
         "voirie",
         "autocar",
+        "tram",
+        "tram_milieu",
     );
     (
         texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
@@ -2904,6 +2920,32 @@ impl Tour {
                     views.push(("gare-routiere".to_owned(), ground(face.x.to_f32(), face.y.to_f32()), 2.6, 0.5, 70.0));
                 }
             }
+            // Tram (règles 17) : un arrêt de près, la boucle de haut.
+            let tram = (0..transit.stops().len()).find(|i| transit.stops()[*i].kind == sim_core::transit::StopKind::Tram);
+            if let Some(place) = tram.and_then(|i| transit.place(i)) {
+                let at = ground(place.curb.x.to_f32(), place.curb.y.to_f32());
+                // Dans l'axe de la rue, de haut : les immeubles cachent le reste.
+                let street = world
+                    .roads()
+                    .segment(place.segment)
+                    .map_or(0.0, |seg| (seg.curve.p1.y.to_f32() - seg.curve.p0.y.to_f32()).atan2(seg.curve.p1.x.to_f32() - seg.curve.p0.x.to_f32()));
+                for (k, turn) in [0.0f32, 0.5, 1.0, 1.5].into_iter().map(|q| q * std::f32::consts::PI).enumerate() {
+                    views.push((format!("arret-tram-{k}"), at, turn - street, 0.95, 34.0));
+                }
+                views.push(("tram".to_owned(), at, 0.5 - street, 1.25, 120.0));
+                // Le milieu de chaque tronçon à rails, presque d'aplomb.
+                for (k, (_, seg)) in world.roads().segments().filter(|(_, s)| s.tram).enumerate() {
+                    let mid = seg.curve.eval(sim_core::Fixed::from_raw(32_768));
+                    let dir = (seg.curve.p1.y.to_f32() - seg.curve.p0.y.to_f32()).atan2(seg.curve.p1.x.to_f32() - seg.curve.p0.x.to_f32());
+                    views.push((format!("rails-{k}"), ground(mid.x.to_f32(), mid.y.to_f32()), 0.3 - dir, 1.35, 45.0));
+                    views.push((format!("rails-pres-{k}"), ground(mid.x.to_f32(), mid.y.to_f32()), 0.0 - dir, 0.35, 14.0));
+                    views.push((format!("rails-long-{k}"), ground(mid.x.to_f32(), mid.y.to_f32()), 1.57 - dir, 0.35, 14.0));
+                }
+                // Une rame suivie (en fin de tour : le temps qu'elle sorte).
+                for (k, (yaw, pitch, distance)) in [(0.6f32, 0.45f32, 30.0f32), (2.6, 0.45, 30.0), (4.2, 0.5, 26.0), (1.0, 1.1, 60.0)].into_iter().enumerate() {
+                    views.push((format!("rame-{k}"), at, yaw, pitch, distance));
+                }
+            }
         }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
@@ -3071,6 +3113,15 @@ fn tour_step(
         "bus-ligne" => Some(vehicles::Duty::Line),
         _ => None,
     };
+    // Vues « rame-… » : la première rame de tram.
+    if name.starts_with("rame") {
+        let tram = cars.as_ref().and_then(|c| c.view.vehicles().iter().find(|v| v.model == vehicles::TRAM).map(vehicles::Vehicle::front));
+        if let Some([x, y, z]) = tram {
+            for mut camera in &mut cameras {
+                camera.look_at(Vec3::new(x, y, z), yaw, pitch, distance);
+            }
+        }
+    }
     if let Some(duty) = duty {
         let truck = cars.as_ref().and_then(|c| c.view.vehicles().iter().find(|v| v.duty == Some(duty)).map(vehicles::Vehicle::front));
         if let Some([x, y, z]) = truck {

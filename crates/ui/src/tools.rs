@@ -76,6 +76,11 @@ pub enum Tool {
     BusLine,
     /// Station de taxis, au bord d'une rue (un clic ; règles 16 et plus).
     TaxiStand,
+    /// Rails de tram : un clic sur une rue les pose, sur des rails les
+    /// retire (règles 17 et plus).
+    TramTracks,
+    /// Arrêt de tram, au bord d'une rue à rails (un clic).
+    TramStop,
 }
 
 impl Tool {
@@ -104,6 +109,8 @@ impl Tool {
             Tool::Service(_) => "tool-hint-service",
             Tool::BusStop => "tool-hint-bus-stop",
             Tool::TaxiStand => "tool-hint-taxi-stand",
+            Tool::TramTracks => "tool-hint-tram-tracks",
+            Tool::TramStop => "tool-hint-tram-stop",
             Tool::BusLine => match step {
                 0 => "tool-hint-bus-line-start",
                 1 => "tool-hint-bus-line-next",
@@ -228,6 +235,17 @@ pub enum Ghost {
     TaxiStand {
         plan: Result<StopPlace, TransitError>,
     },
+    /// Rails de tram : rue visée (aucune à portée : `None`), rails à
+    /// retirer, coût de la pose ou pourquoi pas.
+    TramTracks {
+        segment: Option<sim_core::SegmentId>,
+        remove: bool,
+        plan: Result<i64, TransitError>,
+    },
+    /// Arrêt de tram : où il irait, ou pourquoi pas.
+    TramStop {
+        plan: Result<StopPlace, TransitError>,
+    },
     /// Ligne de bus en cours : arrêts choisis (identifiants), arrêt visé,
     /// et si le clic fermerait la boucle.
     BusLine {
@@ -343,14 +361,21 @@ impl ToolController {
             Tool::Select => Ghost::None,
             Tool::BusStop => Ghost::BusStop { plan: world.plan_bus_stop(point(cursor)) },
             Tool::TaxiStand => Ghost::TaxiStand { plan: world.plan_taxi_stand(point(cursor)) },
+            Tool::TramStop => Ghost::TramStop { plan: world.plan_tram_stop(point(cursor)) },
+            Tool::TramTracks => match world.tram_segment_at(point(cursor)) {
+                Some(segment) if world.roads().segment(segment).is_some_and(|s| s.tram) => {
+                    Ghost::TramTracks { segment: Some(segment), remove: true, plan: Ok(0) }
+                }
+                Some(segment) => Ghost::TramTracks { segment: Some(segment), remove: false, plan: world.plan_tram_tracks(point(cursor)).map(|(_, cost)| cost) },
+                None => Ghost::TramTracks { segment: None, remove: false, plan: Err(TransitError::NoRoad) },
+            },
             Tool::BusLine => {
-                // Les bus ne s'arrêtent pas aux stations de taxis.
-                let bus = |id: &u32| {
-                    world
-                        .transit()
-                        .and_then(|t| t.stop_index(*id))
-                        .is_some_and(|i| world.transit().is_some_and(|t| t.stops()[i].kind == sim_core::transit::StopKind::Bus))
-                };
+                // Les bus ne s'arrêtent pas aux stations de taxis ; une ligne
+                // garde le genre de son premier arrêt (bus ou tram).
+                use sim_core::transit::StopKind;
+                let kind = |id: &u32| world.transit().and_then(|t| t.stop_index(*id).map(|i| t.stops()[i].kind));
+                let first = self.stops.first().and_then(kind);
+                let bus = |id: &u32| kind(id).is_some_and(|k| k != StopKind::Taxi && first.is_none_or(|f| f == k));
                 let hover = stop_under(world, cursor).filter(bus);
                 let closes = self.stops.len() >= 2 && hover.is_some() && hover == self.stops.first().copied();
                 Ghost::BusLine { stops: self.stops.clone(), hover, closes }
@@ -515,6 +540,16 @@ impl ToolController {
             Tool::TaxiStand => {
                 if let Ghost::TaxiStand { plan: Ok(_) } = ghost {
                     commands.push(Command::BuildTaxiStand { at: point(cursor) });
+                }
+            }
+            Tool::TramStop => {
+                if let Ghost::TramStop { plan: Ok(_) } = ghost {
+                    commands.push(Command::BuildTramStop { at: point(cursor) });
+                }
+            }
+            Tool::TramTracks => {
+                if let Ghost::TramTracks { segment: Some(_), remove, plan: Ok(_) } = ghost {
+                    commands.push(Command::LayTramTracks { at: point(cursor), on: !remove });
                 }
             }
             Tool::BusLine => {
@@ -1033,6 +1068,45 @@ mod tests {
         t.set_tool(Tool::Bulldoze);
         assert_eq!(t.ghost(&w, here), Ghost::ServiceTarget { id: 0 });
         assert_eq!(t.release(&w, here), vec![Command::RemoveService { id: 0 }]);
+    }
+
+    #[test]
+    fn tram_tracks_toggle_by_click_and_tram_stops_need_them() {
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: point([100.0, 100.0]), to: point([500.0, 100.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        let mut t = ToolController::default();
+        let here = Some([300.0, 108.0]);
+        t.set_tool(Tool::TramStop);
+        assert!(matches!(t.ghost(&w, here), Ghost::TramStop { plan: Err(TransitError::NoTracks) }));
+        t.set_tool(Tool::TramTracks);
+        assert!(matches!(t.ghost(&w, Some([300.0, 400.0])), Ghost::TramTracks { segment: None, .. }));
+        let Ghost::TramTracks { segment: Some(_), remove: false, plan: Ok(cost) } = t.ghost(&w, here) else { panic!("rue non visée") };
+        assert!(cost > 0);
+        let at = point([300.0, 108.0]);
+        assert_eq!(t.release(&w, here), vec![Command::LayTramTracks { at, on: true }]);
+        w.queue(Command::LayTramTracks { at, on: true });
+        w.tick();
+        // Sur des rails : l'outil les retire.
+        assert!(matches!(t.ghost(&w, here), Ghost::TramTracks { remove: true, plan: Ok(0), .. }));
+        assert_eq!(t.release(&w, here), vec![Command::LayTramTracks { at, on: false }]);
+        t.set_tool(Tool::TramStop);
+        assert!(matches!(t.ghost(&w, here), Ghost::TramStop { plan: Ok(_) }));
+        let commands = t.release(&w, here);
+        assert!(matches!(commands[..], [Command::BuildTramStop { .. }]));
+        for command in commands {
+            w.queue(command);
+        }
+        w.queue(Command::BuildBusStop { at: point([300.0, 92.0]) });
+        w.tick();
+        let ids: Vec<u32> = w.transit().unwrap().stops().iter().map(|s| s.id).collect();
+        // L'outil de ligne commencé sur l'arrêt de tram ignore l'arrêt de bus.
+        t.set_tool(Tool::BusLine);
+        let tram_at = w.transit().unwrap().place(0).map(|p| [p.curb.x.to_f32(), p.curb.y.to_f32()]);
+        let bus_at = w.transit().unwrap().place(1).map(|p| [p.curb.x.to_f32(), p.curb.y.to_f32()]);
+        assert!(matches!(t.ghost(&w, tram_at), Ghost::BusLine { hover: Some(id), .. } if id == ids[0]));
+        let _ = t.release(&w, tram_at);
+        assert!(matches!(t.ghost(&w, bus_at), Ghost::BusLine { hover: None, .. }));
     }
 
     #[test]
