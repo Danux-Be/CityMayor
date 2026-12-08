@@ -319,3 +319,17 @@ progression-all-reached = Every milestone reached: the whole game is open.
 progression-permits-only = more land permits
 banner-milestone = Milestone reached: { $milestone }
 banner-milestone-detail = Reward { $reward } · Unlocked: { $unlocks }
+
+## Development tree
+
+hud-development = Development
+hud-development-value = { $points } points
+development-title = Development tree
+development-points = { $available } of { $earned } development points left
+development-hint = Basic buildings come with their milestone. Spend points to unlock the others; some need the one before.
+development-node = { $name } · { $points }
+development-buy = Unlock { $name } for { $points } points.
+development-done = { $name } is unlocked.
+progression-points = Development points
+progression-points-value = { $available } of { $earned }
+banner-points = +{ $points } development points

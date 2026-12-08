@@ -29,10 +29,20 @@ pub fn road_type(loc: &Localizer, spec: RoadSpec) -> String {
 
 #[must_use]
 pub fn command_error(loc: &Localizer, error: &CommandError) -> String {
+    use sim_core::progression::TreeError;
     match error {
-        CommandError::Locked { milestone } => locked(loc, *milestone),
+        CommandError::Locked { milestone } | CommandError::Tree(TreeError::Milestone(milestone)) => locked(loc, *milestone),
+        CommandError::Undeveloped { kind } => undeveloped(loc, *kind),
+        CommandError::Tree(TreeError::Parent(parent)) => loc.format("error-tree-parent", &[("name", Arg::from(loc.text(parent.message_key())))]),
         _ => loc.text(error.message_key()),
     }
+}
+
+/// « Unlock Hospital in the development tree (3 points). »
+#[must_use]
+pub fn undeveloped(loc: &Localizer, kind: sim_core::ServiceKind) -> String {
+    let points = kind.node().map_or(0, |n| n.cost);
+    loc.format("error-undeveloped", &[("name", Arg::from(loc.text(kind.message_key()))), ("points", Arg::from(points))])
 }
 
 /// « Unlocks at milestone 3 (Village) ».
@@ -124,6 +134,9 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         ),
         SimEvent::CommandRejected { error } => loc.format("error-command-rejected", &[("reason", Arg::from(command_error(loc, error)))]),
         SimEvent::RoundaboutBuilt { .. } => loc.text("event-roundabout-built"),
+        SimEvent::ServiceDeveloped { kind, points } => {
+            loc.format("event-service-developed", &[("name", Arg::from(loc.text(kind.message_key()))), ("points", Arg::from(*points))])
+        }
         SimEvent::MilestoneReached { milestone, reward_cents } => loc.format(
             "event-milestone-reached",
             &[
@@ -186,6 +199,8 @@ mod tests {
         keys.extend(sim_core::DamError::ALL.iter().map(|e| e.message_key()));
         keys.push(CommandError::NotOwned.message_key());
         keys.push(CommandError::Locked { milestone: 1 }.message_key());
+        keys.push(CommandError::Undeveloped { kind: sim_core::ServiceKind::College }.message_key());
+        keys.extend(sim_core::progression::TreeError::ALL.iter().map(|e| e.message_key()));
         keys.extend((0..sim_core::progression::MILESTONES as u8).map(sim_core::progression::milestone_key));
         keys.extend(sim_core::progression::Feature::ALL.iter().map(|f| f.message_key()));
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));

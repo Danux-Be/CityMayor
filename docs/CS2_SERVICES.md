@@ -491,10 +491,45 @@ exacts ne sont pas publiés : les nôtres sont à nous.
 - Captures : `CITYMAYOR_PANEL=progression`, `CITYMAYOR_BANNER=2` (bandeau
   du palier 2 permanent), `CITYMAYOR_MENU=services` ou `roads` (sous-menu
   ouvert), avec `CITYMAYOR_NEWGAME=valley:3:1024`.
-- Pas encore : arbre de développement et ses points (lot suivant) ; pas de
-  densités de zones à débloquer (le zonage n'a qu'une densité) ; ni
-  politiques ni emprunts ; le premier bâtiment d'un genre reste acquis même
-  s'il est annulé (au plus ≈ 2 000 points sur toute la partie).
+- Pas encore : pas de densités de zones à débloquer (le zonage n'a qu'une
+  densité) ; ni politiques ni emprunts ; le premier bâtiment d'un genre
+  reste acquis même s'il est annulé (au plus ≈ 2 000 points sur toute la
+  partie).
+
+## Lot 12 : arbre de développement (fait, règles 14)
+
+Dans CS2, les paliers donnent des points de développement à dépenser dans
+un arbre par famille de services : le premier étage vient avec la famille,
+les suivants coûtent de plus en plus de points, et certaines branches
+demandent le nœud d'avant [11].
+
+- `ServiceKind::node` : 22 bâtiments de base (un ou plusieurs par famille :
+  écoles primaire et secondaire, clinique, cimetière, petite caserne, poste
+  de police, aide sociale, bureau de poste, antenne radio, petite centrale
+  à charbon, éolienne, transformateur, eau et égouts de base, décharge,
+  dépôt et gare de bus, entretien des routes, petit parc, aire de jeux)
+  viennent avec leur palier. Les 34 autres sont des nœuds de 1 à 8 points,
+  dont 8 avec un parent (université après haute école, prison après
+  quartier général, nucléaire après centrale au gaz, métro après tram…).
+- Points : `MILESTONE_POINTS`, de 1 à 10 par palier, 110 en tout ; l'arbre
+  entier en coûte 107. Il faut donc choisir pendant presque toute la
+  partie (palier 9 : 25 points pour une vingtaine de nœuds ouverts).
+- Un nœud s'achète (`Command::DevelopService`) si son palier
+  (`ServiceKind::milestone`, lot 11) est atteint, son parent acheté et les
+  points suffisants ; sinon `CommandError::Tree(TreeError)`. Poser un
+  service pas encore acheté est refusé (`CommandError::Undeveloped`).
+- Règles 13 : paliers sans arbre (les parties du lot 11 se rejouent à
+  l'identique) ; sans paliers, rien à acheter.
+- Interface : bouton « Development » dans la barre du haut (points
+  disponibles), qui ouvre l'arbre : une ligne par famille, un bouton par
+  nœud avec son prix (bleu : acheté ; grisé : palier, parent ou points qui
+  manquent, expliqués dans l'infobulle). Un service à acheter est grisé dans
+  le menu des services ; un clic ouvre l'arbre. Le panneau des paliers et
+  le bandeau montrent les points gagnés. Échap ferme l'arbre.
+- Captures : `CITYMAYOR_PANEL=development`, `CITYMAYOR_XP=7200` (points
+  d'expansion offerts au départ, hors journal).
+- Pas encore : pas d'améliorations de bâtiments (extensions) ni de
+  politiques dans l'arbre ; on ne revend pas un nœud.
 
 ## Sources
 

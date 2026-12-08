@@ -225,6 +225,11 @@ pub enum SimEvent {
         error: CommandError,
     },
     /// Un rond-point a été posé (ses 8 segments d'anneau).
+    /// Nœud de l'arbre de développement acheté.
+    ServiceDeveloped {
+        kind: ServiceKind,
+        points: u32,
+    },
     /// Palier atteint : sa prime est versée.
     MilestoneReached {
         milestone: u8,
@@ -461,7 +466,7 @@ pub struct World {
 /// 12. Éducation : élèves par logement, écoles à places, inscription par la
 ///     route ; un enfant sans école rend moins heureux ; le niveau d'études
 ///     donne des emplois qualifiés (plus d'impôts).
-pub const RULES: u32 = 13;
+pub const RULES: u32 = 14;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -493,6 +498,9 @@ pub const EDUCATION_RULES: u32 = 12;
 
 /// Première version des règles où les paliers débloquent le jeu.
 pub const PROGRESSION_RULES: u32 = 13;
+
+/// Première version des règles où l'arbre de développement compte.
+pub const DEVELOPMENT_RULES: u32 = 14;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -974,6 +982,10 @@ impl World {
                 self.events.push(SimEvent::CommandRejected { error: CommandError::Locked { milestone } });
                 continue;
             }
+            if let Some(kind) = self.undeveloped(&command) {
+                self.events.push(SimEvent::CommandRejected { error: CommandError::Undeveloped { kind } });
+                continue;
+            }
             match command {
                 Command::ZoneRect { rect, zone } => {
                     let mut changed = 0u32;
@@ -1019,6 +1031,16 @@ impl World {
                     self.build_roundabout(center, radius_m, spec);
                 }
                 Command::SetRoadConstruction { enabled } => self.config.road_construction = enabled,
+                Command::DevelopService { kind } => {
+                    // Sans arbre (démo, règles 13 et avant), tout est permis :
+                    // rien à acheter.
+                    if self.development_on() {
+                        match self.progression.develop(kind) {
+                            Ok(points) => self.events.push(SimEvent::ServiceDeveloped { kind, points }),
+                            Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Tree(error) }),
+                        }
+                    }
+                }
                 Command::SetProgression { enabled } => {
                     if enabled && !self.config.progression {
                         self.progression = crate::progression::Progression::starting(self.census.population, self.road_length_m());
@@ -1432,6 +1454,30 @@ impl World {
             _ => 0,
         };
         (!self.progression.reached(needed)).then_some(needed)
+    }
+
+    /// L'arbre de développement compte-t-il ?
+    #[must_use]
+    pub fn development_on(&self) -> bool {
+        self.progression_on() && self.rules >= DEVELOPMENT_RULES
+    }
+
+    /// Service d'une commande encore à acheter dans l'arbre.
+    #[must_use]
+    pub fn undeveloped(&self, command: &Command) -> Option<ServiceKind> {
+        match command {
+            Command::BuildService { kind, .. } if self.development_on() && !self.progression.developed(*kind) => Some(*kind),
+            _ => None,
+        }
+    }
+
+    /// Visites guidées : ajoute des points d'expansion ; les paliers tombent
+    /// à la passe suivante (hors journal, ne pas utiliser en partie).
+    #[doc(hidden)]
+    pub fn grant_xp_for_tour(&mut self, xp: u64) {
+        if self.progression_on() {
+            self.progression.grant_xp_for_tour(xp);
+        }
     }
 
     /// Longueur du réseau routier (m).
@@ -3515,6 +3561,46 @@ mod tests {
             assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::ElementarySchool, at: tile_point(45, 16) }).is_empty());
             assert!(town.progression().unwrap().xp() >= xp + 18);
         }
+    }
+
+    #[test]
+    fn advanced_services_wait_for_the_development_tree() {
+        use crate::progression::TreeError;
+        let mut town = progressing_town();
+        town.grant_xp_for_tour(3_500);
+        let mut reached = 0;
+        for _ in 0..crate::progression::ROUND_TICKS {
+            reached += town.tick().events.iter().filter(|e| matches!(e, SimEvent::MilestoneReached { .. })).count();
+        }
+        assert_eq!(town.progression().unwrap().milestone(), 7, "{} points", town.progression().unwrap().xp());
+        assert_eq!(reached, 7, "paliers 1 à 7");
+        assert_eq!(town.progression().unwrap().points(), (16, 16));
+        let tower = Command::BuildService { kind: ServiceKind::FirewatchTower, at: tile_point(45, 16) };
+        assert_eq!(rejects(&mut town, tower.clone()), [CommandError::Undeveloped { kind: ServiceKind::FirewatchTower }]);
+        // Un bâtiment de base n'a rien à acheter ; un nœud trop haut attend son palier.
+        let develop = |kind| Command::DevelopService { kind };
+        assert_eq!(rejects(&mut town, develop(ServiceKind::FireHouse)), [CommandError::Tree(TreeError::NotANode)]);
+        assert_eq!(rejects(&mut town, develop(ServiceKind::College)), [CommandError::Tree(TreeError::Milestone(8))]);
+        town.queue(develop(ServiceKind::FirewatchTower));
+        let report = town.tick();
+        assert!(report.events.iter().any(|e| matches!(e, SimEvent::ServiceDeveloped { kind: ServiceKind::FirewatchTower, points: 1 })));
+        assert_eq!(town.progression().unwrap().points(), (16, 15));
+        assert!(rejects(&mut town, tower.clone()).is_empty(), "acheté : la tour se pose");
+        assert_eq!(town.services().len(), 1);
+        assert_eq!(rejects(&mut town, develop(ServiceKind::FirewatchTower)), [CommandError::Tree(TreeError::AlreadyUnlocked)]);
+
+        // Règles 13 : paliers sans arbre ; acheter ne fait rien.
+        let mut old = health_town(&[]);
+        old.set_rules(PROGRESSION_RULES);
+        old.queue(Command::SetProgression { enabled: true });
+        old.tick();
+        old.grant_xp_for_tour(3_500);
+        live(&mut old, crate::progression::ROUND_TICKS as u32);
+        assert_eq!(old.progression().unwrap().milestone(), 7);
+        assert!(!old.development_on() && old.undeveloped(&tower).is_none());
+        old.queue(develop(ServiceKind::FirewatchTower));
+        assert!(!old.tick().events.iter().any(|e| matches!(e, SimEvent::ServiceDeveloped { .. } | SimEvent::CommandRejected { .. })));
+        assert!(rejects(&mut old, tower).is_empty());
     }
 
     #[test]

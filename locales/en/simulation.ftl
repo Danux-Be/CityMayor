@@ -101,6 +101,7 @@ event-power-line-built = Power line built ({ $cost })
 event-power-line-removed = Power line removed
 event-service-built = { $name } built ({ $cost })
 event-milestone-reached = Milestone { $number } reached: { $name }! Reward: { $reward }
+event-service-developed = { $name } unlocked ({ $points } development points)
 event-service-removed = { $name } demolished
 event-terrain-changed = Ground reshaped ({ $cost })
 event-undone = Undone, { $refund } refunded
