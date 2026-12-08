@@ -327,6 +327,29 @@ développement), qui débloquera tout cela petit à petit.
 - Pas encore : pas d'hélicoptère, pas d'épidémie, l'âge des habitants
   n'est pas suivi (la vieillesse est un taux).
 
+### Lot 8 : police et prisons (fait, règles 10)
+
+- `sim-core/src/police.rs` : chaque jour, 0,3 % des habitants (et des
+  employés, comptés pour un quart) commettent un délit, jusqu'à +1 % dans
+  une ville malheureuse et +1 % au chômage. L'affaire reste ouverte au
+  bâtiment ; les vieilles affaires s'oublient (2 % par jour).
+- Poste de police (4 voitures, 80 affaires par jour, 60 cellules) et
+  commissariat central (15, 400, 200) : ils résolvent d'abord les affaires
+  les plus proches par la route (8 min au plus) ; il leur faut du courant.
+  Chaque affaire fait un détenu : sans prison, les cellules en libèrent la
+  moitié par jour ; un poste plein n'arrête plus personne.
+- Prison (2 000 places, libère 10 % par jour) : elle reprend les détenus
+  des postes.
+- Problème « Unsafe » (affaires ouvertes ≥ 5 % des occupants, une au
+  moins ; bouclier) : bonheur −0,20 ; alerte « Full jails ». Vue « Crime »
+  avec le bilan ; fiches : voitures, affaires du jour, cellules ou
+  détenus ; sur un bâtiment, sa sûreté et le poste le plus proche.
+- Rendu : voitures de police jour et nuit vers les bâtiments qui ont des
+  affaires, deux au moins en patrouille.
+- Démo : un commissariat central à l'est et une prison au nord.
+- Pas encore : pas d'hélicoptère, pas de quartiers à risque (le délit ne
+  dépend pas du lieu), pas d'effet sur la valeur foncière.
+
 ## Sources
 
 1. Paradox, « Electricity & Water » (CS2) :

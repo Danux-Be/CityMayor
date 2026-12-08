@@ -30,14 +30,18 @@ pub enum Problem {
     /// Déchets qui débordent (pas ramassés depuis
     /// [`crate::garbage::PILE_DAYS`] jours).
     Garbage,
+    /// Délits impunis (au moins [`crate::police::CASES_FLAG`] affaires
+    /// ouvertes).
+    Crime,
     Pollution,
 }
 
 impl Problem {
-    pub const ALL: [Self; 8] = [Self::NoPower, Self::NoWater, Self::PollutedWater, Self::NoSewage, Self::Sick, Self::Mourning, Self::Garbage, Self::Pollution];
+    pub const ALL: [Self; 9] =
+        [Self::NoPower, Self::NoWater, Self::PollutedWater, Self::NoSewage, Self::Sick, Self::Mourning, Self::Garbage, Self::Crime, Self::Pollution];
 
-    const fn bit(self) -> u8 {
-        1 << self as u8
+    const fn bit(self) -> u16 {
+        1 << self as u16
     }
 
     #[must_use]
@@ -50,6 +54,7 @@ impl Problem {
             Self::Sick => "problem-sick",
             Self::Mourning => "problem-mourning",
             Self::Garbage => "problem-garbage",
+            Self::Crime => "problem-crime",
             Self::Pollution => "problem-pollution",
         }
     }
@@ -57,7 +62,7 @@ impl Problem {
 
 /// Ensemble de problèmes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Problems(u8);
+pub struct Problems(u16);
 
 impl Problems {
     pub fn insert(&mut self, p: Problem) {
@@ -101,6 +106,8 @@ pub enum AlertKind {
     LandfillFull { count: u32 },
     /// Cimetières pleins : ils ne reçoivent plus personne.
     CemeteryFull { count: u32 },
+    /// Prisons pleines, ou cellules des postes pleines sans prison.
+    JailsFull { count: u32 },
     /// Le budget du mois est en déficit (centimes).
     Deficit { net_cents: i64 },
 }
@@ -126,6 +133,7 @@ impl Alert {
             AlertKind::SewageOverflow { .. } => "alert-sewage-overflow",
             AlertKind::LandfillFull { .. } => "alert-landfill-full",
             AlertKind::CemeteryFull { .. } => "alert-cemetery-full",
+            AlertKind::JailsFull { .. } => "alert-jails-full",
             AlertKind::Deficit { .. } => "alert-deficit",
         }
     }
@@ -174,6 +182,9 @@ impl World {
         }
         if self.garbage().is_some_and(|g| g.is_piled(tile.index(), b)) {
             problems.insert(Problem::Garbage);
+        }
+        if self.police().is_some_and(|p| p.is_unsafe(tile.index())) {
+            problems.insert(Problem::Crime);
         }
         if b.is_household() && self.exposure_at(tile) >= Fixed::from_permille(HEAVY_EXPOSURE_PERMILLE) {
             problems.insert(Problem::Pollution);
@@ -252,6 +263,9 @@ impl World {
         }
         if let Some(health) = self.health().filter(|h| h.full_cemeteries > 0) {
             alerts.push(general(AlertKind::CemeteryFull { count: health.full_cemeteries }));
+        }
+        if let Some(police) = self.police().filter(|p| p.full_prisons + p.full_stations > 0) {
+            alerts.push(general(AlertKind::JailsFull { count: police.full_prisons + police.full_stations }));
         }
         for p in Problem::ALL {
             let (residents, buildings, at) = tally[p as usize];

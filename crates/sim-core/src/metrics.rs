@@ -82,6 +82,8 @@ pub enum Overlay {
     Garbage,
     /// Malades et défunts qui attendent.
     Health,
+    /// Délits restés impunis.
+    Crime,
     /// Profondeur à la pire crue possible.
     FloodRisk,
     FertileLand,
@@ -91,7 +93,7 @@ pub enum Overlay {
 }
 
 impl Overlay {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Zone,
         Self::LandValue,
         Self::RoadAccess,
@@ -107,6 +109,7 @@ impl Overlay {
         Self::Sewage,
         Self::Garbage,
         Self::Health,
+        Self::Crime,
         Self::FloodRisk,
         Self::FertileLand,
         Self::Ore,
@@ -130,6 +133,7 @@ impl Overlay {
                 | Self::Sewage
                 | Self::Garbage
                 | Self::Health
+                | Self::Crime
                 | Self::Noise
                 | Self::Pollution
                 | Self::GroundPollution
@@ -167,6 +171,7 @@ impl Overlay {
             Self::Sewage => "overlay-sewage",
             Self::Garbage => "overlay-garbage",
             Self::Health => "overlay-health",
+            Self::Crime => "overlay-crime",
             Self::FloodRisk => "overlay-flood-risk",
             Self::FertileLand => Resource::Fertile.message_key(),
             Self::Ore => Resource::Ore.message_key(),
@@ -199,6 +204,7 @@ mod tests {
                 Overlay::Sewage,
                 Overlay::Garbage,
                 Overlay::Health,
+                Overlay::Crime,
                 Overlay::FloodRisk,
                 Overlay::FertileLand,
                 Overlay::Ore,

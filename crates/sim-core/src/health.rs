@@ -176,21 +176,9 @@ pub struct Health {
     complete_seen: usize,
 }
 
-/// Personnes touchées parmi `n` à `bp` dix-millièmes par jour pendant une
-/// tournée : la partie entière, plus une avec la probabilité du reste, tirée
-/// d'un hachage de `seed` (même état, même tirage).
+/// Personnes touchées en une tournée (voir [`crate::coverage::draw`]).
 fn draw(n: u64, bp: u64, per_day: u64, seed: u64) -> u64 {
-    let x = n * bp * ROUND_TICKS;
-    let unit = 10_000 * per_day;
-    x / unit + u64::from(mix(seed) % unit < x % unit)
-}
-
-/// Hachage SplitMix64.
-const fn mix(seed: u64) -> u64 {
-    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+    crate::coverage::draw(n, bp, ROUND_TICKS, per_day, seed)
 }
 
 impl Health {

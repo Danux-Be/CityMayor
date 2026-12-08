@@ -2781,6 +2781,15 @@ impl Tour {
                 views.push(("corbillard".to_owned(), at, 0.6, 0.6, 24.0));
             }
         }
+        // `CITYMAYOR_POLICE` : le premier poste de police, une patrouille.
+        if std::env::var_os("CITYMAYOR_POLICE").is_some() {
+            if let Some((_, face)) = (0..world.services().len()).find(|i| world.services()[*i].kind.patrol_cars() > 0).and_then(|i| world.service_road(i)) {
+                let (x, z) = (face.x.to_f32(), face.y.to_f32());
+                let at = Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+                views.push(("commissariat".to_owned(), at, 2.4, 0.5, 140.0));
+                views.push(("police".to_owned(), at, 0.6, 0.6, 24.0));
+            }
+        }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
                 let (x, z) = ((a.x.to_f32() + b.x.to_f32()) * 0.5, (a.y.to_f32() + b.y.to_f32()) * 0.5);
@@ -2919,6 +2928,7 @@ fn tour_step(
         "benne" => Some(vehicles::Duty::Garbage),
         "ambulance" => Some(vehicles::Duty::Ambulance),
         "corbillard" => Some(vehicles::Duty::Hearse),
+        "police" => Some(vehicles::Duty::Police),
         _ => None,
     };
     if let Some(duty) = duty {

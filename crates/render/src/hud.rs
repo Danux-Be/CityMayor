@@ -68,6 +68,7 @@ impl Plugin for HudPlugin {
             "sewage" => Some(Overlay::Sewage),
             "garbage" => Some(Overlay::Garbage),
             "health" => Some(Overlay::Health),
+            "crime" => Some(Overlay::Crime),
             "noise" => Some(Overlay::Noise),
             "pollution" | "air" => Some(Overlay::Pollution),
             "ground" => Some(Overlay::GroundPollution),
@@ -1425,6 +1426,23 @@ fn utility_rows(world: &World, tile: TileId, texts: &Texts) -> Vec<(String, Stri
             rows.push((texts.text("info-care"), care));
         }
     }
+    if let Some(police) = world.police() {
+        if let Some(id) = world.buildings().at(tile).filter(|id| world.buildings().get(*id).is_some_and(|b| b.complete)) {
+            let slot = id.index();
+            let cases = police.cases_at(slot);
+            let value = if police.is_unsafe(slot) {
+                texts.format("info-safety-unsafe", &[("count", Arg::from(cases))])
+            } else if cases > 0 {
+                texts.format("info-safety-cases", &[("count", Arg::from(cases))])
+            } else {
+                texts.text("info-safety-safe")
+            };
+            rows.push((texts.text("info-safety"), value));
+            let patrol =
+                police.patrolled_by(slot).and_then(|i| world.services().get(i)).map_or_else(|| texts.text("info-none"), |s| texts.text(s.kind.message_key()));
+            rows.push((texts.text("info-patrol"), patrol));
+        }
+    }
     if world.pollution().is_some() {
         let exposure = world.exposure_at(tile).to_f32();
         rows.push((texts.text("info-pollution"), texts.format("info-percent", &[("percent", Arg::from((exposure * 100.0).round()))])));
@@ -1448,7 +1466,7 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         let key = if world.service_problems(index).contains(sim_core::Problem::NoPower) { "info-unpowered" } else { "info-powered" };
         rows.push((texts.text("info-status"), texts.text(key)));
     }
-    let upkeep = kind.upkeep_cents() + kind.water_upkeep_cents() + kind.garbage_upkeep_cents() + kind.health_upkeep_cents();
+    let upkeep = kind.upkeep_cents() + kind.water_upkeep_cents() + kind.garbage_upkeep_cents() + kind.health_upkeep_cents() + kind.police_upkeep_cents();
     if upkeep > 0 {
         rows.push((texts.text("info-upkeep"), per_month(upkeep)));
     }
@@ -1521,6 +1539,19 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
             rows.push((texts.text("info-graves"), texts.format("info-graves-value", &[("now", Arg::from(used)), ("peak", Arg::from(kind.graves()))])));
         }
     }
+    if kind.patrol_cars() > 0 {
+        rows.push((texts.text("info-patrol-cars"), kind.patrol_cars().to_string()));
+        let rate = world.police().map_or(0, |p| p.rate_per_day(index));
+        rows.push((
+            texts.text("info-health-service"),
+            texts.format("info-cases-value", &[("now", Arg::from(rate)), ("peak", Arg::from(kind.cases_per_day()))]),
+        ));
+    }
+    if kind.jail_places() > 0 {
+        let held = world.police().map_or(0, |p| p.held(id));
+        let label = if kind == sim_core::ServiceKind::Prison { "info-inmates" } else { "info-cells" };
+        rows.push((texts.text(label), texts.format("info-graves-value", &[("now", Arg::from(held)), ("peak", Arg::from(kind.jail_places()))])));
+    }
     let ground = kind.ground_emission();
     if ground > 0 {
         rows.push((texts.text("info-ground-emission"), texts.format("info-ground-value", &[("percent", Arg::from(f64::from(ground) / 10.0))])));
@@ -1567,7 +1598,7 @@ fn alerts_content(tools: &Tools, board: &AlertBoard, world: &World, texts: &Text
                 AlertKind::PowerShortage { missing_kw } => texts.format("info-mw", &[("value", Arg::from((f64::from(missing_kw) / 100.0).round() / 10.0))]),
                 AlertKind::WaterShortage { missing_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(missing_l)))]),
                 AlertKind::SewageOverflow { untreated_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(untreated_l)))]),
-                AlertKind::LandfillFull { count } | AlertKind::CemeteryFull { count } => count.to_string(),
+                AlertKind::LandfillFull { count } | AlertKind::CemeteryFull { count } | AlertKind::JailsFull { count } => count.to_string(),
                 AlertKind::Deficit { net_cents } => text::money(texts, net_cents),
             };
             (texts.text(a.message_key()), value)
@@ -1634,6 +1665,7 @@ const fn problem_look(problem: sim_core::Problem) -> (usize, usize) {
         Problem::Garbage => (7, 2),
         Problem::Sick => (2, 0),
         Problem::Mourning => (11, 0),
+        Problem::Crime => (0, 0),
         Problem::Pollution => (14, 0),
     }
 }
@@ -1759,6 +1791,8 @@ fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMu
             "landfill" => s.kind.garbage_trucks() > 0,
             "hospital" => s.kind.ambulances() > 0,
             "cemetery" => s.kind.hearses() > 0,
+            "police" => s.kind.patrol_cars() > 0,
+            "prison" => s.kind == sim_core::ServiceKind::Prison,
             _ => false,
         };
         *inspected = true;
@@ -1813,6 +1847,8 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
         Overlay::Garbage => [[0.3, 0.85, 0.4, 0.45], [0.65, 0.85, 0.3, 0.5], [0.98, 0.8, 0.2, 0.55], [0.98, 0.5, 0.15, 0.6], [0.85, 0.15, 0.12, 0.65]],
         // Santé : bien portants (transparent) → malades (rouge), deuil (violet).
         Overlay::Health => [[0.95, 0.3, 0.3, 0.0], [0.98, 0.6, 0.55, 0.4], [0.95, 0.4, 0.35, 0.55], [0.85, 0.2, 0.25, 0.62], [0.45, 0.15, 0.5, 0.72]],
+        // Criminalité : sûr (transparent) → peu sûr (bleu nuit).
+        Overlay::Crime => [[0.3, 0.4, 0.9, 0.0], [0.45, 0.55, 0.95, 0.35], [0.35, 0.4, 0.85, 0.5], [0.25, 0.25, 0.7, 0.62], [0.2, 0.12, 0.45, 0.72]],
         // Crue : sec (transparent) → profond.
         Overlay::FloodRisk => [[0.35, 0.75, 1.0, 0.0], [0.35, 0.75, 1.0, 0.45], [0.25, 0.55, 1.0, 0.55], [0.25, 0.35, 0.95, 0.62], [0.35, 0.15, 0.8, 0.7]],
         // Ressources : rien (transparent) → riche.
@@ -1940,6 +1976,7 @@ fn update_panels(
         Overlay::Sewage => ("legend-sewage-off", "legend-sewage-on"),
         Overlay::Garbage => ("legend-garbage-collected", "legend-garbage-piled"),
         Overlay::Health => ("legend-health-good", "legend-health-bad"),
+        Overlay::Crime => ("legend-crime-safe", "legend-crime-unsafe"),
         Overlay::Pollution | Overlay::GroundPollution => ("legend-pollution-clean", "legend-pollution-heavy"),
         Overlay::Noise => ("legend-noise-quiet", "legend-noise-loud"),
         _ => ("legend-low", "legend-high"),
@@ -1968,6 +2005,16 @@ fn update_panels(
             ),
             // Déchets : production, collecte possible, en attente (t).
             // Santé : malades, soins possibles, décès, défunts qui attendent.
+            // Criminalité : délits, affaires ouvertes, ce que la police traite.
+            0 if overlay == Overlay::Crime => sim.world.police().map_or_else(
+                || texts.text(overlay.message_key()),
+                |p| {
+                    texts.format(
+                        "legend-crime-balance",
+                        &[("crimes", Arg::from(p.crimes_per_day)), ("open", Arg::from(p.open_cases)), ("capacity", Arg::from(p.capacity_per_day))],
+                    )
+                },
+            ),
             0 if overlay == Overlay::Health => sim.world.health().map_or_else(
                 || texts.text(overlay.message_key()),
                 |h| {

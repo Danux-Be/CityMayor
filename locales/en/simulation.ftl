@@ -30,6 +30,7 @@ overlay-water = Water
 overlay-sewage = Sewage
 overlay-garbage = Garbage
 overlay-health = Health
+overlay-crime = Crime
 surface-meadow = Meadow
 surface-dry-grass = Dry grass
 surface-forest-floor = Forest floor

@@ -157,6 +157,8 @@ const TRUCK: usize = 12;
 pub const GARBAGE_TRUCK: usize = 16;
 /// Ambulance.
 pub const AMBULANCE: usize = 13;
+/// Voiture de police.
+pub const POLICE_CAR: usize = 14;
 /// Teinte des corbillards (fourgon noir).
 const HEARSE_PAINT: [f32; 3] = [0.04, 0.04, 0.05];
 
@@ -166,6 +168,7 @@ pub enum Duty {
     Garbage,
     Ambulance,
     Hearse,
+    Police,
 }
 
 /// Tournée d'une installation : où vont ses véhicules.
@@ -1346,7 +1349,8 @@ impl TrafficView {
     fn refresh_rounds(&mut self, world: &World) {
         let (garbage, health) = (world.garbage(), world.health());
         let n = world.services().len();
-        let rate = |i: usize| garbage.map_or(0, |g| g.rate_kg_day(i)) + health.map_or(0, |h| h.rate_per_day(i));
+        let police = world.police();
+        let rate = |i: usize| garbage.map_or(0, |g| g.rate_kg_day(i)) + health.map_or(0, |h| h.rate_per_day(i)) + police.map_or(0, |p| p.rate_per_day(i));
         let key = (n, (0..n).map(rate).sum());
         if key == self.rounds_key {
             return;
@@ -1380,6 +1384,16 @@ impl TrafficView {
                 let per_vehicle = per_day / u64::from(fleet.max(1));
                 self.rounds.push(ServiceRound { service: i, duty, served, busy: busy(h.rate_per_day(i), per_vehicle, fleet) });
             }
+            // Patrouilles : vers les bâtiments qui ont des affaires ouvertes,
+            // au moins deux voitures dehors (elles patrouillent aussi sans
+            // affaire).
+            if let Some(p) = police.filter(|_| kind.patrol_cars() > 0) {
+                let served = ids(p.round_of(i), &|slot| p.cases_at(slot) > 0);
+                let fleet = kind.patrol_cars();
+                let per_vehicle = kind.cases_per_day() / u64::from(fleet.max(1));
+                let busy = busy(p.rate_per_day(i), per_vehicle, fleet).max(2.min(fleet as usize));
+                self.rounds.push(ServiceRound { service: i, duty: Duty::Police, served, busy });
+            }
         }
     }
 
@@ -1391,7 +1405,7 @@ impl TrafficView {
         }
         let k = (self.random() % self.rounds.len() as u64) as usize;
         let duty = self.rounds[k].duty;
-        if duty != Duty::Ambulance && !(6.0..19.0).contains(&hour) {
+        if !matches!(duty, Duty::Ambulance | Duty::Police) && !(6.0..19.0).contains(&hour) {
             return None;
         }
         let wanted: usize = self.rounds.iter().filter(|r| r.duty == duty).map(|r| r.busy).sum();
@@ -1573,6 +1587,7 @@ impl TrafficView {
             Duty::Garbage => GARBAGE_TRUCK,
             Duty::Ambulance => AMBULANCE,
             Duty::Hearse => VAN,
+            Duty::Police => POLICE_CAR,
         });
         let length = if let Some(m) = duty_model { fleet()[m].length() } else { fleet()[..=TRUCK].iter().map(VehicleModel::length).fold(4.5, f32::max) };
         // On se gare avant le bout de la rue : l'avant ne déborde jamais
@@ -2564,12 +2579,15 @@ mod tests {
 
     #[test]
     fn ambulances_and_hearses_leave_the_hospital_and_the_cemetery() {
-        let (mut ambulances, mut hearses) = (0, 0);
+        let (mut ambulances, mut hearses, mut patrols) = (0, 0, 0);
         let view = drive_demo(60.0, |view, _| {
             let count = |d| view.vehicles().iter().filter(|v| v.duty == Some(d)).count();
             ambulances = ambulances.max(count(Duty::Ambulance));
             hearses = hearses.max(count(Duty::Hearse));
+            patrols = patrols.max(count(Duty::Police));
         });
+        eprintln!("{patrols} voitures de police ({} visées)", view.rounds.iter().filter(|r| r.duty == Duty::Police).map(|r| r.busy).sum::<usize>());
+        assert!(patrols > 0 && view.vehicles().iter().filter(|v| v.duty == Some(Duty::Police)).all(|v| v.model == POLICE_CAR));
         let wanted = |d| view.rounds.iter().filter(|r| r.duty == d).map(|r| r.busy).sum::<usize>();
         eprintln!("{ambulances} ambulances ({} visées), {hearses} corbillards ({} visés)", wanted(Duty::Ambulance), wanted(Duty::Hearse));
         assert!(ambulances > 0 && ambulances <= wanted(Duty::Ambulance));
