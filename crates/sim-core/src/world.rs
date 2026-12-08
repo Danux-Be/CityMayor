@@ -325,6 +325,16 @@ pub enum SimEvent {
         id: u32,
     },
     LineRemoved,
+    TaxiStandBuilt {
+        id: u32,
+        cost_cents: i64,
+    },
+    TaxiFareChanged {
+        km_cents: u16,
+    },
+    CoachesChanged {
+        station: u32,
+    },
 }
 
 /// Ce qu'un tick a produit. `tick` est le tick **exécuté** (pas le suivant).
@@ -493,7 +503,9 @@ pub struct World {
 /// 14. Arbre de développement : points par palier, nœuds à acheter.
 /// 15. Bus : arrêts, lignes, dépôts ; une part des actifs prend le bus ;
 ///     billets et entretien au budget ; amélioration « bus articulés ».
-pub const RULES: u32 = 15;
+/// 16. Taxis et cars : stations et dépôts de taxis, centrale ; cars des
+///     gares routières vers l'extérieur ; visiteurs pour le commerce.
+pub const RULES: u32 = 16;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -531,6 +543,9 @@ pub const DEVELOPMENT_RULES: u32 = 14;
 
 /// Première version des règles où les bus (arrêts, lignes) comptent.
 pub const TRANSIT_RULES: u32 = 15;
+
+/// Première version des règles où les taxis et les cars comptent.
+pub const TAXI_RULES: u32 = 16;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -809,6 +824,7 @@ impl World {
         let education_upkeep: i64 = if self.rules >= EDUCATION_RULES { self.services.iter().map(|s| s.kind.education_upkeep_cents()).sum() } else { 0 };
         let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep + fire_upkeep + education_upkeep;
         let (transit_fares_cents, transit_upkeep_cents) = if self.transit_on() { self.transit_month_cents() } else { (0, 0) };
+        let (taxi_fares_cents, coach_fares_cents, taxi_upkeep_cents) = if self.taxis_on() { self.taxi_month_cents() } else { (0, 0, 0) };
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -820,8 +836,50 @@ impl World {
             power_purchases_cents: price(bought_kw, crate::transmission::IMPORT_CENTS_PER_MW_MONTH),
             skilled_bonus_permille: if self.education_on() { self.education.skilled_bonus_permille() } else { 0 },
             transit_fares_cents,
-            transit_upkeep_cents,
+            transit_upkeep_cents: transit_upkeep_cents + taxi_upkeep_cents,
+            taxi_fares_cents,
+            coach_fares_cents,
         }
+    }
+
+    /// Taxis et cars pour un mois (centimes) : courses (aller et retour de
+    /// l'heure de pointe, chaque jour), billets de car, entretien des
+    /// taxis, des stations et des cars.
+    fn taxi_month_cents(&self) -> (i64, i64, i64) {
+        let days = self.config.days_per_month as i64;
+        let taxis = self.traffic.taxi_fares_cents() as i64 * 2 * days;
+        let coaches: i64 = self
+            .coach_flows()
+            .iter()
+            .map(|f| i64::from(f.outbound + f.visitors) * days * i64::from(self.transit.coaches().settings(f.station).fare_cents))
+            .sum();
+        let upkeep = self.transit.taxi_upkeep_cents(self.traffic.busy_taxis()) + self.transit.coaches().upkeep_cents();
+        (taxis, coaches, upkeep)
+    }
+
+    /// Voyageurs par jour des gares routières (règles 16 et plus).
+    #[must_use]
+    pub fn coach_flows(&self) -> Vec<crate::coach::CoachFlow> {
+        if !self.taxis_on() {
+            return Vec::new();
+        }
+        self.transit.coaches().flows(self.census.population, self.census.commercial_jobs)
+    }
+
+    /// Ce que les taxis et les cars demandent au recalcul des transports.
+    fn taxi_inputs(&self) -> Option<crate::transit::TaxiInputs> {
+        if !self.taxis_on() {
+            return None;
+        }
+        let stations = self
+            .services
+            .iter()
+            .filter(|s| s.kind == ServiceKind::BusStation)
+            .map(|s| (s.id, crate::garbage::service_road(&self.roads, s).map(|(segment, _)| segment)))
+            .collect();
+        let tile = Fixed::from_int(self.config.tile_size_m);
+        let map_m = (tile * Fixed::from_int(self.zoning.width() as i32), tile * Fixed::from_int(self.zoning.height() as i32));
+        Some(crate::transit::TaxiInputs { dispatch: self.upgraded(crate::progression::Upgrade::TaxiDispatch), stations, map_m })
     }
 
     /// Billets et entretien des bus pour un mois (centimes) : chaque
@@ -971,7 +1029,8 @@ impl World {
         if self.transit_on() {
             self.roads.ensure_topology();
             let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
-            self.transit.refresh(&self.roads, &self.services, self.tick, size);
+            let taxis = self.taxi_inputs();
+            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref());
         }
 
         let land_value_budget = self.config.land_value_budget_per_tick;
@@ -1013,7 +1072,14 @@ impl World {
         let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage, sick, mourning, crime, unschooled };
         self.census =
             Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, shortfalls);
-        self.demand = demand::apply_taxes(demand::compute(&self.census, &self.config.demand), self.treasury.tax_percent);
+        let mut demand = demand::compute(&self.census, &self.config.demand);
+        if self.taxis_on() {
+            // Les visiteurs venus en car achètent dans les commerces.
+            let visitors: u32 = self.coach_flows().iter().map(|f| f.visitors).sum();
+            let bonus = crate::coach::Coaches::visitor_bonus_permille(visitors, self.census.population);
+            demand.commercial = (demand.commercial + Fixed::from_permille(bonus as u16)).clamp01();
+        }
+        self.demand = demand::apply_taxes(demand, self.treasury.tax_percent);
 
         self.tick = executed.next();
 
@@ -1098,7 +1164,8 @@ impl World {
                     }
                 }
                 Command::DevelopUpgrade { upgrade } => {
-                    if !self.transit_on() {
+                    let taxi_only = upgrade == crate::progression::Upgrade::TaxiDispatch;
+                    if !self.transit_on() || (taxi_only && !self.taxis_on()) {
                         self.events.push(SimEvent::CommandRejected { error: CommandError::Transit(crate::transit::TransitError::Unavailable) });
                     } else if self.development_on() {
                         match self.progression.develop_upgrade(upgrade) {
@@ -1131,6 +1198,25 @@ impl World {
                         self.events.push(SimEvent::LineRemoved);
                     } else {
                         self.reject_transit(crate::transit::TransitError::UnknownLine);
+                    }
+                }
+                Command::BuildTaxiStand { at } => self.build_taxi_stand(at),
+                Command::SetTaxiFare { km_cents } => {
+                    if self.taxis_on() {
+                        self.transit.set_taxi_km_cents(km_cents);
+                        self.events.push(SimEvent::TaxiFareChanged { km_cents: self.transit.taxi_km_cents() });
+                    } else {
+                        self.reject_transit(crate::transit::TransitError::Unavailable);
+                    }
+                }
+                Command::SetCoaches { station, departures, fare_cents } => {
+                    if !self.taxis_on() {
+                        self.reject_transit(crate::transit::TransitError::Unavailable);
+                    } else if !self.services.iter().any(|s| s.id == station && s.kind == ServiceKind::BusStation) {
+                        self.reject_transit(crate::transit::TransitError::UnknownStation);
+                    } else {
+                        self.transit.set_coaches(crate::coach::CoachSettings { station, departures, fare_cents });
+                        self.events.push(SimEvent::CoachesChanged { station });
                     }
                 }
                 Command::SetProgression { enabled } => {
@@ -1544,6 +1630,8 @@ impl World {
             Command::BuildPowerLine { .. } => Feature::PowerLines.milestone(),
             Command::SetTaxes { .. } => Feature::Taxes.milestone(),
             Command::BuildBusStop { .. } | Command::CreateLine { .. } => Feature::BusLines.milestone(),
+            Command::BuildTaxiStand { .. } | Command::SetTaxiFare { .. } => Feature::TaxiStands.milestone(),
+            Command::SetCoaches { .. } => Feature::CoachLines.milestone(),
             _ => 0,
         };
         (!self.progression.reached(needed)).then_some(needed)
@@ -1574,6 +1662,48 @@ impl World {
     #[must_use]
     pub fn transit_on(&self) -> bool {
         self.rules >= TRANSIT_RULES
+    }
+
+    /// Les taxis et les cars comptent-ils (règles [`TAXI_RULES`] et plus) ?
+    #[must_use]
+    pub fn taxis_on(&self) -> bool {
+        self.rules >= TAXI_RULES
+    }
+
+    /// Où irait une station de taxis posée près de `at`, sans la poser.
+    ///
+    /// # Errors
+    /// Voir [`crate::transit::TransitError`].
+    pub fn plan_taxi_stand(&self, at: Point) -> Result<crate::transit::StopPlace, crate::transit::TransitError> {
+        use crate::transit::TransitError;
+        if !self.taxis_on() {
+            return Err(TransitError::Unavailable);
+        }
+        let place = self.transit.plan_stop(&self.roads, at)?;
+        if !self.owns_point(place.curb) {
+            return Err(TransitError::NotOwned);
+        }
+        if crate::transit::STAND_COST_CENTS > self.treasury.funds_cents {
+            return Err(TransitError::InsufficientFunds);
+        }
+        Ok(place)
+    }
+
+    fn build_taxi_stand(&mut self, at: Point) {
+        self.roads.ensure_topology();
+        if self.taxis_on() {
+            let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
+            let taxis = self.taxi_inputs();
+            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref());
+        }
+        match self.plan_taxi_stand(at) {
+            Ok(place) => {
+                let id = self.transit.add_stop(&self.roads, place, crate::transit::StopKind::Taxi);
+                self.treasury.pay_works(crate::transit::STAND_COST_CENTS);
+                self.events.push(SimEvent::TaxiStandBuilt { id, cost_cents: crate::transit::STAND_COST_CENTS });
+            }
+            Err(error) => self.reject_transit(error),
+        }
     }
 
     /// Arrêts et lignes de bus (règles [`TRANSIT_RULES`] et plus).
@@ -1610,11 +1740,12 @@ impl World {
         self.roads.ensure_topology();
         let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
         if self.transit_on() {
-            self.transit.refresh(&self.roads, &self.services, self.tick, size);
+            let taxis = self.taxi_inputs();
+            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref());
         }
         match self.plan_bus_stop(at) {
             Ok(place) => {
-                let id = self.transit.add_stop(&self.roads, place);
+                let id = self.transit.add_stop(&self.roads, place, crate::transit::StopKind::Bus);
                 self.treasury.pay_works(crate::transit::STOP_COST_CENTS);
                 self.events.push(SimEvent::BusStopBuilt { id, cost_cents: crate::transit::STOP_COST_CENTS });
             }
@@ -4035,6 +4166,166 @@ mod tests {
             open_line(&mut town);
             live(&mut town, 1_500);
             (town.snapshot(), town.traffic().riders(), town.traffic().line_riders(0), town.budget_estimate())
+        };
+        assert_eq!(run(), run());
+    }
+
+    /// Ville de bus avec un dépôt de taxis au sud (règles 16 et plus).
+    fn taxi_town(rules: u32) -> World {
+        let mut town = bus_town(rules);
+        town.queue(Command::BuildService { kind: ServiceKind::TaxiDepot, at: tile_point(60, 40) });
+        town.tick();
+        if rules >= TAXI_RULES {
+            assert!(town.services().iter().any(|s| s.kind == ServiceKind::TaxiDepot), "dépôt de taxis non posé");
+        }
+        town
+    }
+
+    #[test]
+    fn taxis_take_commuters_from_their_stand_and_earn_fares() {
+        use crate::transit::{STAND_COST_CENTS, STAND_UPKEEP_CENTS, TAXI_DEPOT_UPKEEP_CENTS, TAXI_UPKEEP_CENTS, TAXIS_PER_DEPOT};
+        let mut cars = bus_town(RULES);
+        let mut taxis = taxi_town(RULES);
+        let funds = taxis.treasury().funds_cents;
+        let errors = rejects(&mut taxis, Command::BuildTaxiStand { at: tile_point(24, 11) });
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(taxis.treasury().funds_cents, funds - STAND_COST_CENTS);
+        let transit = taxis.transit().unwrap();
+        assert_eq!(transit.stops()[0].kind, crate::transit::StopKind::Taxi);
+        assert_eq!(transit.taxi_fleet(), TAXIS_PER_DEPOT);
+        // Une station de taxis n'est pas un arrêt de bus.
+        let stand = transit.stops()[0].id;
+        assert!(rejects(&mut taxis, Command::BuildBusStop { at: tile_point(172, 11) }).is_empty());
+        let stop = taxis.transit().unwrap().stops()[1].id;
+        assert_eq!(rejects(&mut taxis, Command::CreateLine { stops: vec![stand, stop] }), [CommandError::Transit(crate::transit::TransitError::NotABusStop)]);
+        assert!(rejects(&mut taxis, Command::RemoveBusStop { id: stop }).is_empty());
+        live(&mut cars, 1_500);
+        live(&mut taxis, 1_500);
+        let (trips, refused) = taxis.traffic().taxi_trips();
+        let (_, drive0, _) = rush(&cars);
+        let (_, drive, _) = rush(&taxis);
+        eprintln!("{trips} courses ({refused} refusées), {drive} voitures contre {drive0}");
+        assert!(trips > 0 && refused == 0);
+        assert_eq!(drive + u64::from(trips), drive0, "chaque course remplace une voiture");
+        assert_eq!(cars.traffic().taxi_trips(), (0, 0));
+        // Les taxis roulent : la charge des routes ne baisse pas.
+        assert!(taxis.traffic().trips().iter().filter(|t| t.taxis > 0).all(|t| t.taxi.is_some()));
+        // Courses et entretien au budget.
+        let budget = taxis.budget_estimate();
+        let days = taxis.config().days_per_month as i64;
+        assert_eq!(budget.taxi_fares_cents, taxis.traffic().taxi_fares_cents() as i64 * 2 * days);
+        assert!(budget.taxi_fares_cents > 0);
+        let busy = i64::from(taxis.traffic().busy_taxis());
+        assert!(busy > 0 && busy <= i64::from(TAXIS_PER_DEPOT));
+        assert_eq!(
+            budget.transit_upkeep_cents - cars.budget_estimate().transit_upkeep_cents,
+            TAXI_DEPOT_UPKEEP_CENTS + busy * TAXI_UPKEEP_CENTS + STAND_UPKEEP_CENTS
+        );
+    }
+
+    #[test]
+    fn a_dearer_taxi_or_a_small_fleet_carries_fewer_people() {
+        let run = |km_cents: u16, cap: Option<u32>| {
+            let mut town = taxi_town(RULES);
+            assert!(rejects(&mut town, Command::BuildTaxiStand { at: tile_point(24, 11) }).is_empty());
+            assert!(rejects(&mut town, Command::SetTaxiFare { km_cents }).is_empty());
+            town.transit.taxi_cap = cap;
+            town.transit.mark_dirty();
+            live(&mut town, 1_500);
+            town.traffic().taxi_trips()
+        };
+        let (cheap, _) = run(50, None);
+        let (dear, _) = run(600, None);
+        let (small, refused) = run(150, Some(1));
+        eprintln!("{cheap} courses à 0,50 $/km, {dear} à 6 $/km, {small} avec un taxi ({refused} refusées)");
+        assert!(cheap > dear, "{cheap} ≤ {dear}");
+        assert!(refused > 0 && small < cheap);
+    }
+
+    #[test]
+    fn coaches_bring_visitors_who_help_trade() {
+        let town = |departures: u8| {
+            let mut town = bus_town(RULES);
+            // Une route vers le bord est de la carte : la sortie.
+            let edge = Point::new(Fixed::from_int(204 * 8) - Fixed::from_ratio(1, 2), Fixed::from_int(22 * 8 + 4));
+            town.queue(Command::BuildRoad { from: tile_point(198, 22), to: edge, spec: crate::road::RoadSpec::TWO_WAY });
+            town.queue(Command::BuildService { kind: ServiceKind::BusStation, at: tile_point(150, 40) });
+            town.tick();
+            let station = town.services().iter().find(|s| s.kind == ServiceKind::BusStation).expect("gare routière").id;
+            assert!(rejects(&mut town, Command::SetCoaches { station, departures, fare_cents: crate::coach::DEFAULT_COACH_FARE_CENTS }).is_empty());
+            live(&mut town, 300);
+            (town, station)
+        };
+        let (open, station) = town(4);
+        let (shut, _) = town(0);
+        let status = open.transit().unwrap().coaches().status_of(station).cloned().unwrap();
+        assert_eq!(status.state, crate::coach::CoachState::Running);
+        assert_eq!(status.departures, 4);
+        assert!(status.coaches >= 1 && status.one_way_ms > 0);
+        let flow = open.coach_flows()[0];
+        eprintln!("{} habitants partent, {} visiteurs arrivent par jour", flow.outbound, flow.visitors);
+        assert!(flow.outbound > 0 && flow.visitors > 0);
+        assert!(shut.coach_flows().is_empty());
+        // Les visiteurs soutiennent le commerce ; les billets entrent au budget.
+        assert!(open.demand().commercial >= shut.demand().commercial);
+        let days = open.config().days_per_month as i64;
+        let fare = i64::from(crate::coach::DEFAULT_COACH_FARE_CENTS);
+        assert_eq!(open.budget_estimate().coach_fares_cents, i64::from(flow.outbound + flow.visitors) * days * fare);
+        assert!(open.budget_estimate().transit_upkeep_cents > shut.budget_estimate().transit_upkeep_cents);
+        // Les cars chargent la route de la gare à la sortie.
+        assert!(status.route.iter().all(|(s, _)| open.traffic().load(*s) >= 2 * status.departures));
+    }
+
+    #[test]
+    fn taxi_and_coach_commands_say_why_they_fail() {
+        use crate::transit::TransitError;
+        let mut town = taxi_town(RULES);
+        let transit = |e| vec![CommandError::Transit(e)];
+        assert_eq!(rejects(&mut town, Command::BuildTaxiStand { at: tile_point(100, 22) }), transit(TransitError::NoRoad));
+        assert!(rejects(&mut town, Command::BuildTaxiStand { at: tile_point(24, 11) }).is_empty());
+        // Même espacement que les arrêts de bus, toutes sortes confondues.
+        assert_eq!(rejects(&mut town, Command::BuildBusStop { at: tile_point(26, 11) }), transit(TransitError::TooClose));
+        let depot = town.services()[0].id;
+        assert_eq!(rejects(&mut town, Command::SetCoaches { station: depot, departures: 2, fare_cents: 100 }), transit(TransitError::UnknownStation));
+        // Une station de taxis se retire comme un arrêt.
+        let stand = town.transit().unwrap().stops()[0].id;
+        assert!(rejects(&mut town, Command::RemoveBusStop { id: stand }).is_empty());
+        assert!(town.transit().unwrap().stops().is_empty());
+        // Prix borné.
+        assert!(rejects(&mut town, Command::SetTaxiFare { km_cents: 9_999 }).is_empty());
+        assert_eq!(town.transit().unwrap().taxi_km_cents(), crate::transit::MAX_TAXI_KM_CENTS);
+    }
+
+    #[test]
+    fn bus_games_ignore_taxis_and_coaches() {
+        use crate::transit::TransitError;
+        let mut old = taxi_town(TAXI_RULES - 1);
+        let mut twin = taxi_town(TAXI_RULES - 1);
+        for command in [
+            Command::BuildTaxiStand { at: tile_point(24, 11) },
+            Command::SetTaxiFare { km_cents: 200 },
+            Command::SetCoaches { station: 0, departures: 2, fare_cents: 100 },
+            Command::DevelopUpgrade { upgrade: crate::progression::Upgrade::TaxiDispatch },
+        ] {
+            assert_eq!(rejects(&mut old, command), [CommandError::Transit(TransitError::Unavailable)]);
+        }
+        live(&mut old, 1_000);
+        live(&mut twin, 1_004);
+        assert_eq!(old.snapshot(), twin.snapshot());
+        assert_eq!(old.traffic().taxi_trips(), (0, 0));
+        assert!(!old.transit().unwrap().taxis_on() && old.coach_flows().is_empty());
+        let budget = old.budget_estimate();
+        assert_eq!((budget.taxi_fares_cents, budget.coach_fares_cents), (0, 0));
+        assert_eq!(budget.transit_upkeep_cents, crate::transit::DEPOT_UPKEEP_CENTS);
+    }
+
+    #[test]
+    fn taxis_are_deterministic() {
+        let run = || {
+            let mut town = taxi_town(RULES);
+            town.queue(Command::BuildTaxiStand { at: tile_point(24, 11) });
+            live(&mut town, 1_500);
+            (town.snapshot(), town.traffic().taxi_trips(), town.traffic().taxi_fares_cents(), town.budget_estimate())
         };
         assert_eq!(run(), run());
     }

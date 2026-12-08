@@ -202,6 +202,9 @@ pub fn encode(command: &Command) -> String {
             join("set-line", &[i64::from(*id), i64::from(*color), i64::from(*buses), i64::from(*fare_cents), i64::from(*articulated)])
         }
         Command::RemoveLine { id } => join("remove-line", &[i64::from(*id)]),
+        Command::BuildTaxiStand { at } => join("taxi-stand", &point_fields(*at)),
+        Command::SetTaxiFare { km_cents } => join("taxi-fare", &[i64::from(*km_cents)]),
+        Command::SetCoaches { station, departures, fare_cents } => join("coaches", &[i64::from(*station), i64::from(*departures), i64::from(*fare_cents)]),
     }
 }
 
@@ -333,6 +336,22 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(1)?;
             Command::RemoveLine { id: u32_of(f[0])? }
         }
+        "taxi-stand" => {
+            need(2)?;
+            Command::BuildTaxiStand { at: point(&f[0..2]) }
+        }
+        "taxi-fare" => {
+            need(1)?;
+            Command::SetTaxiFare { km_cents: u16::try_from(f[0]).map_err(|_| format!("prix hors bornes : {}", f[0]))? }
+        }
+        "coaches" => {
+            need(3)?;
+            Command::SetCoaches {
+                station: u32_of(f[0])?,
+                departures: u8_of(f[1])?,
+                fare_cents: u16::try_from(f[2]).map_err(|_| format!("prix hors bornes : {}", f[2]))?,
+            }
+        }
         develop if develop.starts_with("develop-") => {
             need(0)?;
             let slug = &develop["develop-".len()..];
@@ -394,6 +413,9 @@ mod tests {
             Command::CreateLine { stops: vec![0, 3, 2, 7] },
             Command::SetLine { id: 1, color: 4, buses: 12, fare_cents: 350, articulated: true },
             Command::RemoveLine { id: 1 },
+            Command::BuildTaxiStand { at: p(65_536 * 30, 65_536 * 7 / 2) },
+            Command::SetTaxiFare { km_cents: 175 },
+            Command::SetCoaches { station: 4, departures: 6, fare_cents: 2_250 },
         ]
     }
 

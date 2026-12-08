@@ -396,3 +396,47 @@ alert-lines-full = Full buses
 alert-refused-value = { $riders } / hour left behind
 stop-in-service = In service
 stop-no-line = No line yet
+
+# Taxis and coaches (rules 16 and later).
+tool-taxi-stand = Taxi stand · { $cost }
+tool-hint-taxi-stand = Click beside a street: taxis wait on that side.
+taxi-stand-details = Taxi stand · { $cost } · { $upkeep } / month
+info-taxi-stand = Taxi stand
+info-stand-boarding = Taxi rides at rush hour
+budget-taxi-fares = Taxi fares
+budget-coach-fares = Coach tickets
+lines-taxis = Taxis
+lines-taxis-row = { $rides } rides / hour · { $busy } / { $fleet } taxis busy
+lines-taxis-none = No taxi: build a taxi depot
+lines-coaches = Coaches
+lines-coaches-row = { $travellers } travellers / day · { $stations } stations
+info-taxi-fleet = Taxis
+info-taxi-fleet-value = { $busy } busy / { $fleet } in the fleet
+info-taxi-rides = Rides at rush hour
+info-taxi-refused = Refused for lack of taxis
+info-taxi-fare = Fare
+taxi-fare-value = { $base } + { $km } / km
+info-taxi-dispatch = Pick-up
+taxi-dispatch-on = Anywhere within { $km } km (dispatch)
+taxi-dispatch-off = At taxi stands only
+info-coach-route = Route to the outside
+info-coach-departures = Departures
+coach-departures-value = { $departures ->
+    [0] None
+    [one] 1 per hour
+   *[other] { $departures } per hour
+}
+info-coach-coaches = Coaches in service
+info-coach-seats = Seats per day
+info-coach-outbound = Residents leaving per day
+info-coach-visitors = Visitors per day
+info-coach-fare = Ticket price
+taxi-fare-less = − Fare / km
+taxi-fare-more = + Fare / km
+coach-departures-less = − Departure
+coach-departures-more = + Departure
+coach-fare-less = − Ticket
+coach-fare-more = + Ticket
+alert-taxis-short = Not enough taxis
+alert-taxis-value = { $riders } / hour refused
+alert-coaches-no-exit = Coaches without a way out

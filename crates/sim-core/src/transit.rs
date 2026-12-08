@@ -32,6 +32,34 @@ use crate::road::{Point, RoadClass, RoadNetwork};
 use crate::service::{Service, ServiceKind};
 use crate::time::Tick;
 
+/// Station de taxis : prix (300 $), entretien mensuel (10 $).
+pub const STAND_COST_CENTS: i64 = 30_000;
+pub const STAND_UPKEEP_CENTS: i64 = 1_000;
+/// Taxis logés par un dépôt de taxis.
+pub const TAXIS_PER_DEPOT: u32 = 25;
+/// Entretien mensuel : un dépôt de taxis (1 500 $), un taxi en service (300 $).
+pub const TAXI_DEPOT_UPKEEP_CENTS: i64 = 150_000;
+pub const TAXI_UPKEEP_CENTS: i64 = 30_000;
+/// Course : prise en charge, prix au km par défaut, au plus, pas de réglage
+/// (centimes).
+pub const TAXI_BASE_CENTS: u32 = 300;
+pub const DEFAULT_TAXI_KM_CENTS: u16 = 150;
+pub const MAX_TAXI_KM_CENTS: u16 = 600;
+pub const TAXI_KM_STEP_CENTS: u16 = 25;
+/// Marche jusqu'à une station de taxis (m au plus).
+pub const STAND_WALK_M: i64 = 400;
+/// Attente à une station, et d'un taxi appelé à la centrale (ms).
+const STAND_WAIT_MS: u64 = 60_000;
+const DISPATCH_WAIT_MS: u64 = 240_000;
+/// La centrale envoie des taxis jusqu'à cette distance d'un dépôt (m).
+pub const DISPATCH_REACH_M: i64 = 3_000;
+/// Le prix d'une course ramené en temps (ms par centime) : moins lourd que
+/// pour le bus, on prend le taxi pour son confort.
+const TAXI_FARE_MS_PER_CENT: u64 = 300;
+/// Un taxi revient à vide et cherche son client : le temps d'une course
+/// compte double, plus ceci (ms).
+pub const TAXI_PICKUP_MS: u64 = 120_000;
+
 /// Prix d'un arrêt (centimes : 500 $).
 pub const STOP_COST_CENTS: i64 = 50_000;
 /// Entretien mensuel d'un arrêt (centimes).
@@ -92,10 +120,19 @@ pub const LINE_COLORS: [[u8; 3]; 12] = [
     [250, 110, 60],
 ];
 
-/// Un arrêt de bus.
+/// Genre d'arrêt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopKind {
+    Bus,
+    /// Station de taxis (règles 16 et plus).
+    Taxi,
+}
+
+/// Un arrêt de bus ou une station de taxis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BusStop {
     pub id: u32,
+    pub kind: StopKind,
     /// Point de l'axe de la rue à la pose.
     pub at: Point,
     /// Sens de marche des bus qui s'y arrêtent (unitaire, à la pose).
@@ -264,10 +301,14 @@ pub enum TransitError {
     NotDeveloped,
     /// Hors du territoire de la ville.
     NotOwned,
+    /// Une ligne de bus passe par une station de taxis.
+    NotABusStop,
+    /// Réglage de cars sur autre chose qu'une gare routière.
+    UnknownStation,
 }
 
 impl TransitError {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Unavailable,
         Self::NoRoad,
         Self::Highway,
@@ -280,6 +321,8 @@ impl TransitError {
         Self::InsufficientFunds,
         Self::NotDeveloped,
         Self::NotOwned,
+        Self::NotABusStop,
+        Self::UnknownStation,
     ];
 
     #[must_use]
@@ -297,6 +340,8 @@ impl TransitError {
             Self::InsufficientFunds => "error-insufficient-funds",
             Self::NotDeveloped => "error-line-articulated",
             Self::NotOwned => "error-land-not-owned",
+            Self::NotABusStop => "error-line-taxi-stand",
+            Self::UnknownStation => "error-coach-station",
         }
     }
 }
@@ -308,6 +353,29 @@ pub struct LineSettings {
     pub buses: u8,
     pub fare_cents: u16,
     pub articulated: bool,
+}
+
+/// Ce que les taxis et les cars demandent à chaque recalcul (règles 16 et
+/// plus).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaxiInputs {
+    /// Centrale des taxis (amélioration) : prise en charge partout.
+    pub dispatch: bool,
+    /// Gares routières : identifiant, route au bord de laquelle elles sont.
+    pub stations: Vec<(u32, Option<SegmentId>)>,
+    /// Taille de la carte (m).
+    pub map_m: (Fixed, Fixed),
+}
+
+/// Un trajet en taxi possible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaxiRide {
+    /// Station de départ (indice dans [`Transit::stops`]) ; `None` : appel
+    /// à la centrale.
+    pub stand: Option<usize>,
+    /// Durée porte à porte, prix compris (ms).
+    pub total_ms: u64,
+    pub fare_cents: u32,
 }
 
 /// Arrêts, lignes et ce qu'ils donnent sur le réseau actuel.
@@ -324,13 +392,24 @@ pub struct Transit {
     coverage: Vec<u8>,
     coverage_width: u32,
     /// Empreinte du réseau et des dépôts pour laquelle le calcul vaut.
-    signature: (u32, u32, u32, u32),
+    signature: (u32, u32, u32, u32, u64),
     dirty: bool,
     /// Change à chaque nouveau calcul (le trafic et le rendu s'y fient).
     revision: u32,
     /// Voyageurs par heure au plus par ligne (tests).
     #[cfg(test)]
     pub(crate) cap: Option<u32>,
+    /// Taxis au plus (tests).
+    #[cfg(test)]
+    pub(crate) taxi_cap: Option<u32>,
+    /// Taxis et cars (règles 16 et plus) : comptés ?, prix au km réglé,
+    /// flotte, dépôts, centrale, cars des gares.
+    taxis_on: bool,
+    taxi_km_cents: Option<u16>,
+    taxi_fleet: u32,
+    taxi_depots: Vec<Point>,
+    dispatch: bool,
+    coaches: crate::coach::Coaches,
 }
 
 /// Temps de parcours d'un tronçon entier par un bus (ms).
@@ -429,7 +508,95 @@ impl Transit {
     #[must_use]
     pub fn upkeep_cents(&self, depots: u32) -> i64 {
         let buses: i64 = self.lines.iter().zip(&self.status).map(|(l, s)| l.bus_upkeep_cents(s.running)).sum();
-        i64::from(depots) * DEPOT_UPKEEP_CENTS + buses + self.stops.len() as i64 * STOP_UPKEEP_CENTS
+        let bus_stops = self.stops.iter().filter(|s| s.kind == StopKind::Bus).count() as i64;
+        i64::from(depots) * DEPOT_UPKEEP_CENTS + buses + bus_stops * STOP_UPKEEP_CENTS
+    }
+
+    /// Entretien mensuel des taxis : dépôts, `busy` taxis en service,
+    /// stations (centimes).
+    #[must_use]
+    pub fn taxi_upkeep_cents(&self, busy: u32) -> i64 {
+        let stands = self.stops.iter().filter(|s| s.kind == StopKind::Taxi).count() as i64;
+        i64::from(self.taxi_fleet / TAXIS_PER_DEPOT) * TAXI_DEPOT_UPKEEP_CENTS
+            + i64::from(busy.min(self.taxi_fleet)) * TAXI_UPKEEP_CENTS
+            + stands * STAND_UPKEEP_CENTS
+    }
+
+    /// Taxis et cars comptent-ils (règles 16 et plus) ?
+    #[must_use]
+    pub const fn taxis_on(&self) -> bool {
+        self.taxis_on
+    }
+
+    /// Taxis logés par les dépôts.
+    #[must_use]
+    pub const fn taxi_fleet(&self) -> u32 {
+        self.taxi_fleet
+    }
+
+    /// Prix d'une course au km (centimes).
+    #[must_use]
+    pub fn taxi_km_cents(&self) -> u16 {
+        self.taxi_km_cents.unwrap_or(DEFAULT_TAXI_KM_CENTS)
+    }
+
+    /// Règle le prix au km (borné).
+    pub fn set_taxi_km_cents(&mut self, cents: u16) {
+        self.taxi_km_cents = Some(cents.min(MAX_TAXI_KM_CENTS));
+        self.dirty = true;
+    }
+
+    /// Prise en charge partout (centrale) ?
+    #[must_use]
+    pub const fn dispatch(&self) -> bool {
+        self.dispatch
+    }
+
+    /// Prix d'une course de `meters` mètres (centimes).
+    #[must_use]
+    pub fn taxi_fare_cents(&self, meters: u64) -> u32 {
+        TAXI_BASE_CENTS + (u64::from(self.taxi_km_cents()) * meters / 1000) as u32
+    }
+
+    /// Cars interurbains des gares routières.
+    #[must_use]
+    pub const fn coaches(&self) -> &crate::coach::Coaches {
+        &self.coaches
+    }
+
+    /// Change les réglages des cars d'une gare.
+    pub fn set_coaches(&mut self, settings: crate::coach::CoachSettings) {
+        self.coaches.set(settings);
+        self.dirty = true;
+    }
+
+    /// Meilleur trajet en taxi de `from` à `to` : à pied jusqu'à une
+    /// station ou en appelant la centrale, attente, course (`drive_ms`
+    /// sans se garer, `meters`), prix ramené en temps. `None` sans taxis.
+    #[must_use]
+    pub fn best_taxi(&self, from: Point, drive_ms: u64, meters: u64) -> Option<TaxiRide> {
+        if !self.taxis_on || self.taxi_fleet == 0 {
+            return None;
+        }
+        let mut access: Option<(Option<usize>, u64)> = None;
+        for (i, stop) in self.stops.iter().enumerate() {
+            let Some(place) = self.place(i).filter(|_| stop.kind == StopKind::Taxi) else { continue };
+            let m = i64::from(from.distance(place.curb).floor_to_int());
+            if m > STAND_WALK_M {
+                continue;
+            }
+            let ms = (m * WALK_DETOUR_PERCENT / 100 * WALK_MS_PER_M) as u64 + STAND_WAIT_MS;
+            if access.is_none_or(|(_, a)| ms < a) {
+                access = Some((Some(i), ms));
+            }
+        }
+        let reach = Fixed::from_int(DISPATCH_REACH_M as i32);
+        if self.dispatch && self.taxi_depots.iter().any(|d| d.distance(from) <= reach) && access.is_none_or(|(_, a)| DISPATCH_WAIT_MS < a) {
+            access = Some((None, DISPATCH_WAIT_MS));
+        }
+        let (stand, wait) = access?;
+        let fare_cents = self.taxi_fare_cents(meters);
+        Some(TaxiRide { stand, total_ms: wait + drive_ms + u64::from(fare_cents) * TAXI_FARE_MS_PER_CENT, fare_cents })
     }
 
     pub fn mark_dirty(&mut self) {
@@ -497,12 +664,12 @@ impl Transit {
     }
 
     /// Pose un arrêt (déjà vérifié par [`Self::plan_stop`]).
-    pub fn add_stop(&mut self, network: &RoadNetwork, place: StopPlace) -> u32 {
+    pub fn add_stop(&mut self, network: &RoadNetwork, place: StopPlace, kind: StopKind) -> u32 {
         let id = self.next_stop;
         self.next_stop += 1;
         let d = network.segment(place.segment).map_or(Point::default(), |s| unit(s.curve.derivative(place.t)));
         let heading = if place.forward { d } else { Point::new(-d.x, -d.y) };
-        self.stops.push(BusStop { id, at: place.point, heading });
+        self.stops.push(BusStop { id, kind, at: place.point, heading });
         self.places.push(Some(place));
         self.dirty = true;
         id
@@ -538,6 +705,9 @@ impl Transit {
     pub fn check_stops(&self, stops: &[u32]) -> Result<(), TransitError> {
         if stops.iter().any(|s| self.stop_index(*s).is_none()) {
             return Err(TransitError::UnknownStop);
+        }
+        if stops.iter().any(|s| self.stop_index(*s).is_some_and(|i| self.stops[i].kind == StopKind::Taxi)) {
+            return Err(TransitError::NotABusStop);
         }
         let mut distinct = stops.to_vec();
         distinct.sort_unstable();
@@ -590,12 +760,28 @@ impl Transit {
 
     /// Replace les arrêts, trace les lignes, répartit la flotte et calcule
     /// la desserte, si quelque chose a changé.
-    pub fn refresh(&mut self, network: &RoadNetwork, services: &[Service], now: Tick, size: (u32, u32, i32)) {
+    pub fn refresh(&mut self, network: &RoadNetwork, services: &[Service], now: Tick, size: (u32, u32, i32), taxis: Option<&TaxiInputs>) {
         let open = network.segments().filter(|(_, s)| s.is_open(now)).count() as u32;
         let depots = services.iter().filter(|s| s.kind == ServiceKind::BusDepot).count() as u32;
-        let signature = (network.live_segments(), network.segment_slots() as u32, open, depots);
+        // Taxis et cars : dépôts, gares, centrale (rien avant les règles 16).
+        let more = taxis.map_or(0, |t| {
+            let taxi_depots = services.iter().filter(|s| s.kind == ServiceKind::TaxiDepot).count() as u64;
+            1 | (taxi_depots & 0xFF_FFFF) << 1 | (t.stations.len() as u64 & 0xFF_FFFF) << 25 | u64::from(t.dispatch) << 49
+        });
+        let signature = (network.live_segments(), network.segment_slots() as u32, open, depots, more);
         if !self.dirty && signature == self.signature {
             return;
+        }
+        self.taxis_on = taxis.is_some();
+        if let Some(t) = taxis {
+            self.taxi_depots = services.iter().filter(|s| s.kind == ServiceKind::TaxiDepot).map(|s| s.plot.center).collect();
+            self.taxi_fleet = self.taxi_depots.len() as u32 * TAXIS_PER_DEPOT;
+            #[cfg(test)]
+            {
+                self.taxi_fleet = self.taxi_cap.map_or(self.taxi_fleet, |c| c.min(self.taxi_fleet));
+            }
+            self.dispatch = t.dispatch;
+            self.coaches.refresh(network, &t.stations, t.map_m, now);
         }
         self.signature = signature;
         self.dirty = false;
@@ -838,7 +1024,7 @@ mod tests {
 
     fn transit_on(network: &RoadNetwork, stops: &[Point]) -> (Transit, Vec<u32>) {
         let mut t = Transit::default();
-        let ids = stops.iter().map(|p| t.plan_stop(network, *p).map(|place| t.add_stop(network, place)).expect("arrêt")).collect();
+        let ids = stops.iter().map(|p| t.plan_stop(network, *p).map(|place| t.add_stop(network, place, StopKind::Bus)).expect("arrêt")).collect();
         (t, ids)
     }
 
@@ -881,7 +1067,7 @@ mod tests {
         let (mut t, ids) = transit_on(&n, &[at(200, 6), at(200, 394)]);
         assert!(t.check_stops(&ids).is_ok());
         t.add_line(ids);
-        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8));
+        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None);
         let status = t.status(0).expect("ligne");
         assert_eq!(status.state, LineState::Running);
         assert_eq!(status.running, u32::from(DEFAULT_LINE_BUSES));
@@ -903,7 +1089,7 @@ mod tests {
         let n = block();
         let (mut t, ids) = transit_on(&n, &[at(200, 6), at(200, 394)]);
         t.add_line(ids.clone());
-        t.refresh(&n, &[], Tick::ZERO, (60, 60, 8));
+        t.refresh(&n, &[], Tick::ZERO, (60, 60, 8), None);
         assert_eq!(t.status(0).map(|s| (s.state, s.running)), Some((LineState::NoBuses, 0)));
         // Une impasse : pas de demi-tour, la ligne ne passe pas.
         let mut m = RoadNetwork::new();
@@ -912,7 +1098,7 @@ mod tests {
         m.ensure_topology();
         let (mut u, ids) = transit_on(&m, &[at(200, 6), at(200, -6)]);
         u.add_line(ids);
-        u.refresh(&m, &depot(), Tick::ZERO, (60, 60, 8));
+        u.refresh(&m, &depot(), Tick::ZERO, (60, 60, 8), None);
         assert_eq!(u.status(0).map(|s| s.state), Some(LineState::Unreachable(0)));
     }
 
@@ -925,7 +1111,7 @@ mod tests {
         let settings = LineSettings { color: 0, buses: 15, fare_cents: 200, articulated: false };
         t.set_line(first, settings).expect("réglage");
         t.set_line(second, LineSettings { color: 1, ..settings }).expect("réglage");
-        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8));
+        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None);
         assert_eq!(t.status(0).map(|s| s.running), Some(15));
         assert_eq!(t.status(1).map(|s| s.running), Some(DEPOT_BUSES - 15));
         assert_eq!(t.running_buses(), DEPOT_BUSES);
@@ -936,14 +1122,14 @@ mod tests {
         let n = block();
         let (mut t, ids) = transit_on(&n, &[at(200, 6), at(200, 394)]);
         let id = t.add_line(ids);
-        t.refresh(&n, &depot(), Tick::ZERO, (120, 120, 8));
+        t.refresh(&n, &depot(), Tick::ZERO, (120, 120, 8), None);
         let ride = t.best_ride(at(200, 40), at(200, 360)).expect("trajet");
         assert_eq!((ride.board, ride.alight), (0, 1));
         // Trop loin de tout arrêt : rien.
         assert!(t.best_ride(at(2_000, 40), at(200, 360)).is_none());
         // Un billet plus cher : le trajet compte plus long.
         t.set_line(id, LineSettings { color: 0, buses: 3, fare_cents: 600, articulated: false }).expect("réglage");
-        t.refresh(&n, &depot(), Tick::ZERO, (120, 120, 8));
+        t.refresh(&n, &depot(), Tick::ZERO, (120, 120, 8), None);
         let dear = t.best_ride(at(200, 40), at(200, 360)).expect("trajet");
         assert_eq!(dear.total_ms - ride.total_ms, 400 * FARE_MS_PER_CENT as u64);
         // Desserte : pleine à l'arrêt, nulle à 600 m.
@@ -969,18 +1155,50 @@ mod tests {
         let mut n = block();
         let (mut t, ids) = transit_on(&n, &[at(200, 6), at(200, 394)]);
         t.add_line(ids);
-        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8));
+        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None);
         let before = t.place(0).copied().expect("placé");
         // Le bas du carré est coupé en deux (au quart du paramètre).
         let seg = before.segment;
         let node = n.split_segment(seg, Fixed::from_ratio(1, 4)).expect("coupe");
         n.ensure_topology();
         let cut = n.node(node).expect("nœud").pos.x;
-        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8));
+        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None);
         let after = t.place(0).copied().expect("replacé");
         assert_ne!(after.segment, before.segment);
         assert_eq!(after.forward, before.forward);
         assert!((after.along_m - (Fixed::from_int(200) - cut)).abs() < Fixed::ONE, "{:?}", after.along_m);
         assert_eq!(t.status(0).map(|s| s.state), Some(LineState::Running));
+    }
+
+    #[test]
+    fn taxis_need_a_stand_nearby_unless_the_dispatch_calls_them() {
+        let n = block();
+        let taxi_depot = vec![Service {
+            id: 3,
+            kind: ServiceKind::TaxiDepot,
+            plot: crate::service::Plot { center: at(-50, -50), front: at(0, 1), half_width: Fixed::from_int(20), half_depth: Fixed::from_int(20) },
+        }];
+        let mut t = Transit::default();
+        let place = t.plan_stop(&n, at(200, 6)).expect("station");
+        t.add_stop(&n, place, StopKind::Taxi);
+        let inputs = TaxiInputs { dispatch: false, stations: Vec::new(), map_m: (Fixed::from_int(800), Fixed::from_int(800)) };
+        // Sans les règles 16 : pas de taxis.
+        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), None);
+        assert!(t.best_taxi(at(200, 30), 100_000, 1_000).is_none());
+        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), Some(&inputs));
+        assert_eq!(t.taxi_fleet(), TAXIS_PER_DEPOT);
+        let near = t.best_taxi(at(200, 30), 100_000, 2_000).expect("station à deux pas");
+        assert_eq!(near.stand, Some(0));
+        assert_eq!(near.fare_cents, TAXI_BASE_CENTS + 2 * u32::from(DEFAULT_TAXI_KM_CENTS));
+        assert!(near.total_ms > 100_000 + STAND_WAIT_MS);
+        // Loin de la station : rien sans centrale ; avec, un taxi vient.
+        assert!(t.best_taxi(at(200, 600), 100_000, 1_000).is_none());
+        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), Some(&TaxiInputs { dispatch: true, ..inputs.clone() }));
+        let called = t.best_taxi(at(200, 600), 100_000, 1_000).expect("centrale");
+        assert_eq!(called.stand, None);
+        // Les stations ne comptent ni dans l'entretien des bus ni dans leur desserte.
+        assert_eq!(t.upkeep_cents(0), 0);
+        assert_eq!(t.taxi_upkeep_cents(3), TAXI_DEPOT_UPKEEP_CENTS + 3 * TAXI_UPKEEP_CENTS + STAND_UPKEEP_CENTS);
+        assert!(t.coverage_at(25, 1).is_zero());
     }
 }

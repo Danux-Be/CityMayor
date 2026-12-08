@@ -18,6 +18,12 @@
 //!   parcelles, d'autant plus que le bus est rapide face à la voiture
 //!   ([`RIDE_SHARE`]) ; une ligne pleine renvoie les suivants vers la
 //!   voiture. Les bus eux-mêmes chargent les routes de leur tracé.
+//! - **Taxis** (règles 16 et plus) : parmi ceux qui restent, une part prend
+//!   un taxi s'il y a une station à deux pas (ou la centrale), selon le
+//!   temps perdu face à la voiture, prix compris ([`TAXI_SHARE`]) ; la
+//!   flotte des dépôts a un temps de course limité, au-delà on reprend sa
+//!   voiture. Les taxis chargent les routes comme des voitures ; les cars
+//!   interurbains chargent la route de leur gare à la sortie.
 //! - **Charge** : chaque route cumule les véhicules qui l'empruntent à
 //!   l'heure de pointe, rapportés à sa capacité (voies × débit) ; et les
 //!   piétons qui la longent.
@@ -56,6 +62,9 @@ const WALK_SHARE: [(i64, i64); 6] = [(-300, 950), (0, 750), (250, 400), (500, 15
 /// la voiture (temps en bus − temps en voiture, en s) : points d'une
 /// courbe, interpolée.
 const RIDE_SHARE: [(i64, i64); 7] = [(-900, 850), (-300, 650), (0, 450), (300, 250), (600, 110), (1_200, 20), (1_800, 0)];
+/// Part de ceux qui restent qui prend un taxi (‰) selon l'avance de la
+/// voiture (temps en taxi − temps en voiture, en s).
+const TAXI_SHARE: [(i64, i64); 6] = [(-300, 100), (0, 60), (300, 30), (600, 12), (1_200, 3), (1_800, 0)];
 /// Piétons par heure de pointe pour une vue « piétons » pleine.
 pub const WALK_FULL_PER_HOUR: u32 = 400;
 /// Débit d'une voie (véhicules / heure).
@@ -76,6 +85,10 @@ pub struct Trip {
     /// ligne (identifiant), de quel arrêt à quel arrêt (identifiants).
     pub riders: u32,
     pub ride: Option<(u32, u32, u32)>,
+    /// Actifs qui y vont en taxi (règles 16 et plus), et la station de
+    /// départ (identifiant ; `None` : la centrale).
+    pub taxis: u32,
+    pub taxi: Option<Option<u32>>,
     /// Segments parcourus, dans l'ordre, avec le sens (`true` : de `a` vers `b`).
     pub route: Vec<(SegmentId, bool)>,
 }
@@ -102,6 +115,19 @@ pub struct Traffic {
     /// Reste (‰) des parts de bus déjà arrondies : les petits trajets
     /// comptent ensemble au lieu de tomber tous à zéro.
     ride_carry: u64,
+    /// Taxis du balayage en cours : courses, refusées, temps de course
+    /// pris à la flotte (ms), recettes à l'heure de pointe (centimes), reste
+    /// des parts arrondies.
+    building_taxis: u32,
+    building_taxi_refused: u32,
+    building_taxi_ms: u64,
+    building_taxi_cents: u64,
+    taxi_carry: u64,
+    /// Publiés : courses, refusées, temps de course, recettes.
+    taxis: u32,
+    taxi_refused: u32,
+    taxi_ms: u64,
+    taxi_cents: u64,
     /// Résultat publié (dernier balayage complet).
     riders: Vec<u32>,
     refused: Vec<u32>,
@@ -152,6 +178,25 @@ impl Traffic {
     #[must_use]
     pub fn line_riders(&self, line: usize) -> (u32, u32) {
         (self.riders.get(line).copied().unwrap_or(0), self.refused.get(line).copied().unwrap_or(0))
+    }
+
+    /// Courses en taxi à l'heure de pointe, et celles refusées faute de
+    /// taxis libres.
+    #[must_use]
+    pub const fn taxi_trips(&self) -> (u32, u32) {
+        (self.taxis, self.taxi_refused)
+    }
+
+    /// Taxis occupés à l'heure de pointe (temps de course / une heure).
+    #[must_use]
+    pub const fn busy_taxis(&self) -> u32 {
+        self.taxi_ms.div_ceil(3_600_000) as u32
+    }
+
+    /// Recettes des courses de l'heure de pointe (centimes).
+    #[must_use]
+    pub const fn taxi_fares_cents(&self) -> u64 {
+        self.taxi_cents
     }
 
     /// Montées et descentes à l'arrêt d'indice `stop` à l'heure de pointe.
@@ -221,10 +266,14 @@ impl Traffic {
                         (Some(t), Some(a), Some(b)) => self.ride(t, network, &path, a, b, commuters - walkers),
                         _ => (0, None),
                     };
-                    let vehicles = commuters - walkers - riders;
+                    let (taxis, taxi) = match (transit, from) {
+                        (Some(t), Some(a)) => self.taxi(t, network, &path, a, commuters - walkers - riders),
+                        _ => (0, None),
+                    };
+                    let vehicles = commuters - walkers - riders - taxis;
                     for (segment, _) in &path {
                         if let Some(slot) = self.building_load.get_mut(segment.index()) {
-                            *slot = slot.saturating_add(vehicles);
+                            *slot = slot.saturating_add(vehicles + taxis);
                         }
                         if let Some(slot) = self.building_walk.get_mut(segment.index()) {
                             *slot = slot.saturating_add(walkers);
@@ -238,7 +287,7 @@ impl Traffic {
                             }
                         }
                     }
-                    self.building_trips.push(Trip { home, work, vehicles, walkers, riders, ride, route: path });
+                    self.building_trips.push(Trip { home, work, vehicles, walkers, riders, ride, taxis, taxi, route: path });
                 }
                 None => self.unreachable += 1,
             }
@@ -255,6 +304,12 @@ impl Traffic {
                         }
                     }
                 }
+                // Cars interurbains : de la gare à la sortie, aller et retour.
+                for (segment, passes) in t.coaches().passes() {
+                    if let Some(slot) = self.building_load.get_mut(segment.index()) {
+                        *slot = slot.saturating_add(passes);
+                    }
+                }
             }
             // Balayage complet : on publie, et on recommence au prochain pas
             // (les occupants évoluent).
@@ -265,6 +320,8 @@ impl Traffic {
             self.refused = std::mem::take(&mut self.building_refused);
             self.boardings = std::mem::take(&mut self.building_boardings);
             self.alightings = std::mem::take(&mut self.building_alightings);
+            (self.taxis, self.taxi_refused, self.taxi_ms, self.taxi_cents) =
+                (self.building_taxis, self.building_taxi_refused, self.building_taxi_ms, self.building_taxi_cents);
             self.generation = self.generation.wrapping_add(1);
             self.pending.clear();
             self.cursor = 0;
@@ -310,6 +367,41 @@ impl Traffic {
         (riders, Some((transit.lines()[ride.line].id, id(ride.board), id(ride.alight))))
     }
 
+    /// Courses en taxi parmi `drivers` (ceux qui n'ont ni marché ni pris le
+    /// bus) : selon le temps perdu face à la voiture, dans la limite du temps
+    /// de course de la flotte. Chaque voyageur a son taxi.
+    fn taxi(&mut self, transit: &Transit, network: &RoadNetwork, path: &[(SegmentId, bool)], from: Point, drivers: u32) -> (u32, Option<Option<u32>>) {
+        if drivers == 0 || !transit.taxis_on() {
+            return (0, None);
+        }
+        let drive_ms = path.iter().fold(0, |ms, (segment, _)| ms + travel_ms(network, *segment));
+        let meters: u64 =
+            path.iter().map(|(segment, _)| network.segment(*segment).map_or(0, |s| (s.length_m.raw().max(0) as u64) >> crate::fixed::FRAC_BITS)).sum();
+        let Some(ride) = transit.best_taxi(from, drive_ms, meters) else { return (0, None) };
+        let lead_s = ride.total_ms as i64 / 1000 - (drive_ms + PARKING_MS) as i64 / 1000;
+        let wanted = u64::from(drivers) * share_permille(&TAXI_SHARE, lead_s) + self.taxi_carry;
+        self.taxi_carry = wanted % 1000;
+        let wished = (wanted / 1000) as u32;
+        if wished == 0 {
+            return (0, None);
+        }
+        let each = 2 * drive_ms + crate::transit::TAXI_PICKUP_MS;
+        let room = (u64::from(transit.taxi_fleet()) * 3_600_000).saturating_sub(self.building_taxi_ms);
+        let taxis = (room / each.max(1)).min(u64::from(wished)) as u32;
+        self.building_taxi_refused += wished - taxis;
+        if taxis == 0 {
+            return (0, None);
+        }
+        self.building_taxis += taxis;
+        self.building_taxi_ms += u64::from(taxis) * each;
+        self.building_taxi_cents += u64::from(taxis) * u64::from(ride.fare_cents);
+        if let Some(slot) = ride.stand.and_then(|i| self.building_boardings.get_mut(i)) {
+            *slot += taxis;
+        }
+        let stand = ride.stand.and_then(|i| transit.stops().get(i)).map(|s| s.id);
+        (taxis, Some(stand))
+    }
+
     fn restart(&mut self, signature: (u32, u32, u32, u32), network: &RoadNetwork, buildings: &Buildings, transit: Option<&Transit>) {
         self.signature = signature;
         self.pending = buildings
@@ -327,6 +419,7 @@ impl Traffic {
         self.building_boardings = vec![0; stops];
         self.building_alightings = vec![0; stops];
         self.ride_carry = 0;
+        (self.building_taxis, self.building_taxi_refused, self.building_taxi_ms, self.building_taxi_cents, self.taxi_carry) = (0, 0, 0, 0, 0);
         self.unreachable = 0;
     }
 

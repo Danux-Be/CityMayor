@@ -74,6 +74,8 @@ pub enum Tool {
     BusStop,
     /// Ligne de bus : un clic par arrêt, le premier à nouveau pour finir.
     BusLine,
+    /// Station de taxis, au bord d'une rue (un clic ; règles 16 et plus).
+    TaxiStand,
 }
 
 impl Tool {
@@ -101,6 +103,7 @@ impl Tool {
             Tool::Paint { .. } => "tool-hint-paint",
             Tool::Service(_) => "tool-hint-service",
             Tool::BusStop => "tool-hint-bus-stop",
+            Tool::TaxiStand => "tool-hint-taxi-stand",
             Tool::BusLine => match step {
                 0 => "tool-hint-bus-line-start",
                 1 => "tool-hint-bus-line-next",
@@ -221,6 +224,10 @@ pub enum Ghost {
     BusStop {
         plan: Result<StopPlace, TransitError>,
     },
+    /// Station de taxis : où elle irait, ou pourquoi pas.
+    TaxiStand {
+        plan: Result<StopPlace, TransitError>,
+    },
     /// Ligne de bus en cours : arrêts choisis (identifiants), arrêt visé,
     /// et si le clic fermerait la boucle.
     BusLine {
@@ -335,8 +342,16 @@ impl ToolController {
         match self.tool {
             Tool::Select => Ghost::None,
             Tool::BusStop => Ghost::BusStop { plan: world.plan_bus_stop(point(cursor)) },
+            Tool::TaxiStand => Ghost::TaxiStand { plan: world.plan_taxi_stand(point(cursor)) },
             Tool::BusLine => {
-                let hover = stop_under(world, cursor);
+                // Les bus ne s'arrêtent pas aux stations de taxis.
+                let bus = |id: &u32| {
+                    world
+                        .transit()
+                        .and_then(|t| t.stop_index(*id))
+                        .is_some_and(|i| world.transit().is_some_and(|t| t.stops()[i].kind == sim_core::transit::StopKind::Bus))
+                };
+                let hover = stop_under(world, cursor).filter(bus);
                 let closes = self.stops.len() >= 2 && hover.is_some() && hover == self.stops.first().copied();
                 Ghost::BusLine { stops: self.stops.clone(), hover, closes }
             }
@@ -495,6 +510,11 @@ impl ToolController {
             Tool::BusStop => {
                 if let Ghost::BusStop { plan: Ok(_) } = ghost {
                     commands.push(Command::BuildBusStop { at: point(cursor) });
+                }
+            }
+            Tool::TaxiStand => {
+                if let Ghost::TaxiStand { plan: Ok(_) } = ghost {
+                    commands.push(Command::BuildTaxiStand { at: point(cursor) });
                 }
             }
             Tool::BusLine => {
@@ -1013,5 +1033,29 @@ mod tests {
         t.set_tool(Tool::Bulldoze);
         assert_eq!(t.ghost(&w, here), Ghost::ServiceTarget { id: 0 });
         assert_eq!(t.release(&w, here), vec![Command::RemoveService { id: 0 }]);
+    }
+
+    #[test]
+    fn taxi_stands_are_placed_by_click_and_skipped_by_the_line_tool() {
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: point([100.0, 100.0]), to: point([500.0, 100.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        let mut t = ToolController::default();
+        t.set_tool(Tool::TaxiStand);
+        let here = Some([300.0, 108.0]);
+        assert!(matches!(t.ghost(&w, here), Ghost::TaxiStand { plan: Ok(_) }));
+        assert!(matches!(t.ghost(&w, Some([300.0, 400.0])), Ghost::TaxiStand { plan: Err(_) }));
+        let commands = t.release(&w, here);
+        assert!(matches!(commands[..], [Command::BuildTaxiStand { .. }]));
+        for command in commands {
+            w.queue(command);
+        }
+        w.tick();
+        let stand = w.transit().unwrap().stops()[0].id;
+        // L'outil des lignes ne voit pas la station ; le bulldozer, si.
+        t.set_tool(Tool::BusLine);
+        assert!(matches!(t.ghost(&w, here), Ghost::BusLine { hover: None, .. }));
+        t.set_tool(Tool::Bulldoze);
+        assert_eq!(t.ghost(&w, here), Ghost::StopTarget { id: stand });
     }
 }

@@ -234,6 +234,22 @@ pub fn bus_stop() -> &'static (Part, Part) {
     })
 }
 
+/// Station de taxis (`tools/blender/make_services.py`) : mât, lanterne,
+/// banc, emplacement peint sur la chaussée (sous le sol du trottoir). Même
+/// repère que [`bus_stop`].
+///
+/// # Panics
+/// Si le `.glb` embarqué n'a pas ce modèle (erreur de build).
+#[must_use]
+pub fn taxi_stand() -> &'static Part {
+    static STAND: OnceLock<Part> = OnceLock::new();
+    STAND.get_or_init(|| {
+        let gltf = gltf::Gltf::from_slice(include_bytes!("../assets/buildings/services.glb")).unwrap_or_else(|e| panic!("services : {e}"));
+        let mesh = gltf.meshes().find(|m| m.name() == Some("stop.taxi_stand")).unwrap_or_else(|| panic!("stop.taxi_stand absent"));
+        read_part(&mesh, gltf.blob.as_deref()).unwrap_or_else(|e| panic!("stop.taxi_stand : {e}"))
+    })
+}
+
 /// Pose une pièce debout en `at` (m, plan de la carte ; `floor` : altitude),
 /// son axe X selon `along` (unitaire).
 pub fn push_upright(mesh: &mut UrbanMesh, part: &Part, at: [f32; 2], floor: f32, along: [f32; 2]) {

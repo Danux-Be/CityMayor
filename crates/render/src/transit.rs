@@ -42,7 +42,8 @@ pub fn stop_spot(world: &World, index: usize) -> Option<StopSpot> {
     Some(StopSpot { edge, along, outward, sidewalk: profile.sidewalk })
 }
 
-/// Poteaux (rues) et abribus (avenues, boulevards) de tous les arrêts.
+/// Poteaux (rues) et abribus (avenues, boulevards) de tous les arrêts,
+/// stations de taxis.
 #[must_use]
 pub fn stop_props(world: &World) -> UrbanMesh {
     let mut mesh = UrbanMesh::default();
@@ -50,7 +51,13 @@ pub fn stop_props(world: &World) -> UrbanMesh {
     let (pole, shelter) = catalog::bus_stop();
     for index in 0..transit.stops().len() {
         let Some(spot) = stop_spot(world, index) else { continue };
-        let part = if spot.sidewalk >= SHELTER_SIDEWALK_M { shelter } else { pole };
+        let part = if transit.stops()[index].kind == sim_core::transit::StopKind::Taxi {
+            catalog::taxi_stand()
+        } else if spot.sidewalk >= SHELTER_SIDEWALK_M {
+            shelter
+        } else {
+            pole
+        };
         // Sans trottoir (chemin) : au bord, à même le sol.
         let at = if spot.sidewalk > 0.0 { spot.edge } else { [spot.edge[0] + spot.outward[0] * 0.3, spot.edge[1] + spot.outward[1] * 0.3] };
         let floor = ground_altitude_m(world, at[0], at[1]) + if spot.sidewalk > 0.0 { CURB_M } else { 0.0 };
@@ -138,5 +145,20 @@ mod tests {
         // L'abribus tient sur un trottoir d'avenue.
         let depth = shelter.positions.iter().map(|p| p[2]).fold(f32::MIN, f32::max);
         assert!(depth <= SHELTER_SIDEWALK_M + 0.1, "{depth}");
+    }
+
+    #[test]
+    fn the_taxi_stand_has_its_bay_painted_on_the_road() {
+        let stand = catalog::taxi_stand();
+        assert!(!stand.positions.is_empty());
+        // Le mât et la lanterne côté trottoir ; le marquage seul sur la
+        // chaussée, à fleur (un peu au-dessus de son niveau, 0,15 m plus bas).
+        let top = stand.positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        assert!((3.0..3.6).contains(&top), "{top}");
+        for p in stand.positions.iter().filter(|p| p[2] < -0.05) {
+            assert!((-0.15..-0.1).contains(&p[1]), "marquage à {p:?}");
+        }
+        let bay = stand.positions.iter().filter(|p| p[2] < -0.05).map(|p| p[0]).fold(f32::MAX, f32::min);
+        assert!(bay < -8.0, "l'emplacement tient un taxi ({bay})");
     }
 }

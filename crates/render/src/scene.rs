@@ -55,6 +55,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let fire_safe = rules >= sim_core::FIRE_RULES;
     let schooled = rules >= sim_core::EDUCATION_RULES;
     let bused = rules >= sim_core::TRANSIT_RULES;
+    let taxied = rules >= sim_core::TAXI_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -83,6 +84,10 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     }
     if bused {
         budget.start_funds_cents += DEMO_BUS_DEPOT.0.cost_cents() + DEMO_BUS_STOPS as i64 * sim_core::transit::STOP_COST_CENTS;
+    }
+    if taxied {
+        budget.start_funds_cents +=
+            DEMO_TAXIS.iter().map(|(kind, _)| kind.cost_cents()).sum::<i64>() + DEMO_TAXI_STANDS as i64 * sim_core::transit::STAND_COST_CENTS;
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -187,6 +192,14 @@ pub fn demo_city_with_rules(rules: u32) -> World {
         world.queue(Command::CreateLine { stops: vec![0, 1, 2, 3, 4] });
         world.queue(Command::CreateLine { stops: vec![5, 1, 6] });
     }
+    // Stations de taxis (règles 16), avec les arrêts : au milieu des pâtés,
+    // les files des carrefours n'y arrivent pas.
+    if taxied {
+        let stands = [beside(&avenue, [tile_m(42.5), tile_m(29.0)], 1.0), beside(&west, [tile_m(21.47), tile_m(34.0)], 1.0)];
+        for at in stands.into_iter().flatten() {
+            world.queue(Command::BuildTaxiStand { at });
+        }
+    }
     // Police : un commissariat central à l'est, une prison au nord.
     if policed {
         for (kind, [x, y]) in DEMO_POLICE {
@@ -216,6 +229,14 @@ pub fn demo_city_with_rules(rules: u32) -> World {
         plan.lines.push((vec![[tile_m(x0 as f32), tile_m(hy as f32)], [tile_m(east_end as f32), tile_m(hy as f32)]], RoadSpec::HIGHWAY));
     }
     plan.road(&mut world, &[[cx, hy as f32], [cx + 3.0, 32.0], [cx, cy - r_tiles]], RoadSpec::TWO_WAY);
+    // Taxis et cars (règles 16) : un dépôt de taxis au nord, une gare
+    // routière sur l'avenue près de l'autoroute (ses cars sortent par le
+    // bout ouest). Posés une fois toutes les routes tracées.
+    if taxied {
+        for (kind, [x, y]) in DEMO_TAXIS {
+            world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
+        }
+    }
 
     plan.zone(&mut world);
     world
@@ -257,6 +278,11 @@ const DEMO_SCHOOLS: [(sim_core::ServiceKind, [f32; 2]); 3] = [
 const DEMO_BUS_DEPOT: (sim_core::ServiceKind, [f32; 2]) = (sim_core::ServiceKind::BusDepot, [160.0, 81.0]);
 /// Arrêts de bus de la démo.
 const DEMO_BUS_STOPS: usize = 7;
+/// Dépôt de taxis et gare routière de la démo, en tuiles.
+const DEMO_TAXIS: [(sim_core::ServiceKind, [f32; 2]); 2] =
+    [(sim_core::ServiceKind::TaxiDepot, [76.0, 22.0]), (sim_core::ServiceKind::BusStation, [40.0, 19.0])];
+/// Stations de taxis de la démo.
+const DEMO_TAXI_STANDS: usize = 2;
 
 /// Point où poser un arrêt au bord d'une polyligne (mètres), près de
 /// `near` : côté des véhicules qui la parcourent dans son sens (`side` 1),
@@ -1153,7 +1179,7 @@ mod tests {
             world.tick();
         }
         let transit = world.transit().expect("transports");
-        assert_eq!((transit.stops().len(), transit.lines().len()), (DEMO_BUS_STOPS, 2));
+        assert_eq!((transit.stops().len(), transit.lines().len()), (DEMO_BUS_STOPS + DEMO_TAXI_STANDS, 2));
         for i in 0..2 {
             let status = transit.status(i).unwrap();
             assert_eq!(status.state, sim_core::LineState::Running, "ligne {i}");
@@ -1167,6 +1193,34 @@ mod tests {
         old.set_rules(sim_core::TRANSIT_RULES - 1);
         assert_eq!(old.tick().rejects().count(), 0);
         assert!(old.transit().is_none() && old.services().iter().all(|s| s.kind != sim_core::ServiceKind::BusDepot));
+    }
+
+    /// La démo a ses taxis et ses cars (règles 16) ; sous les règles 15,
+    /// ni dépôt de taxis ni gare routière.
+    #[test]
+    fn the_demo_has_taxis_and_coaches() {
+        let mut world = demo_city_with_rules(sim_core::RULES);
+        let rejects: Vec<_> = world.tick().rejects().cloned().collect();
+        assert!(rejects.is_empty(), "{rejects:?}");
+        for _ in 0..4_000 {
+            if !world.traffic().trips().is_empty() {
+                break;
+            }
+            world.tick();
+        }
+        let transit = world.transit().expect("transports");
+        let stands = transit.stops().iter().filter(|s| s.kind == sim_core::transit::StopKind::Taxi).count();
+        assert_eq!(stands, DEMO_TAXI_STANDS);
+        assert_eq!(transit.taxi_fleet(), sim_core::transit::TAXIS_PER_DEPOT);
+        let (rides, _) = world.traffic().taxi_trips();
+        assert!(rides > 0, "personne en taxi");
+        let status = &transit.coaches().status()[0];
+        assert_eq!(status.state, sim_core::coach::CoachState::Running, "{status:?}");
+        assert!(world.coach_flows()[0].visitors > 0);
+        let mut old = demo_city_with_rules(sim_core::TAXI_RULES - 1);
+        old.set_rules(sim_core::TAXI_RULES - 1);
+        assert_eq!(old.tick().rejects().count(), 0);
+        assert!(old.services().iter().all(|s| !matches!(s.kind, sim_core::ServiceKind::TaxiDepot | sim_core::ServiceKind::BusStation)));
     }
 
     /// Le pâté de test se peuple (les verrous du terrassement s'y vérifient).
@@ -1237,7 +1291,10 @@ mod tests {
         }
         assert_eq!(roads.roundabouts().len(), 1);
         // Centrale, eau et décharge posées.
-        assert_eq!(world.services().len(), 1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len() + 1);
+        assert_eq!(
+            world.services().len(),
+            1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len() + 1 + DEMO_TAXIS.len()
+        );
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.
         let tile = world.config().tile_size_m as f32;

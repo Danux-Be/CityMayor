@@ -136,6 +136,14 @@ pub enum Command {
     SetLine { id: u32, color: u8, buses: u8, fare_cents: u16, articulated: bool },
     /// Supprime une ligne de bus.
     RemoveLine { id: u32 },
+    /// Pose une station de taxis au bord de la rue la plus proche (règles
+    /// 16 et plus) ; elle se retire comme un arrêt (`RemoveBusStop`).
+    BuildTaxiStand { at: Point },
+    /// Prix d'une course de taxi au km (centimes).
+    SetTaxiFare { km_cents: u16 },
+    /// Cars d'une gare routière (identifiant du service) : départs par
+    /// heure (0 : aucun), prix du billet.
+    SetCoaches { station: u32, departures: u8, fare_cents: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

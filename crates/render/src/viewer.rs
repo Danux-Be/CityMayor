@@ -1675,6 +1675,7 @@ fn vehicle_layers() -> (Image, Image) {
         "bus_scolaire",
         "bus",
         "voirie",
+        "autocar",
     );
     const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
         "_masque.jpg",
@@ -1698,6 +1699,7 @@ fn vehicle_layers() -> (Image, Image) {
         "bus_scolaire",
         "bus",
         "voirie",
+        "autocar",
     );
     (
         texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
