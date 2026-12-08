@@ -126,7 +126,7 @@ pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
 pub use world::{
     DEVELOPMENT_RULES, EDUCATION_RULES, FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, PROGRESSION_RULES, RULES,
-    SimConfig, SimEvent, TAXI_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
+    SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};

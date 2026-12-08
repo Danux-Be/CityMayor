@@ -236,6 +236,8 @@ pub struct RoadSegment {
     /// Géométrie imposée (anneau de rond-point) : les poignées des nœuds ne
     /// la recalculent pas.
     pub fixed_curve: bool,
+    /// Rails de tram dans la chaussée (règles 17 et plus).
+    pub tram: bool,
 }
 
 impl RoadSegment {
@@ -429,6 +431,19 @@ impl RoadNetwork {
         }
     }
 
+    /// Pose ou retire les rails de tram d'un segment.
+    pub fn set_tram(&mut self, id: SegmentId, tram: bool) {
+        if let Some(Some(seg)) = self.segments.get_mut(id.index()) {
+            seg.tram = tram;
+        }
+    }
+
+    /// Longueur totale des rails de tram (m).
+    #[must_use]
+    pub fn tram_track_m(&self) -> Fixed {
+        self.segments().filter(|(_, s)| s.tram).fold(Fixed::ZERO, |sum, (_, s)| sum + s.length_m)
+    }
+
     /// Plus proche ouverture à venir après `now` (chantiers en cours).
     #[must_use]
     pub fn next_opening(&self, now: Tick) -> Option<Tick> {
@@ -536,6 +551,7 @@ impl RoadNetwork {
         for (a, b, curve) in [(seg.a, node, left), (node, seg.b, right)] {
             let piece = self.connect_curve(a, b, seg.spec, curve)?;
             self.set_opens_at(piece, seg.opens_at);
+            self.set_tram(piece, seg.tram);
         }
         Ok(node)
     }
@@ -700,7 +716,7 @@ impl RoadNetwork {
         }
         let length_m = curve.length();
         let id = SegmentId::new(self.segments.len() as u32);
-        self.segments.push(Some(RoadSegment { a, b, spec, curve, length_m, opens_at: Tick::ZERO, fixed_curve: false }));
+        self.segments.push(Some(RoadSegment { a, b, spec, curve, length_m, opens_at: Tick::ZERO, fixed_curve: false, tram: false }));
         self.live_segments += 1;
         self.pair_index.insert(pair_key(a, b), id);
         self.adjacency_stale = true;
@@ -889,6 +905,20 @@ mod tests {
         n.connect(a, b, RoadSpec::TWO_WAY).unwrap();
         n.connect(b, c, RoadSpec::TWO_WAY).unwrap();
         (n, a, b, c)
+    }
+
+    #[test]
+    fn a_split_keeps_the_tram_tracks() {
+        let mut n = RoadNetwork::default();
+        let a = n.add_node(Point::new(Fixed::ZERO, Fixed::ZERO));
+        let b = n.add_node(Point::new(Fixed::from_int(100), Fixed::ZERO));
+        let seg = n.connect(a, b, RoadSpec::TWO_WAY).unwrap();
+        assert!(!n.segment(seg).unwrap().tram);
+        n.set_tram(seg, true);
+        assert!((n.tram_track_m() - Fixed::from_int(100)).abs() < Fixed::from_ratio(1, 100));
+        n.split_segment(seg, Fixed::from_ratio(1, 2)).unwrap();
+        assert_eq!(n.segments().filter(|(_, s)| s.tram).count(), 2);
+        assert!((n.tram_track_m() - Fixed::from_int(100)).abs() < Fixed::from_ratio(1, 100));
     }
 
     #[test]

@@ -335,6 +335,15 @@ pub enum SimEvent {
     CoachesChanged {
         station: u32,
     },
+    TramTracksChanged {
+        segment: SegmentId,
+        on: bool,
+        cost_cents: i64,
+    },
+    TramStopBuilt {
+        id: u32,
+        cost_cents: i64,
+    },
 }
 
 /// Ce qu'un tick a produit. `tick` est le tick **exécuté** (pas le suivant).
@@ -505,7 +514,9 @@ pub struct World {
 ///     billets et entretien au budget ; amélioration « bus articulés ».
 /// 16. Taxis et cars : stations et dépôts de taxis, centrale ; cars des
 ///     gares routières vers l'extérieur ; visiteurs pour le commerce.
-pub const RULES: u32 = 16;
+/// 17. Tram : rails posés sur les rues, avenues et boulevards, arrêts et
+///     lignes de tram, rames des dépôts de tram.
+pub const RULES: u32 = 17;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -546,6 +557,9 @@ pub const TRANSIT_RULES: u32 = 15;
 
 /// Première version des règles où les taxis et les cars comptent.
 pub const TAXI_RULES: u32 = 16;
+
+/// Première version des règles où les trams comptent.
+pub const TRAM_RULES: u32 = 17;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -836,10 +850,16 @@ impl World {
             power_purchases_cents: price(bought_kw, crate::transmission::IMPORT_CENTS_PER_MW_MONTH),
             skilled_bonus_permille: if self.education_on() { self.education.skilled_bonus_permille() } else { 0 },
             transit_fares_cents,
-            transit_upkeep_cents: transit_upkeep_cents + taxi_upkeep_cents,
+            transit_upkeep_cents: transit_upkeep_cents + taxi_upkeep_cents + if self.trams_on() { self.tram_upkeep_cents() } else { 0 },
             taxi_fares_cents,
             coach_fares_cents,
         }
+    }
+
+    /// Entretien mensuel des trams : dépôts, rames, arrêts, rails (centimes).
+    fn tram_upkeep_cents(&self) -> i64 {
+        let depots = self.services.iter().filter(|s| s.kind == ServiceKind::TramDepot).count() as u32;
+        self.transit.tram_upkeep_cents(depots, self.roads.tram_track_m())
     }
 
     /// Taxis et cars pour un mois (centimes) : courses (aller et retour de
@@ -879,7 +899,7 @@ impl World {
             .collect();
         let tile = Fixed::from_int(self.config.tile_size_m);
         let map_m = (tile * Fixed::from_int(self.zoning.width() as i32), tile * Fixed::from_int(self.zoning.height() as i32));
-        Some(crate::transit::TaxiInputs { dispatch: self.upgraded(crate::progression::Upgrade::TaxiDispatch), stations, map_m })
+        Some(crate::transit::TaxiInputs { dispatch: self.upgraded(crate::progression::Upgrade::TaxiDispatch), stations, map_m, trams: self.trams_on() })
     }
 
     /// Billets et entretien des bus pour un mois (centimes) : chaque
@@ -1201,6 +1221,8 @@ impl World {
                     }
                 }
                 Command::BuildTaxiStand { at } => self.build_taxi_stand(at),
+                Command::LayTramTracks { segment, on } => self.lay_tram_tracks(segment, on),
+                Command::BuildTramStop { at } => self.build_tram_stop(at),
                 Command::SetTaxiFare { km_cents } => {
                     if self.taxis_on() {
                         self.transit.set_taxi_km_cents(km_cents);
@@ -1632,6 +1654,7 @@ impl World {
             Command::BuildBusStop { .. } | Command::CreateLine { .. } => Feature::BusLines.milestone(),
             Command::BuildTaxiStand { .. } | Command::SetTaxiFare { .. } => Feature::TaxiStands.milestone(),
             Command::SetCoaches { .. } => Feature::CoachLines.milestone(),
+            Command::LayTramTracks { .. } | Command::BuildTramStop { .. } => Feature::TramLines.milestone(),
             _ => 0,
         };
         (!self.progression.reached(needed)).then_some(needed)
@@ -1668,6 +1691,89 @@ impl World {
     #[must_use]
     pub fn taxis_on(&self) -> bool {
         self.rules >= TAXI_RULES
+    }
+
+    /// Les trams comptent-ils (règles [`TRAM_RULES`] et plus) ?
+    #[must_use]
+    pub fn trams_on(&self) -> bool {
+        self.rules >= TRAM_RULES
+    }
+
+    /// Coût de la pose des rails sur un segment, ou pourquoi c'est refusé.
+    ///
+    /// # Errors
+    /// Règles d'avant le tram, segment inconnu, autoroute, chemin ou anneau
+    /// de rond-point, fonds insuffisants.
+    pub fn plan_tram_tracks(&self, segment: SegmentId) -> Result<i64, crate::transit::TransitError> {
+        use crate::transit::TransitError;
+        if !self.trams_on() {
+            return Err(TransitError::Unavailable);
+        }
+        let seg = self.roads.segment(segment).ok_or(TransitError::NoRoad)?;
+        if !matches!(seg.spec.class, RoadClass::Street | RoadClass::Avenue | RoadClass::Boulevard) || self.roads.is_ring_segment(segment) {
+            return Err(TransitError::TrackRoad);
+        }
+        if seg.tram {
+            return Ok(0);
+        }
+        let cost = i64::from(seg.length_m.ceil_to_int().max(1)) * crate::transit::TRACK_CENTS_PER_M;
+        if cost > self.treasury.funds_cents {
+            return Err(TransitError::InsufficientFunds);
+        }
+        Ok(cost)
+    }
+
+    fn lay_tram_tracks(&mut self, segment: SegmentId, on: bool) {
+        let cost = if on {
+            match self.plan_tram_tracks(segment) {
+                Ok(cost) => cost,
+                Err(error) => return self.reject_transit(error),
+            }
+        } else if !self.trams_on() || self.roads.segment(segment).is_none() {
+            return self.reject_transit(crate::transit::TransitError::NoRoad);
+        } else {
+            0
+        };
+        self.roads.set_tram(segment, on);
+        self.transit.mark_dirty();
+        self.treasury.pay_works(cost);
+        self.events.push(SimEvent::TramTracksChanged { segment, on, cost_cents: cost });
+    }
+
+    /// Où irait un arrêt de tram posé près de `at`, sans le poser.
+    ///
+    /// # Errors
+    /// Voir [`crate::transit::TransitError`].
+    pub fn plan_tram_stop(&self, at: Point) -> Result<crate::transit::StopPlace, crate::transit::TransitError> {
+        use crate::transit::TransitError;
+        if !self.trams_on() {
+            return Err(TransitError::Unavailable);
+        }
+        let place = self.transit.plan_stop_of(&self.roads, at, true)?;
+        if !self.owns_point(place.curb) {
+            return Err(TransitError::NotOwned);
+        }
+        if crate::transit::TRAM_STOP_COST_CENTS > self.treasury.funds_cents {
+            return Err(TransitError::InsufficientFunds);
+        }
+        Ok(place)
+    }
+
+    fn build_tram_stop(&mut self, at: Point) {
+        self.roads.ensure_topology();
+        if self.trams_on() {
+            let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
+            let taxis = self.taxi_inputs();
+            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref());
+        }
+        match self.plan_tram_stop(at) {
+            Ok(place) => {
+                let id = self.transit.add_stop(&self.roads, place, crate::transit::StopKind::Tram);
+                self.treasury.pay_works(crate::transit::TRAM_STOP_COST_CENTS);
+                self.events.push(SimEvent::TramStopBuilt { id, cost_cents: crate::transit::TRAM_STOP_COST_CENTS });
+            }
+            Err(error) => self.reject_transit(error),
+        }
     }
 
     /// Où irait une station de taxis posée près de `at`, sans la poser.
@@ -4326,6 +4432,150 @@ mod tests {
             town.queue(Command::BuildTaxiStand { at: tile_point(24, 11) });
             live(&mut town, 1_500);
             (town.snapshot(), town.traffic().taxi_trips(), town.traffic().taxi_fares_cents(), town.budget_estimate())
+        };
+        assert_eq!(run(), run());
+    }
+
+    /// Ville des bus avec un dépôt de tram, et ses quatre rues.
+    fn tram_town(rules: u32) -> (World, Vec<SegmentId>) {
+        let mut town = bus_town(rules);
+        town.queue(Command::BuildService { kind: ServiceKind::TramDepot, at: tile_point(140, 40) });
+        town.tick();
+        if rules >= TRAM_RULES {
+            assert!(town.services().iter().any(|s| s.kind == ServiceKind::TramDepot), "dépôt de tram non posé");
+        }
+        let streets = town.roads().segments().map(|(id, _)| id).collect();
+        (town, streets)
+    }
+
+    #[test]
+    fn trams_run_on_their_tracks_and_carry_more_than_buses() {
+        use crate::transit::{
+            LineState, StopKind, TRACK_CENTS_PER_M, TRACK_UPKEEP_CENTS_PER_KM, TRAM_DEPOT_UPKEEP_CENTS, TRAM_SEATS, TRAM_STOP_COST_CENTS,
+            TRAM_STOP_UPKEEP_CENTS, TRAM_UPKEEP_CENTS, TRAMS_PER_DEPOT, TransitError,
+        };
+        let (mut cars, _) = tram_town(RULES);
+        let (mut town, streets) = tram_town(RULES);
+        assert_eq!(streets.len(), 4);
+        // Pas de rails, pas d'arrêt de tram.
+        assert_eq!(rejects(&mut town, Command::BuildTramStop { at: tile_point(24, 11) }), [CommandError::Transit(TransitError::NoTracks)]);
+        let funds = town.treasury().funds_cents;
+        let mut cost = 0;
+        for segment in &streets {
+            cost += i64::from(town.roads().segment(*segment).unwrap().length_m.ceil_to_int()) * TRACK_CENTS_PER_M;
+            assert!(rejects(&mut town, Command::LayTramTracks { segment: *segment, on: true }).is_empty());
+        }
+        assert_eq!(town.treasury().funds_cents, funds - cost, "les rails se paient au mètre");
+        for x in [24, 172] {
+            let errors = rejects(&mut town, Command::BuildTramStop { at: tile_point(x, 11) });
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+        assert_eq!(town.treasury().funds_cents, funds - cost - 2 * TRAM_STOP_COST_CENTS);
+        let ids: Vec<u32> = town.transit().unwrap().stops().iter().map(|s| s.id).collect();
+        assert!(town.transit().unwrap().stops().iter().all(|s| s.kind == StopKind::Tram));
+        assert!(rejects(&mut town, Command::CreateLine { stops: vec![ids[0], ids[1], ids[0]] }).is_empty());
+        let transit = town.transit().unwrap();
+        let (line, status) = (&transit.lines()[0], transit.status(0).unwrap());
+        assert!(line.tram);
+        assert_eq!((status.state, status.running), (LineState::Running, 3));
+        assert_eq!(transit.running_trams(), (3, TRAMS_PER_DEPOT));
+        let cycle = status.route.as_ref().unwrap().cycle_ms();
+        assert_eq!(u64::from(status.capacity), 3 * u64::from(TRAM_SEATS) * 3_600_000 / cycle);
+        // Des actifs prennent le tram.
+        live(&mut town, 1_500);
+        live(&mut cars, 1_500);
+        let (_, drive, ride) = rush(&town);
+        let (_, drive0, ride0) = rush(&cars);
+        eprintln!("tram : {ride} voyageurs, {drive} voitures contre {drive0}");
+        assert!(ride0 == 0 && ride > 0 && drive < drive0);
+        // Entretien : dépôt de bus (sans ligne), dépôt de tram, rames, arrêts, rails.
+        let budget = town.budget_estimate();
+        let track_m = i64::from(town.roads().tram_track_m().floor_to_int());
+        let trams = TRAM_DEPOT_UPKEEP_CENTS + 3 * TRAM_UPKEEP_CENTS + 2 * TRAM_STOP_UPKEEP_CENTS + track_m * TRACK_UPKEEP_CENTS_PER_KM / 1_000;
+        assert_eq!(budget.transit_upkeep_cents, crate::transit::DEPOT_UPKEEP_CENTS + trams);
+        assert_eq!(cars.budget_estimate().transit_upkeep_cents, crate::transit::DEPOT_UPKEEP_CENTS + TRAM_DEPOT_UPKEEP_CENTS);
+        assert!(budget.transit_fares_cents > 0);
+        // Sans rails sur une rue du tour, la ligne ne passe plus.
+        let east = streets
+            .iter()
+            .copied()
+            .find(|s| town.roads().segment(*s).is_some_and(|seg| seg.curve.p0.x == seg.curve.p1.x && seg.curve.p0.x > Fixed::from_int(1_000)))
+            .unwrap();
+        assert!(rejects(&mut town, Command::LayTramTracks { segment: east, on: false }).is_empty());
+        town.tick();
+        assert!(matches!(town.transit().unwrap().status(0).unwrap().state, LineState::Unreachable(_)));
+    }
+
+    #[test]
+    fn tram_commands_say_why_they_fail() {
+        use crate::transit::TransitError;
+        let (mut town, streets) = tram_town(RULES);
+        let transit = |e| [CommandError::Transit(e)];
+        assert_eq!(rejects(&mut town, Command::LayTramTracks { segment: SegmentId::new(99), on: true }), transit(TransitError::NoRoad));
+        assert!(rejects(&mut town, Command::LayTramTracks { segment: streets[0], on: true }).is_empty());
+        // Poser deux fois ne coûte rien de plus.
+        let funds = town.treasury().funds_cents;
+        assert!(rejects(&mut town, Command::LayTramTracks { segment: streets[0], on: true }).is_empty());
+        assert_eq!(town.treasury().funds_cents, funds);
+        assert!(rejects(&mut town, Command::BuildTramStop { at: tile_point(24, 11) }).is_empty());
+        assert!(rejects(&mut town, Command::BuildBusStop { at: tile_point(172, 11) }).is_empty());
+        let ids: Vec<u32> = town.transit().unwrap().stops().iter().map(|s| s.id).collect();
+        assert_eq!(rejects(&mut town, Command::CreateLine { stops: ids }), transit(TransitError::MixedStops));
+        // Sans dépôt de tram, pas de rame.
+        let (mut bare, streets) = tram_town(RULES);
+        let depot = bare.services().iter().find(|s| s.kind == ServiceKind::TramDepot).unwrap().id;
+        bare.queue(Command::RemoveService { id: depot });
+        for segment in streets {
+            bare.queue(Command::LayTramTracks { segment, on: true });
+        }
+        bare.tick();
+        for x in [24, 172] {
+            assert!(rejects(&mut bare, Command::BuildTramStop { at: tile_point(x, 11) }).is_empty());
+        }
+        let ids: Vec<u32> = bare.transit().unwrap().stops().iter().map(|s| s.id).collect();
+        assert!(rejects(&mut bare, Command::CreateLine { stops: ids }).is_empty());
+        assert_eq!(bare.transit().unwrap().status(0).unwrap().state, crate::transit::LineState::NoBuses);
+        // Le tram vient avec le palier du dépôt de tram.
+        let town = progressing_town();
+        let stop = Command::BuildTramStop { at: tile_point(4, 4) };
+        assert_eq!(town.locked(&stop), Some(crate::progression::Feature::TramLines.milestone()));
+        assert_eq!(crate::progression::Feature::TramLines.milestone(), ServiceKind::TramDepot.milestone());
+    }
+
+    #[test]
+    fn taxi_games_ignore_trams() {
+        use crate::transit::TransitError;
+        let (mut old, streets) = tram_town(TRAM_RULES - 1);
+        let (mut twin, _) = tram_town(TRAM_RULES - 1);
+        for command in [Command::LayTramTracks { segment: streets[0], on: true }, Command::BuildTramStop { at: tile_point(24, 11) }] {
+            assert_eq!(rejects(&mut old, command), [CommandError::Transit(TransitError::Unavailable)]);
+        }
+        live(&mut old, 1_000);
+        live(&mut twin, 1_002);
+        assert_eq!(old.snapshot(), twin.snapshot());
+        assert!(old.roads().segments().all(|(_, s)| !s.tram));
+        assert_eq!(old.transit().unwrap().running_trams(), (0, 0));
+        assert_eq!(old.budget_estimate().transit_upkeep_cents, crate::transit::DEPOT_UPKEEP_CENTS);
+        assert!(
+            !crate::progression::unlocks_under(ServiceKind::TramDepot.milestone(), TRAM_RULES - 1).features.contains(&crate::progression::Feature::TramLines)
+        );
+    }
+
+    #[test]
+    fn trams_are_deterministic() {
+        let run = || {
+            let (mut town, streets) = tram_town(RULES);
+            for segment in streets {
+                town.queue(Command::LayTramTracks { segment, on: true });
+            }
+            town.tick();
+            for x in [24, 172] {
+                town.queue(Command::BuildTramStop { at: tile_point(x, 11) });
+            }
+            town.tick();
+            town.queue(Command::CreateLine { stops: vec![0, 1] });
+            live(&mut town, 1_500);
+            (town.snapshot(), rush(&town), town.budget_estimate())
         };
         assert_eq!(run(), run());
     }
