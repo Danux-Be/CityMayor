@@ -364,6 +364,84 @@ Rails sur les rues, arrêts de tram, lignes et rames articulées. Code :
   des carrefours ; sur les rues de 2 m de trottoir, l'abri de tram déborde ;
   la caisse d'une rame est un rectangle droit pour les collisions.
 
+## Lot T4 : rail (fait, règles 18)
+
+Voies ferrées, gares, trains de ville et trains de l'extérieur. Code :
+`sim-core/src/rail.rs` (graphe des voies, intercités), `sim-core/src/world.rs`
+(commandes, plan de pose, quais des gares), `sim-core/src/transit.rs`
+(lignes de train), `render/src/roads/railway.rs` (voies, ouvrages,
+caténaire, barrières), `render/src/trains.rs` (trains animés),
+`ui/src/tools.rs` (outil Voie ferrée), `render/src/hud/transit.rs` (fiches).
+
+- **Voies** (`Command::BuildRail { from, via, to, elevated }`) : une voie
+  double en courbe de Bézier, sur un graphe à part des routes. Un bout
+  s'accroche à un bout de voie (12 m), coupe une voie du même niveau qu'il
+  touche (aiguillage), ou se pose sur un point neuf, ramené sur le bord de
+  la carte s'il en est proche (raccordement à l'extérieur). Au sol :
+  60 $ par mètre et 500 $ par km et par mois ; en **viaduc** (9 m) :
+  200 $ par mètre et 1 500 $ par km et par mois. Les voies du même niveau
+  qui se croisent partagent un nœud ; le relief donne les **ponts** et les
+  **tranchées** par le profil en long des routes. Les bâtiments sous la
+  voie sont démolis et leurs tuiles dézonées ; un service sur le tracé
+  refuse la pose. Les parcelles ne poussent plus sur les voies.
+- **Passages à niveau** : une voie au sol qui croise une route (pas une
+  autoroute : « viaduct only ») crée un passage à niveau ; la voie descend
+  au niveau de la chaussée, les barrières se ferment quand un train est à
+  moins de 260 m et les voitures attendent.
+- **Aiguillages** : un itinéraire ne tourne pas de plus de 50° d'un tronçon
+  à l'autre ; un train ne fait demi-tour qu'en gare.
+- **Gares** : la gare pose sa voie à quai (deux voies, 31 m derrière la
+  façade, qui dépassent de 14 m de chaque côté pour s'y raccorder) et ses
+  quais (`StopKind::Train`) ; démolir la gare retire sa voie. Chaque gare
+  apporte 4 trains de ville.
+- **Lignes de train** : l'outil de ligne, commencé sur une gare, ne prend
+  que des gares ; le train roule sur les voies (100 km/h, 45 s en gare),
+  rebrousse chemin aux terminus, porte 400 voyageurs et coûte 3 000 $ par
+  mois en service ; billet par défaut 3 $.
+- **Trains de l'extérieur** : chaque gare reliée par les voies au bord de
+  la carte envoie des intercités (3 rames de 600 places, 120 km/h, de 1 à
+  6 départs par heure, billet de 0 à 100 $, 30 $ par défaut, 5 000 $ par
+  mois et par rame en service) ; ils emmènent des habitants et amènent des
+  visiteurs qui soutiennent le commerce, comme les cars. Sans voie vers le
+  bord : « no track to the outside ».
+- **Progression** : voies, gares et lignes s'ouvrent avec la gare
+  (`Feature::Railways`).
+- **Règles 18** : tout ce qui précède. Sous les règles 17, ces commandes
+  sont refusées et les parties se rejouent à l'identique (testé : démo aux
+  règles 17, partie sans voies).
+- **Interface** : outils Voie ferrée et Viaduc dans le menu Transports (un
+  clic au départ, un à l'arrivée, puis la voie continue en courbe douce
+  dans son axe ; fantôme vert ou rouge, longueur, coût, passages à niveau,
+  raison d'un refus) ; la démolition retire une voie au clic (pas la voie
+  à quai). Le panneau des lignes a une ligne Trains et une ligne Trains
+  intercités ; la fiche de la gare donne les trains, les km de voie, le
+  service intercité et ses réglages (départs, billet) ; budget : billets de
+  train.
+- **Rendu** : ballast, traverses, rails, mâts et fil de contact tous les
+  55 m ; viaducs et ponts par les ouvrages des routes ; barrières rouges et
+  blanches aux passages à niveau. **Trains** modélisés dans Blender
+  (`tools/blender/make_train.py` : motrice, voiture, et la motrice
+  carénée bordeaux de l'intercité ; bogies, portes, pantographe) : quatre
+  voitures en ville, cinq pour l'intercité, placés d'après l'horaire de la
+  simulation (accélération, freinage, arrêts en gare). Les voies de la
+  halle de la gare sont alignées sur la voie à quai de la simulation.
+- **Démo** : au sud de la ville, une voie d'un bord à l'autre de la carte,
+  deux gares, un passage à niveau sur la route du sud, un viaduc de 640 m
+  au-dessus de la vallée et du fleuve, une ligne entre les deux gares.
+- **Au passage** : moins d'arbres (la forêt est plantée à 48 % de sa
+  densité au lieu de 92 %) et plus d'arbres dans les trottoirs ni en
+  accotement des terrains desservis ; seuls les terre-pleins des
+  boulevards restent plantés (une rue plantée pourra devenir une variante
+  de route). Les arbres s'écartent des voies.
+- Captures : `CITYMAYOR_RAIL=1` (vues `gare-N`, `gare-quais-N`,
+  `passage-niveau-0`, `viaduc`, `voie`, `train-0..2`, `intercite-0..1` qui
+  suivent un train), `CITYMAYOR_PANEL=station|train-line`,
+  `CITYMAYOR_TOOL=rail|viaduct`.
+- **Pas encore** : tunnels creusés par l'outil, voies de tram à part
+  (les rails de tram restent sur les rues), signaux et cantons (les trains
+  d'une même voie ne s'évitent pas), voies uniques, gares de passage à
+  plus de deux voies.
+
 ## Points d'attention
 
 - **Coût par tick** : le choix du mode et la charge des lignes se calculent

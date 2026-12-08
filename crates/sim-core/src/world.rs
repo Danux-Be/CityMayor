@@ -344,6 +344,39 @@ pub enum SimEvent {
         id: u32,
         cost_cents: i64,
     },
+    RailBuilt {
+        length_m: Fixed,
+        elevated: bool,
+        cost_cents: i64,
+        /// Bâtiments démolis sous la voie.
+        demolished: u32,
+    },
+    RailRemoved {
+        length_m: Fixed,
+    },
+    TrainsChanged {
+        station: u32,
+    },
+}
+
+/// Bout d'une pose de voie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RailEnd {
+    Node(u32),
+    /// Sur un tronçon, coupé au paramètre donné.
+    Split(u32, Fixed, Point),
+    New(Point),
+}
+
+/// Ce que donnerait une pose de voie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RailPlan {
+    pub curve: BezierCubic,
+    pub length_m: Fixed,
+    pub cost_cents: i64,
+    /// Passages à niveau créés.
+    pub crossings: u32,
+    pub elevated: bool,
 }
 
 /// Ce qu'un tick a produit. `tick` est le tick **exécuté** (pas le suivant).
@@ -471,6 +504,9 @@ pub struct World {
     pollution: crate::pollution::Pollution,
     /// Arrêts et lignes de bus (règles [`TRANSIT_RULES`] et plus).
     transit: crate::transit::Transit,
+    /// Voies ferrées et trains de l'extérieur (règles 18 et plus).
+    rails: crate::rail::RailNetwork,
+    intercity: crate::rail::Intercity,
 }
 
 /// Version des règles de la simulation. À augmenter quand une commande
@@ -516,7 +552,9 @@ pub struct World {
 ///     gares routières vers l'extérieur ; visiteurs pour le commerce.
 /// 17. Tram : rails posés sur les rues, avenues et boulevards, arrêts et
 ///     lignes de tram, rames des dépôts de tram.
-pub const RULES: u32 = 17;
+/// 18. Train : voies ferrées au sol ou en viaduc, aiguillages, passages à
+///     niveau ; gares, lignes de train de ville, trains de l'extérieur.
+pub const RULES: u32 = 18;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -560,6 +598,9 @@ pub const TAXI_RULES: u32 = 16;
 
 /// Première version des règles où les trams comptent.
 pub const TRAM_RULES: u32 = 17;
+
+/// Première version des règles où les trains comptent.
+pub const RAIL_RULES: u32 = 18;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -649,6 +690,8 @@ impl World {
             progression: crate::progression::Progression::default(),
             pollution: crate::pollution::Pollution::default(),
             transit: crate::transit::Transit::default(),
+            rails: crate::rail::RailNetwork::default(),
+            intercity: crate::rail::Intercity::default(),
         }
     }
 
@@ -839,6 +882,7 @@ impl World {
         let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep + fire_upkeep + education_upkeep;
         let (transit_fares_cents, transit_upkeep_cents) = if self.transit_on() { self.transit_month_cents() } else { (0, 0) };
         let (taxi_fares_cents, coach_fares_cents, taxi_upkeep_cents) = if self.taxis_on() { self.taxi_month_cents() } else { (0, 0, 0) };
+        let (train_fares_cents, rail_upkeep_cents) = if self.rails_on() { self.rail_month_cents() } else { (0, 0) };
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -850,9 +894,10 @@ impl World {
             power_purchases_cents: price(bought_kw, crate::transmission::IMPORT_CENTS_PER_MW_MONTH),
             skilled_bonus_permille: if self.education_on() { self.education.skilled_bonus_permille() } else { 0 },
             transit_fares_cents,
-            transit_upkeep_cents: transit_upkeep_cents + taxi_upkeep_cents + if self.trams_on() { self.tram_upkeep_cents() } else { 0 },
+            transit_upkeep_cents: transit_upkeep_cents + taxi_upkeep_cents + rail_upkeep_cents + if self.trams_on() { self.tram_upkeep_cents() } else { 0 },
             taxi_fares_cents,
             coach_fares_cents,
+            train_fares_cents,
         }
     }
 
@@ -1050,7 +1095,12 @@ impl World {
             self.roads.ensure_topology();
             let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             let taxis = self.taxi_inputs();
-            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref());
+            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref(), (self.rules >= RAIL_RULES).then_some(&self.rails));
+        }
+        if self.rails_on() {
+            let stations: Vec<u32> = self.services.iter().filter(|s| s.kind == ServiceKind::TrainStation).map(|s| s.id).collect();
+            let map_m = self.map_m();
+            self.intercity.refresh(&self.rails, &stations, map_m);
         }
 
         let land_value_budget = self.config.land_value_budget_per_tick;
@@ -1095,7 +1145,7 @@ impl World {
         let mut demand = demand::compute(&self.census, &self.config.demand);
         if self.taxis_on() {
             // Les visiteurs venus en car achètent dans les commerces.
-            let visitors: u32 = self.coach_flows().iter().map(|f| f.visitors).sum();
+            let visitors: u32 = self.coach_flows().iter().map(|f| f.visitors).sum::<u32>() + self.train_flows().iter().map(|f| f.visitors).sum::<u32>();
             let bonus = crate::coach::Coaches::visitor_bonus_permille(visitors, self.census.population);
             demand.commercial = (demand.commercial + Fixed::from_permille(bonus as u16)).clamp01();
         }
@@ -1223,6 +1273,9 @@ impl World {
                 Command::BuildTaxiStand { at } => self.build_taxi_stand(at),
                 Command::LayTramTracks { at, on } => self.lay_tram_tracks(at, on),
                 Command::BuildTramStop { at } => self.build_tram_stop(at),
+                Command::BuildRail { from, via, to, elevated } => self.build_rail(from, via, to, elevated),
+                Command::RemoveRail { at } => self.remove_rail(at),
+                Command::SetTrains { station, departures, fare_cents } => self.set_trains(station, departures, fare_cents),
                 Command::SetTaxiFare { km_cents } => {
                     if self.taxis_on() {
                         self.transit.set_taxi_km_cents(km_cents);
@@ -1655,6 +1708,7 @@ impl World {
             Command::BuildTaxiStand { .. } | Command::SetTaxiFare { .. } => Feature::TaxiStands.milestone(),
             Command::SetCoaches { .. } => Feature::CoachLines.milestone(),
             Command::LayTramTracks { .. } | Command::BuildTramStop { .. } => Feature::TramLines.milestone(),
+            Command::BuildRail { .. } | Command::RemoveRail { .. } | Command::SetTrains { .. } => Feature::Railways.milestone(),
             _ => 0,
         };
         (!self.progression.reached(needed)).then_some(needed)
@@ -1781,7 +1835,7 @@ impl World {
         if self.trams_on() {
             let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             let taxis = self.taxi_inputs();
-            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref());
+            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref(), (self.rules >= RAIL_RULES).then_some(&self.rails));
         }
         match self.plan_tram_stop(at) {
             Ok(place) => {
@@ -1817,7 +1871,7 @@ impl World {
         if self.taxis_on() {
             let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             let taxis = self.taxi_inputs();
-            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref());
+            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref(), (self.rules >= RAIL_RULES).then_some(&self.rails));
         }
         match self.plan_taxi_stand(at) {
             Ok(place) => {
@@ -1858,13 +1912,306 @@ impl World {
         self.events.push(SimEvent::CommandRejected { error: CommandError::Transit(error) });
     }
 
+    // ------------------------------------------------------------ train
+
+    /// Les trains comptent-ils (règles [`RAIL_RULES`] et plus) ?
+    #[must_use]
+    pub fn rails_on(&self) -> bool {
+        self.rules >= RAIL_RULES
+    }
+
+    /// Voies ferrées (règles [`RAIL_RULES`] et plus).
+    #[must_use]
+    pub fn rails(&self) -> Option<&crate::rail::RailNetwork> {
+        self.rails_on().then_some(&self.rails)
+    }
+
+    /// Trains de l'extérieur des gares (règles [`RAIL_RULES`] et plus).
+    #[must_use]
+    pub fn intercity(&self) -> Option<&crate::rail::Intercity> {
+        self.rails_on().then_some(&self.intercity)
+    }
+
+    /// Passages à niveau entre voies au sol et routes.
+    #[must_use]
+    pub fn level_crossings(&self) -> Vec<crate::rail::LevelCrossing> {
+        if !self.rails_on() {
+            return Vec::new();
+        }
+        self.rails.level_crossings(&self.roads)
+    }
+
+    /// Voyageurs par jour des gares de train.
+    #[must_use]
+    pub fn train_flows(&self) -> Vec<crate::rail::TrainFlow> {
+        if !self.rails_on() {
+            return Vec::new();
+        }
+        self.intercity.flows(self.census.population, self.census.commercial_jobs)
+    }
+
+    fn map_m(&self) -> (Fixed, Fixed) {
+        let tile = self.config.tile_size_m;
+        (Fixed::from_int(self.zoning.width() as i32 * tile), Fixed::from_int(self.zoning.height() as i32 * tile))
+    }
+
+    /// Courbe d'une pose de `from` à `to` tirée vers `via` (droite si `via`
+    /// est au milieu).
+    #[must_use]
+    pub fn rail_curve(from: Point, via: Point, to: Point) -> BezierCubic {
+        let mid = Point::new((from.x + to.x).mul(Fixed::HALF), (from.y + to.y).mul(Fixed::HALF));
+        if via.distance(mid) < Fixed::ONE {
+            return BezierCubic::straight(from, to);
+        }
+        let k = Fixed::from_ratio(2, 3);
+        let pull = |p: Point| Point::new(p.x + (via.x - p.x).mul(k), p.y + (via.y - p.y).mul(k));
+        BezierCubic { p0: from, c0: pull(from), c1: pull(to), p1: to }
+    }
+
+    /// Où accroche un bout de voie : un nœud existant, une voie du même
+    /// niveau (coupée), sinon un point neuf (ramené sur le bord de la carte
+    /// s'il en est proche).
+    fn rail_end(&self, p: Point, elevated: bool) -> RailEnd {
+        let snap = Fixed::from_int(crate::rail::SNAP_M);
+        if let Some(n) = self.rails.nearest_node(p, snap, |_| true) {
+            return RailEnd::Node(n);
+        }
+        if let Some((seg, t, _)) = self.rails.nearest(p, snap, |s| s.elevated == elevated) {
+            if let Some(s) = self.rails.segment(seg) {
+                return RailEnd::Split(seg, t, s.curve.eval(t));
+            }
+        }
+        RailEnd::New(crate::transmission::to_edge(p, self.map_m()))
+    }
+
+    fn rail_end_pos(&self, end: RailEnd) -> Point {
+        match end {
+            RailEnd::Node(n) => self.rails.node(n).map_or(Point::default(), |n| n.pos),
+            RailEnd::Split(_, _, p) | RailEnd::New(p) => p,
+        }
+    }
+
+    /// Ce que donnerait une pose de voie, sans la faire.
+    ///
+    /// # Errors
+    /// Voir [`crate::rail::RailError`].
+    pub fn plan_rail(&self, from: Point, via: Point, to: Point, elevated: bool) -> Result<RailPlan, crate::rail::RailError> {
+        use crate::rail::RailError;
+        if !self.rails_on() {
+            return Err(RailError::Unavailable);
+        }
+        if !self.point_in_bounds(from) || !self.point_in_bounds(to) {
+            return Err(RailError::NotOwned);
+        }
+        let (a, b) = (self.rail_end(from, elevated), self.rail_end(to, elevated));
+        let (pa, pb) = (self.rail_end_pos(a), self.rail_end_pos(b));
+        if pa.distance(pb) < Fixed::from_int(crate::rail::MIN_TRACK_M) || matches!((a, b), (RailEnd::Node(x), RailEnd::Node(y)) if x == y) {
+            return Err(RailError::TooShort);
+        }
+        let shifted = Point::new(via.x + (pa.x + pb.x - from.x - to.x).mul(Fixed::HALF), via.y + (pa.y + pb.y - from.y - to.y).mul(Fixed::HALF));
+        let curve = Self::rail_curve(pa, shifted, pb);
+        let mut samples = Vec::new();
+        curve.sample_into(curve.suggested_steps().max(64), &mut samples);
+        if !samples.iter().all(|p| self.point_in_bounds(*p) && self.owns_point(*p)) {
+            return Err(RailError::NotOwned);
+        }
+        if self.service_in_the_way(&samples, Fixed::from_int(crate::rail::TRACK_REACH_M)) {
+            return Err(RailError::ServiceInTheWay);
+        }
+        let crossings = if elevated {
+            0
+        } else {
+            let found = self.roads.crossings(curve, &[]);
+            if found.iter().any(|(s, _, _)| self.roads.segment(*s).is_some_and(|g| g.spec.class == RoadClass::Highway)) {
+                return Err(RailError::Highway);
+            }
+            found.len() as u32
+        };
+        let length_m = curve.length();
+        let per_m = if elevated { crate::rail::VIADUCT_CENTS_PER_M } else { crate::rail::TRACK_CENTS_PER_M };
+        let cost_cents = i64::from(length_m.ceil_to_int().max(1)) * per_m;
+        if cost_cents > self.treasury.funds_cents {
+            return Err(RailError::InsufficientFunds);
+        }
+        Ok(RailPlan { curve, length_m, cost_cents, crossings, elevated })
+    }
+
+    fn reject_rail(&mut self, error: crate::rail::RailError) {
+        self.events.push(SimEvent::CommandRejected { error: CommandError::Rail(error) });
+    }
+
+    fn build_rail(&mut self, from: Point, via: Point, to: Point, elevated: bool) {
+        let plan = match self.plan_rail(from, via, to, elevated) {
+            Ok(plan) => plan,
+            Err(error) => return self.reject_rail(error),
+        };
+        let node = |world: &mut Self, end: RailEnd| match end {
+            RailEnd::Node(n) => n,
+            RailEnd::Split(seg, t, p) => world.rails.split(seg, t).unwrap_or_else(|| world.rails.add_node(p)),
+            RailEnd::New(p) => world.rails.add_node(p),
+        };
+        let (ea, eb) = (self.rail_end(from, elevated), self.rail_end(to, elevated));
+        let a = node(self, ea);
+        // Le premier bout a pu couper le tronçon visé par le second.
+        let eb = match eb {
+            RailEnd::Split(..) => self.rail_end(self.rail_end_pos(eb), elevated),
+            other => other,
+        };
+        let b = node(self, eb);
+        let curve = plan.curve;
+        // Croisements au même niveau : la voie croisée est coupée, les deux
+        // partagent un nœud (aiguillage ou croisement).
+        let mut cuts: Vec<(Fixed, u32)> = Vec::new();
+        let attach = Fixed::from_int(crate::rail::SNAP_M);
+        for _ in 0..64 {
+            let mut ignore = vec![a, b];
+            ignore.extend(cuts.iter().map(|(_, n)| *n));
+            let next = self.rails.crossings(curve, elevated, &ignore).into_iter().find(|(_, _, t)| {
+                let p = curve.eval(*t);
+                ignore.iter().all(|n| self.rails.node(*n).is_none_or(|q| q.pos.distance(p) > attach))
+            });
+            let Some((seg, t_seg, t_new)) = next else { break };
+            let Some(n) = self.rails.split(seg, t_seg) else { break };
+            cuts.push((t_new, n));
+        }
+        cuts.sort_by_key(|(t, n)| (*t, *n));
+        let mut chain = vec![(Fixed::ZERO, a)];
+        chain.extend(cuts.iter().copied());
+        chain.push((Fixed::ONE, b));
+        let (mut rest, mut done) = (curve, Fixed::ZERO);
+        let straight = curve.is_straight();
+        for w in chain.windows(2) {
+            let ((_, n0), (t1, n1)) = (w[0], w[1]);
+            let piece = if t1 >= Fixed::ONE {
+                rest
+            } else {
+                let (head, tail) = rest.split((t1 - done).div(Fixed::ONE - done));
+                (rest, done) = (tail, t1);
+                head
+            };
+            if n0 != n1 {
+                let piece = if straight { BezierCubic::straight(piece.p0, piece.p1) } else { piece };
+                self.rails.connect(n0, n1, piece, elevated, None);
+            }
+        }
+        let demolished = self.clear_under_rail(curve);
+        self.treasury.pay_works(plan.cost_cents);
+        self.rails_changed();
+        self.events.push(SimEvent::RailBuilt { length_m: plan.length_m, elevated, cost_cents: plan.cost_cents, demolished });
+    }
+
+    /// Démolit les bâtiments sous une voie et dézone leurs tuiles.
+    fn clear_under_rail(&mut self, curve: BezierCubic) -> u32 {
+        let tile = self.config.tile_size_m;
+        let mut line = Vec::new();
+        curve.sample_into(curve.suggested_steps().max(16), &mut line);
+        let reach = Fixed::from_int(crate::rail::TRACK_REACH_M) + Fixed::from_ratio(tile, 2);
+        let (width, height) = (self.zoning.width() as i32, self.zoning.height() as i32);
+        let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+        for p in &line {
+            let (x, y) = (p.x.floor_to_int().div_euclid(tile), p.y.floor_to_int().div_euclid(tile));
+            lo = (lo.0.min(x - 2), lo.1.min(y - 2));
+            hi = (hi.0.max(x + 2), hi.1.max(y + 2));
+        }
+        let mut removed = 0;
+        for y in lo.1.max(0)..=hi.1.min(height - 1) {
+            for x in lo.0.max(0)..=hi.0.min(width - 1) {
+                let center = Point::new(crate::tile_center_in(x, tile), crate::tile_center_in(y, tile));
+                if !line.windows(2).any(|w| crate::lots::distance_to_chord(center, w[0], w[1]) < reach) {
+                    continue;
+                }
+                let Some(id) = self.zoning.grid().tile_at(x as u32, y as u32) else { continue };
+                if let Some(b) = self.buildings.at(id) {
+                    if self.buildings.remove(b).is_some() {
+                        removed += 1;
+                    }
+                }
+                self.zoning.set(id, ZoneType::Unzoned);
+            }
+        }
+        removed
+    }
+
+    /// Les voies ont changé : parcelles, transports, trains à revoir.
+    fn rails_changed(&mut self) {
+        self.road_access_dirty = true;
+        self.growth_candidates_dirty = true;
+        self.transit.mark_dirty();
+    }
+
+    fn remove_rail(&mut self, at: Point) {
+        use crate::rail::RailError;
+        if !self.rails_on() {
+            return self.reject_rail(RailError::Unavailable);
+        }
+        let Some((seg, _, _)) = self.rails.nearest(at, Fixed::from_int(crate::rail::SNAP_M), |_| true) else {
+            return self.reject_rail(RailError::NoTrack);
+        };
+        if self.rails.segment(seg).is_some_and(|s| s.station.is_some()) {
+            return self.reject_rail(RailError::StationTrack);
+        }
+        let length_m = self.rails.remove(seg).map_or(Fixed::ZERO, |s| s.length_m);
+        self.rails_changed();
+        self.events.push(SimEvent::RailRemoved { length_m });
+    }
+
+    /// Voie à quai d'une gare neuve : elle traverse l'emprise derrière le
+    /// bâtiment et dépasse de chaque côté.
+    fn lay_station_track(&mut self, station: u32) {
+        let Some(plot) = self.services.iter().find(|s| s.id == station).map(|s| s.plot) else { return };
+        let depth = plot.half_depth - Fixed::from_int(crate::rail::STATION_TRACK_DEPTH_M);
+        let side = plot.half_width + Fixed::from_int(crate::rail::STATION_STUB_M);
+        let (p, q) = (plot.at(-side, depth), plot.at(side, depth));
+        let snap = Fixed::from_int(crate::rail::SNAP_M);
+        let a = self.rails.nearest_node(p, snap, |_| true).unwrap_or_else(|| self.rails.add_node(p));
+        let b = self.rails.nearest_node(q, snap, |n| n != a).unwrap_or_else(|| self.rails.add_node(q));
+        let (pa, pb) = (self.rails.node(a).map_or(p, |n| n.pos), self.rails.node(b).map_or(q, |n| n.pos));
+        self.rails.connect(a, b, BezierCubic::straight(pa, pb), false, Some(station));
+        self.clear_under_rail(BezierCubic::straight(pa, pb));
+        self.transit.add_train_stop(plot.at(Fixed::ZERO, depth));
+        self.rails_changed();
+    }
+
+    /// Gare démolie : sa voie à quai et son quai disparaissent.
+    fn drop_station_track(&mut self, station: u32, plot: crate::service::Plot) {
+        let tracks: Vec<u32> = self.rails.segments().filter(|(_, s)| s.station == Some(station)).map(|(id, _)| id).collect();
+        for id in tracks {
+            self.rails.remove(id);
+        }
+        let stop = self.transit.stops().iter().find(|s| s.kind == crate::transit::StopKind::Train && plot.contains(s.at, Fixed::ONE)).map(|s| s.id);
+        if let Some(id) = stop {
+            self.transit.remove_stop(id);
+        }
+        self.rails_changed();
+    }
+
+    fn set_trains(&mut self, station: u32, departures: u8, fare_cents: u16) {
+        if !self.rails_on() {
+            return self.reject_rail(crate::rail::RailError::Unavailable);
+        }
+        if !self.services.iter().any(|s| s.id == station && s.kind == ServiceKind::TrainStation) {
+            return self.reject_transit(crate::transit::TransitError::UnknownStation);
+        }
+        self.intercity.set(crate::rail::TrainSettings { station, departures, fare_cents });
+        self.events.push(SimEvent::TrainsChanged { station });
+    }
+
+    /// Billets et entretien des trains pour un mois (centimes) : trains de
+    /// l'extérieur ; voies, trains de ville et rames de l'extérieur.
+    fn rail_month_cents(&self) -> (i64, i64) {
+        let days = self.config.days_per_month as i64;
+        let fares =
+            self.train_flows().iter().map(|f| i64::from(f.outbound + f.visitors) * days * i64::from(self.intercity.settings(f.station).fare_cents)).sum();
+        (fares, self.rails.upkeep_cents() + self.transit.train_upkeep_cents() + self.intercity.upkeep_cents())
+    }
+
     fn build_bus_stop(&mut self, at: Point) {
         // Placement sur le réseau d'aujourd'hui (routes coupées ce tick).
         self.roads.ensure_topology();
         let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
         if self.transit_on() {
             let taxis = self.taxi_inputs();
-            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref());
+            self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis.as_ref(), (self.rules >= RAIL_RULES).then_some(&self.rails));
         }
         match self.plan_bus_stop(at) {
             Ok(place) => {
@@ -2222,8 +2569,12 @@ impl World {
                 if !plan.changes.is_empty() {
                     self.relief_changed(&plan.changes);
                 }
-                self.services.push(Service { id: self.next_service, kind, plot: plan.plot });
+                let id = self.next_service;
+                self.services.push(Service { id, kind, plot: plan.plot });
                 self.next_service += 1;
+                if kind == ServiceKind::TrainStation && self.rails_on() {
+                    self.lay_station_track(id);
+                }
                 self.refresh_service_tiles();
                 // Rien ne pousse plus ici.
                 let covered: Vec<TileId> = self.service_tiles.iter().map(|t| TileId::new(*t)).collect();
@@ -2243,7 +2594,11 @@ impl World {
 
     fn remove_service(&mut self, id: u32) {
         if let Some(i) = self.services.iter().position(|s| s.id == id) {
-            let kind = self.services.remove(i).kind;
+            let service = self.services.remove(i);
+            let kind = service.kind;
+            if kind == ServiceKind::TrainStation && self.rails_on() {
+                self.drop_station_track(service.id, service.plot);
+            }
             self.refresh_service_tiles();
             self.events.push(SimEvent::ServiceRemoved { kind });
         }
@@ -2563,7 +2918,15 @@ impl World {
         }
         let (width, height) = (self.zoning.width(), self.zoning.height());
         self.road_access = self.roads.rasterize_access(width, height, self.config.road_access_radius_tiles, self.config.tile_size_m, self.tick);
-        self.lots = crate::lots::LotLayer::build(&self.roads, width, height, self.config.tile_size_m);
+        let mut rails = Vec::new();
+        if self.rails_on() {
+            let (reach, mut line) = (Fixed::from_int(crate::rail::TRACK_REACH_M), Vec::new());
+            for (_, seg) in self.rails.segments() {
+                seg.curve.sample_into(seg.curve.suggested_steps().max(2), &mut line);
+                rails.extend(line.windows(2).map(|w| (w[0], w[1], reach)));
+            }
+        }
+        self.lots = crate::lots::LotLayer::build_with(&self.roads, &rails, width, height, self.config.tile_size_m);
         self.road_access_dirty = false;
         self.growth_candidates_dirty = true;
     }
@@ -4455,6 +4818,178 @@ mod tests {
 
     /// Ville des bus avec un dépôt de tram, et un point au milieu de chacune
     /// de ses quatre rues.
+    /// Une rue est-ouest, deux gares au sud, une rue nord-sud entre elles,
+    /// une autoroute à l'est.
+    fn rail_town(rules: u32) -> World {
+        let mut config = SimConfig {
+            road_construction: false,
+            building_construction: false,
+            power_required: false,
+            water_required: false,
+            police_required: false,
+            fire_required: false,
+            education_required: false,
+            health_required: false,
+            garbage_required: false,
+            pollution: false,
+            ..SimConfig::default()
+        };
+        config.budget.start_funds_cents = 500_000_000;
+        let mut world = World::new(config, 7, Terrain::flat(160, 100));
+        world.set_rules(rules);
+        let street = crate::road::RoadSpec::TWO_WAY;
+        world.queue(Command::BuildRoad { from: tile_point(1, 20), to: tile_point(140, 20), spec: street });
+        world.queue(Command::BuildRoad { from: tile_point(80, 1), to: tile_point(80, 98), spec: street });
+        world.queue(Command::BuildRoad { from: tile_point(150, 1), to: tile_point(150, 98), spec: crate::road::RoadSpec::HIGHWAY });
+        world.tick();
+        for x in [40, 120] {
+            world.queue(Command::BuildService { kind: ServiceKind::TrainStation, at: tile_point(x, 26) });
+            world.tick();
+        }
+        assert_eq!(world.services().len(), 2, "gares non posées");
+        world
+    }
+
+    /// Bouts libres d'une voie à quai (ouest, est).
+    fn station_ends(world: &World, station: u32) -> (Point, Point) {
+        let rails = world.rails().unwrap();
+        let seg = rails.segment(rails.station_track(station).unwrap()).unwrap();
+        let (a, b) = (rails.node(seg.a).unwrap().pos, rails.node(seg.b).unwrap().pos);
+        if a.x < b.x { (a, b) } else { (b, a) }
+    }
+
+    fn mid(a: Point, b: Point) -> Point {
+        Point::new((a.x + b.x).mul(Fixed::HALF), (a.y + b.y).mul(Fixed::HALF))
+    }
+
+    #[test]
+    fn stations_lay_their_tracks_and_city_trains_run_between_them() {
+        use crate::rail::{RailError, TRAIN_SEATS, TRAINS_PER_STATION};
+        use crate::transit::{LineState, StopKind};
+        let mut town = rail_town(RULES);
+        let ids: Vec<u32> = town.services().iter().map(|s| s.id).collect();
+        let rails = town.rails().unwrap();
+        assert_eq!(rails.segments().count(), 2, "une voie à quai par gare");
+        let stops: Vec<u32> = town.transit().unwrap().stops().iter().filter(|s| s.kind == StopKind::Train).map(|s| s.id).collect();
+        assert_eq!(stops.len(), 2);
+        let ((_, east0), (west1, east1)) = (station_ends(&town, ids[0]), station_ends(&town, ids[1]));
+        // Les deux voies à quai sont alignées : on les relie.
+        let funds = town.treasury().funds_cents;
+        let plan = town.plan_rail(east0, mid(east0, west1), west1, false).expect("pose");
+        assert_eq!(plan.crossings, 1, "la rue nord-sud : un passage à niveau");
+        assert!(rejects(&mut town, Command::BuildRail { from: east0, via: mid(east0, west1), to: west1, elevated: false }).is_empty());
+        assert_eq!(town.treasury().funds_cents, funds - plan.cost_cents);
+        assert_eq!(town.level_crossings().len(), 1);
+        // Pas d'autoroute à niveau : un viaduc vers le bord est.
+        let edge = Point::new(Fixed::from_int(160 * 8 - 10), east1.y);
+        let ground = Command::BuildRail { from: east1, via: mid(east1, edge), to: edge, elevated: false };
+        assert_eq!(rejects(&mut town, ground), [CommandError::Rail(RailError::Highway)]);
+        assert!(rejects(&mut town, Command::BuildRail { from: east1, via: mid(east1, edge), to: edge, elevated: true }).is_empty());
+        let size = town.map_m();
+        assert_eq!(town.rails().unwrap().exits(size).len(), 1, "le bout ramené sur le bord");
+        // Ligne de ville entre les deux gares.
+        assert!(rejects(&mut town, Command::CreateLine { stops: stops.clone() }).is_empty());
+        town.tick();
+        let transit = town.transit().unwrap();
+        let line = &transit.lines()[0];
+        assert!(line.train && !line.tram);
+        let status = transit.status(0).unwrap();
+        assert_eq!(status.state, LineState::Running, "{status:?}");
+        let route = status.route.as_ref().unwrap();
+        assert!(route.route.is_empty() && route.rail.len() >= 4, "{:?}", route.rail);
+        assert_eq!(transit.running_trains(), (2, 2 * TRAINS_PER_STATION));
+        assert_eq!(status.capacity as u64, 2 * u64::from(TRAIN_SEATS) * 3_600_000 / route.cycle_ms());
+        assert_eq!(transit.running_buses(), 0, "les trains ne sont pas des bus");
+        // Trains de l'extérieur : la gare est par le viaduc, l'ouest aussi
+        // par la voie.
+        let intercity = town.intercity().unwrap();
+        assert!(ids.iter().all(|id| intercity.status_of(*id).is_some_and(|s| s.state == crate::rail::IntercityState::Running)));
+        // La voie à quai ne se retire qu'avec la gare ; le lien, oui.
+        assert_eq!(rejects(&mut town, Command::RemoveRail { at: mid(west1, east1) }), [CommandError::Rail(RailError::StationTrack)]);
+        assert!(rejects(&mut town, Command::RemoveRail { at: Point::new(Fixed::from_int(500), east0.y) }).is_empty());
+        town.tick();
+        assert!(matches!(town.transit().unwrap().status(0).unwrap().state, LineState::Unreachable(_)));
+        // Gare démolie : sa voie et son quai partent, la ligne aussi.
+        town.queue(Command::RemoveService { id: ids[0] });
+        town.tick();
+        assert!(town.rails().unwrap().station_track(ids[0]).is_none());
+        assert_eq!(town.transit().unwrap().stops().len(), 1);
+        assert!(town.transit().unwrap().lines().is_empty());
+    }
+
+    #[test]
+    fn parcels_keep_off_the_tracks_and_rails_clear_what_they_cross() {
+        let mut town = rail_town(RULES);
+        town.queue(Command::ZoneRect { rect: Rect::new(2, 10, 70, 19), zone: ZoneType::Residential });
+        live(&mut town, 3_000);
+        let before = town.buildings().iter().count();
+        assert!(before > 4, "{before}");
+        // Une voie le long de la rue, sur les maisons.
+        let (from, to) = (tile_point(1, 18), tile_point(68, 18));
+        let mut grown = town.clone();
+        grown.queue(Command::BuildRail { from, via: mid(from, to), to, elevated: false });
+        let report = grown.tick();
+        let demolished = report
+            .events
+            .iter()
+            .find_map(|e| match e {
+                SimEvent::RailBuilt { demolished, .. } => Some(*demolished),
+                _ => None,
+            })
+            .expect("voie posée");
+        assert!(demolished > 0);
+        assert_eq!(grown.buildings().iter().count(), before - demolished as usize);
+        live(&mut grown, 600);
+        let reach = Fixed::from_int(crate::rail::TRACK_REACH_M);
+        for lot in grown.lots().iter() {
+            assert!(crate::lots::distance_to_chord(lot.center, from, to) > reach, "parcelle sur la voie : {lot:?}");
+        }
+    }
+
+    #[test]
+    fn old_rules_ignore_rails_and_replay_the_same() {
+        let mut old = rail_town(RAIL_RULES - 1);
+        assert!(old.rails().is_none() && old.transit().unwrap().stops().is_empty());
+        let (a, b) = (tile_point(3, 60), tile_point(60, 60));
+        let errors = rejects(&mut old, Command::BuildRail { from: a, via: mid(a, b), to: b, elevated: false });
+        assert_eq!(errors, [CommandError::Rail(crate::rail::RailError::Unavailable)]);
+        assert_eq!(
+            rejects(&mut old, Command::SetTrains { station: 0, departures: 2, fare_cents: 100 }),
+            [CommandError::Rail(crate::rail::RailError::Unavailable)]
+        );
+        assert!(
+            !crate::progression::unlocks_under(ServiceKind::TrainStation.milestone(), RAIL_RULES - 1).features.contains(&crate::progression::Feature::Railways)
+        );
+        let mut twin = rail_town(RAIL_RULES - 1);
+        live(&mut old, 200);
+        live(&mut twin, 202);
+        assert_eq!(old.treasury(), twin.treasury());
+    }
+
+    #[test]
+    fn intercity_trains_bring_fares_and_visitors() {
+        let mut town = rail_town(RULES);
+        let ids: Vec<u32> = town.services().iter().map(|s| s.id).collect();
+        let (west0, _) = station_ends(&town, ids[0]);
+        let edge = Point::new(Fixed::from_int(4), west0.y);
+        assert!(rejects(&mut town, Command::BuildRail { from: west0, via: mid(west0, edge), to: edge, elevated: false }).is_empty());
+        town.queue(Command::ZoneRect { rect: Rect::new(2, 2, 70, 19), zone: ZoneType::Residential });
+        live(&mut town, 2_000);
+        let flows = town.train_flows();
+        assert_eq!(flows.len(), 1, "seule la gare ouest a une sortie : {flows:?}");
+        assert_eq!(flows[0].station, ids[0]);
+        let status = town.intercity().unwrap().status_of(ids[1]).unwrap().state;
+        assert_eq!(status, crate::rail::IntercityState::NoExit);
+        let (fares, upkeep) = town.rail_month_cents();
+        assert!(upkeep > 0);
+        assert_eq!(fares > 0, flows[0].outbound + flows[0].visitors > 0);
+        assert!(rejects(&mut town, Command::SetTrains { station: ids[0], departures: 0, fare_cents: 100 }).is_empty());
+        town.tick();
+        assert!(town.train_flows().is_empty());
+        let unknown = rejects(&mut town, Command::SetTrains { station: 99, departures: 2, fare_cents: 100 });
+        assert_eq!(unknown, [CommandError::Transit(crate::transit::TransitError::UnknownStation)]);
+    }
+
     fn tram_town(rules: u32) -> (World, Vec<Point>) {
         let mut town = bus_town(rules);
         town.queue(Command::BuildService { kind: ServiceKind::TramDepot, at: tile_point(140, 40) });

@@ -43,6 +43,7 @@ pub mod scene;
 pub mod season;
 pub mod session;
 pub mod site;
+pub mod trains;
 pub mod transit;
 pub mod urban;
 pub mod vehicles;

@@ -1595,17 +1595,43 @@ fn garden_house(site: &Site) -> Option<Footprint> {
     matches!(arch, Archetype::House | Archetype::Townhouse).then(|| house_plan(&site.lot, arch == Archetype::Townhouse, &mut building_dice(site.lot.tile)))
 }
 
+/// Dégagement des arbres de part et d'autre de l'axe d'une voie ferrée
+/// (deux voies, ballast, poteaux de caténaire).
+const RAIL_TREE_CLEARANCE_M: i32 = 9;
+
+/// Le point est-il sur l'emprise d'une voie ferrée (règles 18) ?
+pub fn near_rail(world: &World, x: f32, z: f32) -> bool {
+    let Some(rails) = world.rails() else { return false };
+    // Tri rapide : la courbe reste dans l'enveloppe de ses points de contrôle.
+    let r = RAIL_TREE_CLEARANCE_M as f32;
+    let around = |seg: &sim_core::rail::RailSegment| {
+        let c = &seg.curve;
+        let xs = [c.p0.x, c.c0.x, c.c1.x, c.p1.x].map(sim_core::Fixed::to_f32);
+        let zs = [c.p0.y, c.c0.y, c.c1.y, c.p1.y].map(sim_core::Fixed::to_f32);
+        let (x0, x1) = (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
+        let (z0, z1) = (zs.iter().copied().fold(f32::MAX, f32::min), zs.iter().copied().fold(f32::MIN, f32::max));
+        x >= x0 - r && x <= x1 + r && z >= z0 - r && z <= z1 + r
+    };
+    if !rails.segments().any(|(_, s)| around(s)) {
+        return false;
+    }
+    let m = |v: f32| sim_core::Fixed::from_ratio((v * 10.0) as i32, 10);
+    rails.nearest(sim_core::Point::new(m(x), m(z)), sim_core::Fixed::from_int(RAIL_TREE_CLEARANCE_M), around).is_some()
+}
+
 /// Un arbre de la zone jouable a-t-il sa place en `(x, z)` (tuile `tile`) ?
 ///
 /// - loin des routes, sur une tuile libre : oui (bosquets entre les îlots) ;
-/// - près d'une route, sur une tuile libre : seulement en alignement, juste
-///   derrière le trottoir — l'accotement reste un jardin de devant dégagé ;
+/// - sur une tuile libre desservie par une route : non (elle attend son
+///   zonage ; pas d'arbres d'accotement ni dans les trottoirs) ;
 /// - dans le jardin de derrière d'un pavillon : oui, à distance de la maison ;
 /// - sur une tuile zonée encore vide ou un autre bâtiment : non.
 #[must_use]
 pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: TileId) -> bool {
     let grid = world.zoning().grid();
-    if roads.in_median([x, z], 0.8) || roads.in_tree_pit([x, z]) {
+    // Terre-plein planté des boulevards ; plus d'arbres dans les trottoirs
+    // (une rue plantée pourra devenir une variante de route).
+    if roads.in_median([x, z], 0.8) {
         return true;
     }
     // Services : leurs arbres sont dans leur plan (`service_tree_spots`).
@@ -1650,11 +1676,9 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
                 return false;
             }
         }
+        // Terrain desservi : il attend son zonage, sans arbres d'accotement.
         let served = world.road_access_view().get(tile.index()).copied().unwrap_or(false);
-        if !served {
-            return true;
-        }
-        return clearance < STREET_TREE_CLEARANCE.1 && !beside_shop;
+        return !served && !beside_shop;
     }
     let Some(site) = site_for(world, roads, tile) else { return false };
     let lot = site.lot;
@@ -2117,13 +2141,12 @@ pub fn street_tree_spots(world: &World, strips: &[RoadStrip]) -> Vec<(TreeSpot, 
         let species = dice.pick(&[Species::Oak, Species::Oak, Species::Birch]);
         let profile = crate::roads::Profile::of(strip.spec);
         // Alignements derrière les trottoirs, et sur le terre-plein planté.
-        let mut offsets: Vec<f32> = Vec::new();
-        // Fosses d'arbres dans le trottoir, côté façades (les bâtiments
-        // bordent le trottoir : plus de bande d'herbe derrière).
-        if profile.sidewalk >= 2.0 {
-            offsets.push(profile.reach() - 0.75);
-        }
+        // Seulement le terre-plein planté : pas d'arbres dans les trottoirs.
+        let offsets: Vec<f32> = Vec::new();
         let median_trees = profile.planted_median;
+        if !median_trees {
+            continue;
+        }
         let mut next = STREET_TREE_SPACING_M * 0.5;
         let mut walked = 0.0;
         for (k, pair) in strip.points.windows(2).enumerate() {
@@ -2298,7 +2321,7 @@ mod tests {
             walls.insert(grid.xy(building.tile).unwrap(), high);
         }
         let size = world.config().tile_size_m as f32;
-        let mut street = 0;
+        let mut medians = 0;
         let strips = scene::roads(&world);
         let mut candidates: Vec<_> = crate::nature::play_area_tree_cells(&world, 256.0).into_iter().flatten().collect();
         candidates.extend(street_tree_spots(&world, &strips));
@@ -2308,12 +2331,12 @@ mod tests {
                 continue;
             }
             let clearance = roads.clearance([x, z], 12.0);
-            // Hors emprise, sur un terre-plein planté, ou dans une fosse du
-            // trottoir (jamais sur une chaussée : `in_tree_pit` le garantit).
-            assert!(clearance >= 0.6 || roads.in_median([x, z], 0.8) || roads.in_tree_pit([x, z]), "arbre sur la route en {x} {z}");
-            if clearance < 2.0 {
-                street += 1;
-            }
+            // Hors emprise ou sur un terre-plein planté ; jamais dans le
+            // trottoir (plus de fosses d'arbres).
+            let median = roads.in_median([x, z], 0.8);
+            assert!(clearance >= 0.6 || median, "arbre sur la route en {x} {z}");
+            assert!(median || !roads.in_tree_pit([x, z]), "arbre dans le trottoir en {x} {z}");
+            medians += usize::from(median);
             let (tx, ty) = ((x / size) as i64, (z / size) as i64);
             for dy in -1..=1 {
                 for dx in -1..=1 {
@@ -2327,7 +2350,7 @@ mod tests {
                 }
             }
         }
-        assert!(street > 200, "trop peu d'arbres d'alignement : {street}");
+        assert!(medians > 20, "terre-pleins sans arbres : {medians}");
     }
 
     #[test]

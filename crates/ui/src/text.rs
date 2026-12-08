@@ -182,6 +182,19 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         SimEvent::CoachesChanged { .. } => loc.text("event-coaches-changed"),
         SimEvent::TramTracksChanged { on: true, cost_cents, .. } => loc.format("event-tram-tracks-laid", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         SimEvent::TramTracksChanged { on: false, .. } => loc.text("event-tram-tracks-removed"),
+        SimEvent::RailBuilt { length_m, elevated, cost_cents, demolished } => {
+            let built = loc.format(
+                "event-rail-built",
+                &[
+                    ("elevated", Arg::from(if *elevated { "yes" } else { "no" })),
+                    ("length", Arg::from(length_m.to_f32().round() as i64)),
+                    ("cost", Arg::from(money(loc, *cost_cents))),
+                ],
+            );
+            if *demolished > 0 { format!("{built} · {}", loc.format("event-rail-cleared", &[("count", Arg::from(*demolished))])) } else { built }
+        }
+        SimEvent::RailRemoved { length_m } => loc.format("event-rail-removed", &[("length", Arg::from(length_m.to_f32().round() as i64))]),
+        SimEvent::TrainsChanged { .. } => loc.text("event-trains-changed"),
         SimEvent::TramStopBuilt { cost_cents, .. } => loc.format("event-tram-stop-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         #[allow(unreachable_patterns)]
         _ => return None,
@@ -227,6 +240,9 @@ mod tests {
         keys.extend(sim_core::coach::CoachState::ALL.iter().map(|s| s.message_key()));
         keys.extend(["event-taxi-stand-built", "event-taxi-fare-changed", "event-coaches-changed"]);
         keys.extend(["event-tram-tracks-laid", "event-tram-tracks-removed", "event-tram-stop-built", "line-state-no-trams"]);
+        keys.extend(sim_core::rail::RailError::ALL.iter().map(|e| e.message_key()));
+        keys.extend(sim_core::rail::IntercityState::ALL.iter().map(|s| s.message_key()));
+        keys.extend(["event-rail-built", "event-rail-cleared", "event-rail-removed", "event-trains-changed", "line-state-no-trains"]);
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));
@@ -243,6 +259,7 @@ mod tests {
             Tool::Bulldoze,
             Tool::Land,
             Tool::Dam,
+            Tool::Rail { elevated: false },
             Tool::Service(sim_core::ServiceKind::Hospital),
             Tool::BusStop,
             Tool::BusLine,

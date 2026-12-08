@@ -128,7 +128,7 @@ impl VehicleModel {
 }
 
 /// Couches de texture, dans l'ordre des modèles (`fleet`).
-pub const VEHICLE_NAMES: [&str; 23] = [
+pub const VEHICLE_NAMES: [&str; 26] = [
     "citadine",
     "compacte",
     "berline",
@@ -152,6 +152,9 @@ pub const VEHICLE_NAMES: [&str; 23] = [
     "autocar",
     "tram",
     "tram_milieu",
+    "train",
+    "train_milieu",
+    "intercite",
 ];
 /// Taxi (règles 16 et plus : seulement les courses de la simulation).
 pub const TAXI: usize = 10;
@@ -176,6 +179,12 @@ pub const COACH: usize = 20;
 /// retournée) et caisse du milieu.
 pub const TRAM: usize = 21;
 pub const TRAM_MIDDLE: usize = 22;
+/// Trains (règles 18 et plus, `tools/blender/make_train.py`) : tête
+/// d'automotrice de ville, voiture du milieu, motrice des trains de
+/// l'extérieur. Hors de la circulation : `trains.rs` les place.
+pub const TRAIN: usize = 23;
+pub const TRAIN_MIDDLE: usize = 24;
+pub const INTERCITY: usize = 25;
 /// Rame de tram (`tools/blender/make_tram.py`) : du milieu de la caisse de
 /// tête au bout de son soufflet, demi-longueur de la caisse du milieu
 /// soufflets compris, caisse de queue du soufflet au nez (m).
@@ -316,7 +325,7 @@ pub fn fleet() -> &'static [VehicleModel] {
             "citadine" => 14, "compacte" => 18, "berline" => 18, "break" => 10, "coupe" => 5, "monospace" => 8,
             "suv" => 12, "tout_terrain" => 3, "pickup" => 5, "sportive" => 1, "taxi" => 4, "fourgon" => 5, "camion" => 2,
             "ambulance" => 0, "police" => 0, "pompiers" => 0, "benne" => 0, "bus_scolaire" => 0, "bus" => 0, "voirie" => 0, "autocar" => 0,
-            "tram" => 0, "tram_milieu" => 0,
+            "tram" => 0, "tram_milieu" => 0, "train" => 0, "train_milieu" => 0, "intercite" => 0,
         )
         .into_iter()
         .map(|(name, bytes, weight): (&'static str, &[u8], u32)| {
@@ -489,6 +498,14 @@ impl LaneNetwork {
             }
         }
         if leg.forward { best.1 } else { strip.length - best.1 }
+    }
+
+    /// Ruban et abscisse (dans le sens du ruban) du point `p` de la route
+    /// `segment` : où un passage à niveau la coupe.
+    #[must_use]
+    pub fn strip_at(&self, segment: SegmentId, p: [f32; 2]) -> Option<(u32, f32)> {
+        let &(strip, _, _, _) = self.pieces.get(&segment.raw())?;
+        Some((strip, self.project(segment, Leg { strip, forward: true }, p)))
     }
 
     /// Point, normale droite du ruban et tangente de marche à la distance
@@ -3106,8 +3123,17 @@ mod tests {
             // Véhicules de service (après le camion) : bus et poids lourds.
             let heavy = VEHICLE_NAMES.iter().position(|n| *n == name).is_some_and(|i| i > TRUCK);
             let (wheelbase, radius, length, half) = if heavy { (2.5..8.0, 0.3..0.7, 4.5..13.0, 0.9..1.8) } else { (2.0..4.5, 0.25..0.5, 3.5..7.6, 0.8..1.3) };
-            // Rame de tram : la tête compte toute la rame (25 à 27 m).
-            let length = if name == "tram" { 25.0..27.0 } else { length };
+            // Rame de tram : la tête compte toute la rame (25 à 27 m) ;
+            // caisses de train : 21 à 23 m, plus larges.
+            let train = name.starts_with("train") || name == "intercite";
+            let length = if name == "tram" {
+                25.0..27.0
+            } else if train {
+                21.0..23.0
+            } else {
+                length
+            };
+            let (wheelbase, half) = if train { (15.0..19.0, 1.3..1.6) } else { (wheelbase, half) };
             assert!(wheelbase.contains(&m.wheelbase) && radius.contains(&m.wheel_radius), "{name} : {} {}", m.wheelbase, m.wheel_radius);
             assert!(length.contains(&m.length()) && half.contains(&m.half_width), "{name} : {} {}", m.length(), m.half_width);
             assert_eq!(m.weight == 0, heavy, "{name} : seuls les véhicules de service restent hors de la circulation");

@@ -210,6 +210,16 @@ pub fn encode(command: &Command) -> String {
         }
         Command::BuildTramStop { at } => join("tram-stop", &point_fields(*at)),
         Command::SetCoaches { station, departures, fare_cents } => join("coaches", &[i64::from(*station), i64::from(*departures), i64::from(*fare_cents)]),
+        Command::BuildRail { from, via, to, elevated } => {
+            let mut fields = Vec::with_capacity(7);
+            for p in [from, via, to] {
+                fields.extend(point_fields(*p));
+            }
+            fields.push(i64::from(*elevated));
+            join("rail", &fields)
+        }
+        Command::RemoveRail { at } => join("remove-rail", &point_fields(*at)),
+        Command::SetTrains { station, departures, fare_cents } => join("trains", &[i64::from(*station), i64::from(*departures), i64::from(*fare_cents)]),
     }
 }
 
@@ -365,6 +375,22 @@ pub fn decode(text: &str) -> Result<Command, String> {
                 fare_cents: u16::try_from(f[2]).map_err(|_| format!("prix hors bornes : {}", f[2]))?,
             }
         }
+        "rail" => {
+            need(7)?;
+            Command::BuildRail { from: point(&f[0..2]), via: point(&f[2..4]), to: point(&f[4..6]), elevated: f[6] != 0 }
+        }
+        "remove-rail" => {
+            need(2)?;
+            Command::RemoveRail { at: point(&f[0..2]) }
+        }
+        "trains" => {
+            need(3)?;
+            Command::SetTrains {
+                station: u32_of(f[0])?,
+                departures: u8_of(f[1])?,
+                fare_cents: u16::try_from(f[2]).map_err(|_| format!("prix hors bornes : {}", f[2]))?,
+            }
+        }
         develop if develop.starts_with("develop-") => {
             need(0)?;
             let slug = &develop["develop-".len()..];
@@ -432,6 +458,9 @@ mod tests {
             Command::LayTramTracks { at: p(65_536 * 3, 65_536 * 7), on: false },
             Command::BuildTramStop { at: p(65_536 * 40, 65_536 * 9) },
             Command::SetCoaches { station: 4, departures: 6, fare_cents: 2_250 },
+            Command::BuildRail { from: p(0, 65_536 * 400), via: p(65_536 * 200, 65_536 * 410), to: p(65_536 * 400, 65_536 * 400), elevated: true },
+            Command::RemoveRail { at: p(65_536 * 100, -7) },
+            Command::SetTrains { station: 9, departures: 3, fare_cents: 4_500 },
         ]
     }
 

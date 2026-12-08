@@ -8,3 +8,5 @@ The vehicle models are derived from two packs by **comrade1280**, licensed under
 Changes made by `tools/blender/make_vehicles.py`: real-world scale, hidden faces, decals and dark headlight covers removed, wheels split out (dual rear wheels included), three levels of detail, one baked texture per vehicle with repaintable bodywork. autocar (coach) is the bus model stretched to 12.6 m with its body raised above new luggage holds. The box body of camion is new and uses [box_profile_metal_sheet](https://polyhaven.com/a/box_profile_metal_sheet) from Poly Haven (CC0).
 
 The tram (tram, tram_milieu) is modeled from scratch by `tools/blender/make_tram.py`: a head car and a middle car with procedural textures; the tail of the three-car tram is the head car turned around.
+
+The trains (train, train_milieu, intercite) are modeled from scratch by `tools/blender/make_train.py`: a driving car, a middle car and a streamlined intercity driving car, with procedural textures; the tail of each train is a driving car turned around.

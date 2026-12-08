@@ -1545,10 +1545,11 @@ def train_station():
     m.gable((-4.3, 4.3, f[2], f[3] + 0.3), 16.4, 1.6, ZINC, W, CONCRETE, CREAM, "y", 0.2)
     for k in range(3):
         m.door(-2.4 + 2.4 * k, f[3] + 0.12, 0, (0.6, 0.7, 0.75))
-    # Halle des quais.
-    for yy in (-26.5, -35):
+    # Halle des quais : les deux voies à quai du jeu, à 31 m de la façade et
+    # 8,5 m l'une de l'autre (`sim_core::rail`).
+    for yy in (-26.75, -35.25):
         rails(m, -x + 1, x - 1, yy)
-    for p in ((-x + 3, x - 3, -33, -28.6), (-x + 3, x - 3, -24.4, -22.5)):
+    for p in ((-x + 3, x - 3, -33.25, -28.85), (-x + 3, x - 3, -24.65, -22.75)):
         m.box(p, -1, 0.65, PAVING, W)
         m.stripes((p[0], p[1], p[2], p[2] + 0.2), 50, 0.67, YELLOW)
     m.vault((-x + 8, x - 8, y + 1.6, -22), 6, 7, CURTAIN, (0.75, 0.82, 0.86), CURTAIN, W, "x", 12)
@@ -1560,7 +1561,6 @@ def train_station():
             m.pipe((px, *a), (px, *b), 0.16, tint=(0.2, 0.3, 0.28), n=4)
         for e in (y + 1.6, -22):
             m.box((px - 0.25, px + 0.25, e - 0.25, e + 0.25), -1, 6.2, PAINT, (0.2, 0.3, 0.28))
-    tram(m, -10, -26.5, 4, RED)
     m.badge(0, f[3] + 0.2, 11.1, 1.5, TRAIN)
     for s in (-1, 1):
         m.bed((s * 27 - 5, s * 27 + 5, -6, -3))

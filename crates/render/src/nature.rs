@@ -903,6 +903,9 @@ pub fn spots_center(spots: &[TreeSpot]) -> [f32; 3] {
     [sum[0] / n, sum[1] / n, sum[2] / n]
 }
 
+/// Part des places de forêt réellement plantées (0,92 jusqu'au lot T4 : forêt trop dense, demande du joueur).
+const FOREST_FILL: f32 = 0.48;
+
 /// Plante des arbres dans une région : grille jitterée, probabilité = densité
 /// de forêt. `spacing_at` renvoie l'espacement local (ou `None` : interdit).
 fn plant(world: &World, region: Region, spacing_at: impl Fn(f32, f32) -> Option<f32>) -> Vec<TreeSpot> {
@@ -936,7 +939,8 @@ fn plant(world: &World, region: Region, spacing_at: impl Fn(f32, f32) -> Option<
             }
             let y = ground_altitude_m(world, px, pz);
             let density = forest_density(world, px, pz, y);
-            if r >= density * 0.92 {
+            // Forêt clairsemée : de la place pour les prés et la ville.
+            if r >= density * FOREST_FILL {
                 continue;
             }
             // Pas d'arbre sur les pentes fortes (on y voit la roche).

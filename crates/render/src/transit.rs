@@ -27,6 +27,10 @@ pub struct StopSpot {
 pub fn stop_spot(world: &World, index: usize) -> Option<StopSpot> {
     let transit = world.transit()?;
     let place = transit.place(index)?;
+    // Gare : son quai est sur une voie ferrée, pas au bord d'une rue.
+    if place.rail {
+        return None;
+    }
     let segment = world.roads().segment(place.segment)?;
     let profile = Profile::of(segment.spec);
     let (p, c) = ([place.point.x.to_f32(), place.point.y.to_f32()], [place.curb.x.to_f32(), place.curb.y.to_f32()]);

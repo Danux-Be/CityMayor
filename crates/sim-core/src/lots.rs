@@ -125,6 +125,13 @@ impl LotLayer {
     /// rond-point) en parcelles, sur une carte de `width × height` tuiles.
     #[must_use]
     pub fn build(network: &RoadNetwork, width: u32, height: u32, tile_size_m: i32) -> Self {
+        Self::build_with(network, &[], width, height, tile_size_m)
+    }
+
+    /// Comme [`Self::build`], les parcelles évitant aussi ces cordes
+    /// (`a`, `b`, emprise) : les voies ferrées.
+    #[must_use]
+    pub fn build_with(network: &RoadNetwork, obstacles: &[(Point, Point, Fixed)], width: u32, height: u32, tile_size_m: i32) -> Self {
         let mut ids: Vec<SegmentId> = network.segments().map(|(id, _)| id).collect();
         ids.sort_by_key(|id| id.raw());
         // Degré des nœuds (carrefour ou impasse).
@@ -148,6 +155,16 @@ impl LotLayer {
                     for by in b0.1.min(b1.1) - 1..=b0.1.max(b1.1) + 1 {
                         chord_buckets.entry((bx, by)).or_default().push(index);
                     }
+                }
+            }
+        }
+        for &(a, b, reach) in obstacles {
+            let index = chords.len() as u32;
+            chords.push((a, b, reach));
+            let (b0, b1) = (bucket(a), bucket(b));
+            for bx in b0.0.min(b1.0) - 1..=b0.0.max(b1.0) + 1 {
+                for by in b0.1.min(b1.1) - 1..=b0.1.max(b1.1) + 1 {
+                    chord_buckets.entry((bx, by)).or_default().push(index);
                 }
             }
         }

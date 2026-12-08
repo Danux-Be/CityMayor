@@ -315,6 +315,7 @@ pub fn run() {
         .insert_resource(City::default())
         .insert_resource(Cars::default())
         .insert_resource(Crowd::default())
+        .insert_resource(Railway::default())
         .insert_resource(Tour::inactive())
         .init_resource::<Graphics>()
         .init_resource::<CurrentSky>()
@@ -333,7 +334,8 @@ pub fn run() {
                 season_look,
                 adapt_fog,
                 refresh_city,
-                (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops).chain(),
+                (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops, refresh_rails).chain(),
+                run_trains,
                 animate_traffic,
                 signal_clock,
                 animate_crowd,
@@ -907,6 +909,105 @@ fn refresh_power_lines(sim: Res<Sim>, handles: Res<Handles>, mut commands: Comma
     shown.1 = world.terrain_revision();
 }
 
+/// Voies ferrées affichées, trains et barrières des passages à niveau.
+#[derive(Resource, Default)]
+struct Railway {
+    /// Voies, relief et routes du dernier maillage.
+    key: Option<(u32, u32, u32, u32)>,
+    tracks: Vec<crate::roads::railway::Track>,
+    sites: Vec<crate::roads::railway::CrossingSite>,
+    /// Route coupée et point de chaque passage (même ordre que `sites`).
+    roads: Vec<(sim_core::SegmentId, [f32; 2])>,
+    /// Change avec les voies : les trains refont leurs parcours.
+    revision: u32,
+    shown: Option<(Entity, Handle<Mesh>)>,
+    barriers: Option<(Entity, Handle<Mesh>)>,
+    /// Ouverture des barrières (0 : baissées, 1 : levées).
+    open: Vec<f32>,
+    trains: crate::trains::Trains,
+}
+
+impl Railway {
+    /// Passages fermés, comme des passages piétons occupés sur toute leur
+    /// largeur : les voitures s'arrêtent avant la barrière.
+    fn closed_crossings(&self, lanes: &vehicles::LaneNetwork) -> Vec<pedestrians::CrossingTraffic> {
+        let mut out = Vec::new();
+        for ((road, at), (site, open)) in self.roads.iter().zip(self.sites.iter().zip(&self.open)) {
+            if *open > 0.9 {
+                continue;
+            }
+            let Some((strip, s)) = lanes.strip_at(*road, *at) else { continue };
+            let busy = (-8..=8).flat_map(|k| [[k as f32 * 1.5, 1.0, 0.5], [k as f32 * 1.5, -1.0, 0.5]]).collect();
+            out.push(pedestrians::CrossingTraffic { strip, s: [s - site.gap, s + site.gap], busy, ..Default::default() });
+        }
+        out
+    }
+}
+
+/// Voies ferrées : un maillage pour toutes, refait quand les voies, le
+/// relief ou les routes (passages à niveau) changent.
+fn refresh_rails(sim: Res<Sim>, handles: Res<Handles>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut railway: ResMut<Railway>) {
+    let world = &sim.world;
+    let roads = world.roads();
+    let key = world.rails().map(|r| (r.revision(), world.terrain_revision(), roads.live_segments(), roads.segment_slots() as u32));
+    if key == railway.key {
+        return;
+    }
+    railway.key = key;
+    railway.revision = railway.revision.wrapping_add(1);
+    for (entity, handle) in railway.shown.take().into_iter().chain(railway.barriers.take()) {
+        commands.entity(entity).despawn();
+        meshes.remove(&handle);
+    }
+    railway.tracks = crate::roads::railway::tracks(world);
+    railway.sites = crate::roads::railway::crossing_sites(world, &railway.tracks);
+    railway.roads = world
+        .level_crossings()
+        .iter()
+        .filter(|c| railway.tracks.iter().any(|t| t.segment == c.rail))
+        .map(|c| (c.road, [c.at.x.to_f32(), c.at.y.to_f32()]))
+        .collect();
+    railway.open = vec![1.0; railway.sites.len()];
+    let data = crate::roads::railway::rail_mesh(world, &railway.tracks);
+    if data.is_empty() {
+        return;
+    }
+    let handle = meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD));
+    let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default())).id();
+    railway.shown = Some((entity, handle));
+}
+
+/// Trains : horaires, positions ; barrières baissées quand un train
+/// approche d'un passage à niveau.
+fn run_trains(time: Res<Time>, sim: Res<Sim>, handles: Res<Handles>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut railway: ResMut<Railway>) {
+    let railway = &mut *railway;
+    railway.trains.refresh(&sim.world, &railway.tracks, railway.revision);
+    let dt = time.delta_secs().min(0.1) * time_factor(&sim);
+    railway.trains.step(dt);
+    if railway.sites.is_empty() {
+        return;
+    }
+    let mut moved = railway.barriers.is_none();
+    for (site, open) in railway.sites.iter().zip(railway.open.iter_mut()) {
+        let target = if railway.trains.near([site.center[0], site.center[2]], 260.0) { 0.0 } else { 1.0 };
+        let next = if target > *open { (*open + dt * 0.25).min(1.0) } else { (*open - dt * 0.35).max(0.0) };
+        if (next - *open).abs() > 1e-4 {
+            *open = next;
+            moved = true;
+        }
+    }
+    if !moved {
+        return;
+    }
+    if let Some((entity, handle)) = railway.barriers.take() {
+        commands.entity(entity).despawn();
+        meshes.remove(&handle);
+    }
+    let handle = meshes.add(urban_mesh(crate::roads::railway::barrier_mesh(&railway.sites, &railway.open), RenderAssetUsages::RENDER_WORLD));
+    let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default())).id();
+    railway.barriers = Some((entity, handle));
+}
+
 /// Arrêts de bus affichés : révision des transports et du relief, entité.
 type ShownStops = (Option<(u32, u32)>, Option<(Entity, Handle<Mesh>)>);
 
@@ -1232,6 +1333,7 @@ fn animate_traffic(
     mut city: ResMut<City>,
     mut cars: ResMut<Cars>,
     mut crowd: ResMut<Crowd>,
+    railway: Res<Railway>,
     mut materials: ResMut<Assets<VehicleMaterial>>,
     camera: Query<&Transform, With<OrbitCamera>>,
     mut shown: Query<(&mut Transform, &mut Visibility, &mut Mesh3d, &mut bevy::mesh::MeshTag), Without<OrbitCamera>>,
@@ -1255,7 +1357,18 @@ fn animate_traffic(
         crowd.view.set_network(walks);
     }
     let crossings = if disabled("pietons") { &mut [][..] } else { &mut crowd.view.crossings[..] };
-    cars.view.step_with(&sim.world, hour_shown(&sim), time.delta_secs().min(0.1) * time_factor(&sim), crossings);
+    let dt = time.delta_secs().min(0.1) * time_factor(&sim);
+    // Passages à niveau fermés : à la suite des passages piétons.
+    let closed = railway.closed_crossings(cars.view.network());
+    if closed.is_empty() {
+        cars.view.step_with(&sim.world, hour_shown(&sim), dt, crossings);
+    } else {
+        let mut all = crossings.to_vec();
+        all.extend(closed);
+        cars.view.step_with(&sim.world, hour_shown(&sim), dt, &mut all);
+        let n = crossings.len();
+        crossings.clone_from_slice(&all[..n]);
+    }
     let sky = &sky.0;
     if let Some(mut material) = materials.get_mut(&cars.material) {
         material.extension.lighting.x = sky.night;
@@ -1273,6 +1386,7 @@ fn animate_traffic(
             std::iter::once((v.model, v.paint, v.pose(cars.view.network()), true))
                 .chain(v.sections().into_iter().map(|(model, pose)| (model, v.paint, pose, false)))
         })
+        .chain(railway.trains.bodies().iter().map(|&(model, paint, pose)| (model, paint, pose, false)))
         .collect();
     for (index, &(model, paint, pose, head)) in bodies.iter().enumerate() {
         let position = Vec3::from(pose.position);
@@ -1690,6 +1804,9 @@ fn vehicle_layers() -> (Image, Image) {
         "autocar",
         "tram",
         "tram_milieu",
+        "train",
+        "train_milieu",
+        "intercite",
     );
     const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
         "_masque.jpg",
@@ -1716,6 +1833,9 @@ fn vehicle_layers() -> (Image, Image) {
         "autocar",
         "tram",
         "tram_milieu",
+        "train",
+        "train_milieu",
+        "intercite",
     );
     (
         texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
@@ -2562,6 +2682,7 @@ fn refresh_city(
     mut services: Local<Vec<(u32, [f32; 4])>>,
     mut built_signature: Local<Option<(u32, u32, u32)>>,
     mut since_last: Local<f32>,
+    mut rails_seen: Local<u32>,
 ) {
     *since_last += time.delta_secs();
     // `City::refresh` compare lui-même les empreintes (bâtiments par morceau,
@@ -2599,7 +2720,15 @@ fn refresh_city(
     // Forêt : seules les cellules de la ville dont les arbres ont changé. Les
     // niveaux streamés sont libérés ; `stream_forest` les reconstruit.
     let forest = &mut *forest;
+    // Voie posée ou retirée (rare) : toutes les cellules de la ville revoient
+    // leurs arbres, qui s'écartent du ballast.
+    let rails_now = world.rails().map_or(0, sim_core::rail::RailNetwork::revision);
+    let rails_moved = rails_now != *rails_seen;
+    *rails_seen = rails_now;
     let touched = |cell: &ForestCell| {
+        if rails_moved {
+            return true;
+        }
         // Cellules de 256 m : écarter d'abord celles qui sont loin.
         let (x, z) = (cell.origin[0], cell.origin[2]);
         if cell.bounds.is_some_and(|b| service_rects.iter().any(|r| overlaps(b, *r))) {
@@ -2644,6 +2773,7 @@ fn city_spots(world: &World, roads: &urban::RoadIndex, spots: &[(nature::TreeSpo
         // Pas d'arbre dans l'eau d'un terrain creusé.
         .filter(|(s, t)| s.base[1] > 0.0 && world.terrain().water_level_cm(*t).is_none())
         .filter(|(s, t)| urban::tree_allowed(world, roads, s.base[0], s.base[2], *t))
+        .filter(|(s, _)| !urban::near_rail(world, s.base[0], s.base[2]))
         .map(|(s, _)| s)
         .chain(
             urban::service_tree_spots(world).into_iter().filter(|s| (bounds[0]..bounds[2]).contains(&s.base[0]) && (bounds[1]..bounds[3]).contains(&s.base[2])),
@@ -2947,6 +3077,49 @@ impl Tour {
                 }
             }
         }
+        // `CITYMAYOR_RAIL` : les gares, la voie de près, le passage à niveau,
+        // le viaduc, puis un train de ville et un train de l'extérieur suivis.
+        if let Some(rails) = world.rails().filter(|_| std::env::var_os("CITYMAYOR_RAIL").is_some()) {
+            let ground = |x: f32, z: f32| Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+            let heading = |c: &sim_core::BezierCubic| (c.p1.y.to_f32() - c.p0.y.to_f32()).atan2(c.p1.x.to_f32() - c.p0.x.to_f32());
+            for (k, service) in world.services().iter().filter(|s| s.kind == sim_core::ServiceKind::TrainStation).enumerate() {
+                let c = service.plot.center;
+                let at = ground(c.x.to_f32(), c.y.to_f32());
+                let face = (service.plot.front.y.to_f32()).atan2(service.plot.front.x.to_f32());
+                views.push((format!("gare-{k}"), at, face + 0.5, 0.45, 150.0));
+                views.push((format!("gare-quais-{k}"), at, face + 2.8, 0.6, 110.0));
+            }
+            for (k, c) in world.level_crossings().iter().enumerate().take(1) {
+                let at = ground(c.at.x.to_f32(), c.at.y.to_f32());
+                let dir = rails.segment(c.rail).map_or(0.0, |s| heading(&s.curve));
+                views.push((format!("passage-niveau-{k}"), at, 0.7 - dir, 0.45, 45.0));
+                views.push((format!("passage-niveau-pres-{k}"), at, 2.4 - dir, 0.3, 24.0));
+            }
+            if let Some((_, seg)) = rails.segments().filter(|(_, s)| s.elevated).max_by_key(|(_, s)| s.length_m.raw()) {
+                let mid = seg.curve.eval(sim_core::Fixed::HALF);
+                let at = ground(mid.x.to_f32(), mid.y.to_f32());
+                let dir = heading(&seg.curve);
+                views.push(("viaduc".to_owned(), at, 1.3 - dir, 0.2, 320.0));
+                views.push(("viaduc-dessus".to_owned(), at + Vec3::Y * 9.0, 0.4 - dir, 0.45, 40.0));
+            }
+            if let Some((_, seg)) = rails.segments().filter(|(_, s)| !s.elevated && s.station.is_none()).max_by_key(|(_, s)| s.length_m.raw()) {
+                let mid = seg.curve.eval(sim_core::Fixed::from_ratio(1, 4));
+                let at = ground(mid.x.to_f32(), mid.y.to_f32());
+                let dir = heading(&seg.curve);
+                views.push(("voie-pres".to_owned(), at, 0.35 - dir, 0.35, 16.0));
+                views.push(("voie".to_owned(), at, 0.8 - dir, 0.6, 70.0));
+            }
+            if let Some(service) = world.services().iter().find(|s| s.kind == sim_core::ServiceKind::TrainStation) {
+                let c = service.plot.center;
+                let at = ground(c.x.to_f32(), c.y.to_f32());
+                for (k, (yaw, pitch, distance)) in [(0.6f32, 0.35f32, 70.0f32), (2.6, 0.3, 60.0), (1.4, 0.9, 160.0)].into_iter().enumerate() {
+                    views.push((format!("train-{k}"), at, yaw, pitch, distance));
+                }
+                for (k, (yaw, pitch, distance)) in [(0.9f32, 0.35f32, 80.0f32), (3.4, 0.4, 70.0)].into_iter().enumerate() {
+                    views.push((format!("intercite-{k}"), at, yaw, pitch, distance));
+                }
+            }
+        }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
                 let (x, z) = ((a.x.to_f32() + b.x.to_f32()) * 0.5, (a.y.to_f32() + b.y.to_f32()) * 0.5);
@@ -3045,6 +3218,7 @@ const TOUR_VIEWS: [(&str, f32, f32, f32, f32, f32); 10] = [
     ("aplomb", 0.0, 0.0, 0.0, 1.45, 3_200.0),
 ];
 
+#[allow(clippy::too_many_arguments)] // système Bevy : chaque ressource est un paramètre
 fn tour_step(
     mut commands: Commands,
     time: Res<Time>,
@@ -3052,6 +3226,7 @@ fn tour_step(
     mut cameras: Query<&mut OrbitCamera>,
     mut exit: MessageWriter<AppExit>,
     cars: Option<Res<Cars>>,
+    railway: Option<Res<Railway>>,
     mut sim: ResMut<Sim>,
 ) {
     if !tour.active {
@@ -3117,6 +3292,22 @@ fn tour_step(
     if name.starts_with("rame") {
         let tram = cars.as_ref().and_then(|c| c.view.vehicles().iter().find(|v| v.model == vehicles::TRAM).map(vehicles::Vehicle::front));
         if let Some([x, y, z]) = tram {
+            for mut camera in &mut cameras {
+                camera.look_at(Vec3::new(x, y, z), yaw, pitch, distance);
+            }
+        }
+    }
+    // Vues « train-… », « intercite-… » : la première caisse de tête.
+    let model = if name.starts_with("train-") {
+        Some(vehicles::TRAIN)
+    } else if name.starts_with("intercite-") {
+        Some(vehicles::INTERCITY)
+    } else {
+        None
+    };
+    if let Some(model) = model {
+        let body = railway.as_ref().and_then(|r| r.trains.bodies().iter().find(|b| b.0 == model).map(|b| b.2.position));
+        if let Some([x, y, z]) = body {
             for mut camera in &mut cameras {
                 camera.look_at(Vec3::new(x, y, z), yaw, pitch, distance);
             }
