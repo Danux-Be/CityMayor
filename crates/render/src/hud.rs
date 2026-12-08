@@ -94,6 +94,8 @@ impl Plugin for HudPlugin {
         };
         // `CITYMAYOR_PANEL=progression` : panneau des paliers ouvert.
         tools.progression_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "progression");
+        // `CITYMAYOR_PANEL=development` : arbre de développement ouvert.
+        tools.development_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "development");
         app.insert_resource(tools);
         app.insert_resource(ToolTest::from_env());
         // `CITYMAYOR_BANNER=2` : bandeau du palier 2 affiché en permanence ;
@@ -104,7 +106,7 @@ impl Plugin for HudPlugin {
         if std::env::var("CITYMAYOR_DISABLE").is_ok_and(|list| list.split(',').any(|f| f.trim() == "hud")) {
             return;
         }
-        app.add_systems(OnEnter(crate::screens::AppState::InGame), setup_hud).add_systems(
+        app.add_systems(OnEnter(crate::screens::AppState::InGame), (setup_hud, grant_tour_xp)).add_systems(
             Update,
             (
                 hud_hover,
@@ -119,6 +121,7 @@ impl Plugin for HudPlugin {
                 refresh_alerts,
                 update_panels,
                 update_progression,
+                update_development,
                 update_alert_badge,
                 (update_overlay, update_contours, update_land),
                 problem_icons,
@@ -157,6 +160,7 @@ pub struct Tools {
     budget_open: bool,
     alerts_open: bool,
     progression_open: bool,
+    development_open: bool,
     /// Alerte montrée en dernier par « Show next ».
     alert_cursor: usize,
     /// Bâtiment ou route dont le panneau d'infos est ouvert.
@@ -186,6 +190,7 @@ impl Default for Tools {
             budget_open: false,
             alerts_open: false,
             progression_open: false,
+            development_open: false,
             alert_cursor: 0,
             selected: None,
             press_at: None,
@@ -222,6 +227,18 @@ struct XpFill;
 /// Déblocages du palier suivant, sous les lignes du panneau.
 #[derive(Component)]
 struct ProgressionUnlocks;
+
+/// Bouton de l'arbre dans la barre du haut (caché sans arbre).
+#[derive(Component)]
+struct DevelopmentBlock;
+
+/// Panneau de l'arbre de développement.
+#[derive(Component)]
+struct DevelopmentPanel;
+
+/// Points restants, en tête de l'arbre.
+#[derive(Component)]
+struct DevelopmentPoints;
 
 /// Bandeau d'un palier atteint.
 #[derive(Component)]
@@ -375,6 +392,9 @@ enum Action {
     /// Taux (0 : habitants, 1 : entreprises), variation en points.
     Tax(usize, i8),
     ToggleProgression,
+    ToggleDevelopment,
+    /// Achète un nœud de l'arbre de développement.
+    Develop(ServiceKind),
     CloseInfo,
 }
 
@@ -398,6 +418,7 @@ enum Stat {
     Date,
     Weather,
     Milestone,
+    DevelopmentPoints,
 }
 
 #[derive(Component)]
@@ -519,6 +540,25 @@ fn setup_hud(
                 if sim.world.climate().is_some() {
                     stat_block(stats, t("hud-weather"), Stat::Weather);
                 }
+                // Arbre de développement : points disponibles ; un clic l'ouvre.
+                stats
+                    .spawn((
+                        DevelopmentBlock,
+                        HudButton { action: Action::ToggleDevelopment, hovered: false },
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            margin: UiRect::horizontal(Val::Px(4.0)),
+                            padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            display: if sim.world.development_on() { Display::Flex } else { Display::None },
+                            ..default()
+                        },
+                        BackgroundColor(BUTTON),
+                    ))
+                    .with_children(|c| {
+                        c.spawn((Text::new(t("hud-development")), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
+                        c.spawn((Text::new("—"), font(&hud_font, 15.0, 600), TextColor(XP_COLOR), Stat::DevelopmentPoints));
+                    });
                 // Paliers : nom et jauge des points ; un clic ouvre le détail.
                 stats
                     .spawn((
@@ -846,6 +886,82 @@ fn setup_hud(
             Node { margin: UiRect::top(Val::Px(8.0)), max_width: Val::Px(300.0), ..default() },
         ));
     });
+    // Arbre de développement : une ligne par famille, un bouton par nœud.
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(64.0),
+            left: Val::Px(0.0),
+            width: Val::Percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        })
+        .with_children(|wrap| {
+            wrap.spawn((
+                DevelopmentPanel,
+                Blocker,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    width: Val::Px(820.0),
+                    padding: UiRect::all(Val::Px(14.0)),
+                    row_gap: Val::Px(6.0),
+                    border_radius: BorderRadius::all(Val::Px(12.0)),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+            ))
+            .with_children(|panel| {
+                panel
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
+                    .with_children(|head| {
+                        head.spawn((Text::new(t("development-title")), font(&hud_font, 17.0, 700), TextColor(TEXT)));
+                        spawn_button(head, &hud_font, "×".into(), Action::ToggleDevelopment, 30.0);
+                    });
+                panel.spawn((DevelopmentPoints, Text::new(""), font(&hud_font, 14.0, 700), TextColor(XP_COLOR)));
+                panel.spawn((
+                    Text::new(t("development-hint")),
+                    font(&hud_font, 12.0, 400),
+                    TextColor(TEXT_DIM),
+                    Node { margin: UiRect::bottom(Val::Px(4.0)), ..default() },
+                ));
+                for group in ServiceGroup::ALL {
+                    let nodes: Vec<ServiceKind> = ServiceKind::ALL.iter().copied().filter(|k| k.group() == group && k.node().is_some()).collect();
+                    if nodes.is_empty() {
+                        continue;
+                    }
+                    panel
+                        .spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() })
+                        .with_children(|row| {
+                            row.spawn((
+                                Text::new(t(group.message_key())),
+                                font(&hud_font, 13.0, 600),
+                                TextColor(TEXT_DIM),
+                                Node { width: Val::Px(150.0), ..default() },
+                            ));
+                            row.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                flex_wrap: FlexWrap::Wrap,
+                                column_gap: Val::Px(6.0),
+                                row_gap: Val::Px(4.0),
+                                ..default()
+                            })
+                            .with_children(|buttons| {
+                                for kind in nodes {
+                                    let cost = kind.node().map_or(0, |n| n.cost);
+                                    let label = texts.format("development-node", &[("name", Arg::from(t(kind.message_key()))), ("points", Arg::from(cost))]);
+                                    spawn_button(buttons, &hud_font, label, Action::Develop(kind), 0.0);
+                                }
+                            });
+                        });
+                }
+            });
+        });
     // Bandeau d'un palier atteint, en haut au centre.
     commands
         .spawn(Node {
@@ -1076,6 +1192,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::ToggleBudget => tools.budget_open,
         Action::ToggleAlerts => tools.alerts_open,
         Action::ToggleProgression => tools.progression_open,
+        Action::ToggleDevelopment => tools.development_open,
+        Action::Develop(kind) => sim.world.progression().is_some_and(|p| p.developed(kind)),
         Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert => false,
     }
 }
@@ -1174,6 +1292,12 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             tools.budget_open &= !tools.progression_open;
             tools.alerts_open &= !tools.progression_open;
         }
+        Action::ToggleDevelopment => tools.development_open = !tools.development_open,
+        Action::Develop(kind) => {
+            if sim.world.progression().is_some_and(|p| p.check_node(kind).is_ok()) {
+                sim.world.queue(Command::DevelopService { kind });
+            }
+        }
         // Traité par `hud_buttons` (il faut la caméra et les alertes).
         Action::NextAlert => {}
         Action::Tax(index, delta) => {
@@ -1212,10 +1336,46 @@ fn action_milestone(action: Action) -> Option<u8> {
     })
 }
 
-/// Palier à atteindre si le bouton est encore verrouillé.
-fn locked(action: Action, world: &World) -> Option<u8> {
+/// Pourquoi un bouton est encore verrouillé.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lock {
+    /// Il faut atteindre ce palier.
+    Milestone(u8),
+    /// Service à acheter dans l'arbre de développement.
+    Undeveloped(ServiceKind),
+    /// Nœud de l'arbre pas encore achetable.
+    Tree(sim_core::progression::TreeError),
+}
+
+/// Le bouton dépend-il de la progression (libellé grisé s'il est verrouillé) ?
+fn lockable(action: Action) -> bool {
+    action_milestone(action).is_some() || matches!(action, Action::Develop(_))
+}
+
+/// Verrou d'un bouton, s'il y en a un.
+fn lock(action: Action, world: &World) -> Option<Lock> {
+    use sim_core::progression::TreeError;
     let progression = world.progression()?;
-    action_milestone(action).filter(|m| !progression.reached(*m))
+    if let Some(milestone) = action_milestone(action).filter(|m| !progression.reached(*m)) {
+        return Some(Lock::Milestone(milestone));
+    }
+    match action {
+        Action::Service(kind) if world.development_on() && !progression.developed(kind) => Some(Lock::Undeveloped(kind)),
+        Action::Develop(kind) => match progression.check_node(kind) {
+            Ok(_) | Err(TreeError::AlreadyUnlocked) => None,
+            Err(error) => Some(Lock::Tree(error)),
+        },
+        _ => None,
+    }
+}
+
+/// Explication d'un verrou.
+fn lock_text(texts: &Texts, lock: Lock) -> String {
+    match lock {
+        Lock::Milestone(milestone) => text::locked(texts, milestone),
+        Lock::Undeveloped(kind) => text::undeveloped(texts, kind),
+        Lock::Tree(error) => text::command_error(texts, &sim_core::CommandError::Tree(error)),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1237,8 +1397,12 @@ fn hud_buttons(
     let clicked = mouse.just_released(MouseButton::Left);
     for (button, _) in &buttons {
         if clicked && button.hovered {
-            if let Some(milestone) = locked(button.action, &sim.world) {
-                feed.push(text::locked(&texts, milestone), true);
+            if let Some(lock) = lock(button.action, &sim.world) {
+                feed.push(lock_text(&texts, lock), true);
+                // Un service à acheter : l'arbre s'ouvre.
+                if matches!(lock, Lock::Undeveloped(_)) {
+                    tools.development_open = true;
+                }
                 break;
             }
             if button.action == Action::NextAlert {
@@ -1249,7 +1413,7 @@ fn hud_buttons(
         }
     }
     for (button, mut color) in &mut buttons {
-        let wanted = if locked(button.action, &sim.world).is_some() {
+        let wanted = if lock(button.action, &sim.world).is_some() {
             BUTTON_LOCKED
         } else if is_active(button.action, &tools, &sim) {
             BUTTON_ACTIVE
@@ -1264,10 +1428,10 @@ fn hud_buttons(
     }
     // Libellé grisé tant que le bouton est verrouillé.
     for (button, entity) in &owners {
-        if action_milestone(button.action).is_none() {
+        if !lockable(button.action) {
             continue;
         }
-        let wanted = if locked(button.action, &sim.world).is_some() { TEXT_DIM.with_alpha(0.55) } else { TEXT };
+        let wanted = if lock(button.action, &sim.world).is_some() { TEXT_DIM.with_alpha(0.55) } else { TEXT };
         for child in labels.get(entity).into_iter().flatten() {
             if let Ok(mut color) = label_colors.get_mut(*child) {
                 if color.0 != wanted {
@@ -1298,7 +1462,12 @@ fn hud_keys(
     mut tools: ResMut<Tools>,
     mut pause: ResMut<crate::screens::PauseMenu>,
 ) {
-    // Échap : d'abord annuler le geste, l'outil, le sous-menu ; sinon pause.
+    // Échap : d'abord fermer l'arbre, annuler le geste, l'outil, le
+    // sous-menu ; sinon pause.
+    if keys.just_pressed(KeyCode::Escape) && tools.development_open && !pause.open {
+        tools.development_open = false;
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         let busy = pause.open || tools.controller.tool != Tool::Select || tools.open.is_some() || tools.selected.is_some();
         if pause.open || !busy {
@@ -2890,6 +3059,10 @@ fn update_stats(sim: Res<Sim>, texts: Res<Texts>, mut stats: Query<(&Stat, &mut 
     for (stat, mut text) in &mut stats {
         let value = match stat {
             Stat::Population => text::inhabitants(&texts, snapshot.population),
+            Stat::DevelopmentPoints => {
+                let Some(p) = sim.world.progression() else { continue };
+                texts.format("hud-development-value", &[("points", Arg::from(p.points().1))])
+            }
             Stat::Milestone => {
                 let Some(p) = sim.world.progression() else { continue };
                 milestone_label(&texts, p.milestone())
@@ -2959,13 +3132,25 @@ fn update_tooltip(
     let Ok((mut text, mut color, mut node)) = tooltip.single_mut() else { return };
     let cursor = windows.iter().next().and_then(Window::cursor_position);
     // Bouton verrouillé sous le curseur : le palier qui le débloque.
-    let lock = buttons.iter().find(|b| b.hovered).and_then(|b| locked(b.action, &sim.world));
-    if let (Some(cursor), Some(milestone)) = (cursor, lock) {
-        let message = text::locked(&texts, milestone);
+    // Nœud de l'arbre sous le curseur : son prix, ou ce qui manque.
+    let hovered = buttons.iter().find(|b| b.hovered).map(|b| b.action);
+    let explained = hovered.and_then(|action| match (action, lock(action, &sim.world)) {
+        (_, Some(l)) => Some((lock_text(&texts, l), true)),
+        (Action::Develop(kind), None) => {
+            let name = Arg::from(texts.text(kind.message_key()));
+            if sim.world.progression().is_some_and(|p| p.developed(kind)) {
+                Some((texts.format("development-done", &[("name", name)]), false))
+            } else {
+                Some((texts.format("development-buy", &[("name", name), ("points", Arg::from(kind.node().map_or(0, |n| n.cost)))]), false))
+            }
+        }
+        _ => None,
+    });
+    if let (Some(cursor), Some((message, error))) = (cursor, explained) {
         if text.0 != message {
             text.0 = message;
         }
-        color.0 = TEXT_ERROR;
+        color.0 = if error { TEXT_ERROR } else { TEXT };
         let width = windows.iter().next().map_or(f32::MAX, Window::width);
         node.left = Val::Px(if cursor.x > width - 320.0 { cursor.x - 300.0 } else { cursor.x + 18.0 });
         node.top = Val::Px((cursor.y - 44.0).max(0.0));
@@ -3120,6 +3305,11 @@ fn progression_content(tools: &Tools, world: &World, texts: &Texts) -> Option<(S
         let permits = texts.format("progression-permits-value", &[("used", Arg::from(territory.bought())), ("total", Arg::from(p.permits()))]);
         rows.push((texts.text("progression-permits"), permits));
     }
+    if world.development_on() {
+        let (earned, available) = p.points();
+        let points = texts.format("progression-points-value", &[("available", Arg::from(available)), ("earned", Arg::from(earned))]);
+        rows.push((texts.text("progression-points"), points));
+    }
     let first = usize::from(p.milestone()) + 1;
     if first < MILESTONES {
         rows.push((texts.text("progression-upcoming"), String::new()));
@@ -3194,13 +3384,61 @@ fn update_progression(
         let value = if which.0 == 0 {
             texts.format("banner-milestone", &[("milestone", Arg::from(milestone_label(&texts, milestone)))])
         } else {
-            texts.format(
+            let detail = texts.format(
                 "banner-milestone-detail",
                 &[("reward", Arg::from(text::money(&texts, reward))), ("unlocks", Arg::from(unlocks_or_none(&texts, milestone)))],
-            )
+            );
+            let points = sim_core::progression::MILESTONE_POINTS[usize::from(milestone)];
+            if sim.world.development_on() && points > 0 {
+                format!("{detail}\n{}", texts.format("banner-points", &[("points", Arg::from(points))]))
+            } else {
+                detail
+            }
         };
         if text.0 != value {
             text.0 = value;
+        }
+    }
+}
+
+/// `CITYMAYOR_XP=5000` : points d'expansion offerts en début de partie, pour
+/// voir paliers et arbre sans jouer (captures ; hors journal).
+fn grant_tour_xp(mut sim: ResMut<Sim>) {
+    if let Some(xp) = std::env::var("CITYMAYOR_XP").ok().and_then(|v| v.parse().ok()) {
+        sim.world.grant_xp_for_tour(xp);
+    }
+}
+
+/// Bouton et panneau de l'arbre de développement.
+#[allow(clippy::type_complexity)]
+fn update_development(
+    sim: Res<Sim>,
+    texts: Res<Texts>,
+    mut tools: ResMut<Tools>,
+    mut nodes: ParamSet<(Query<&mut Node, With<DevelopmentBlock>>, Query<&mut Node, With<DevelopmentPanel>>)>,
+    mut points: Query<&mut Text, With<DevelopmentPoints>>,
+) {
+    let on = sim.world.development_on();
+    tools.development_open &= on;
+    let open = tools.development_open;
+    let show = |node: &mut Node, visible: bool| {
+        let display = if visible { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    };
+    for mut node in &mut nodes.p0() {
+        show(&mut node, on);
+    }
+    for mut node in &mut nodes.p1() {
+        show(&mut node, open);
+    }
+    let Some(p) = sim.world.progression().filter(|_| open) else { return };
+    let (earned, available) = p.points();
+    let line = texts.format("development-points", &[("available", Arg::from(available)), ("earned", Arg::from(earned))]);
+    for mut text in &mut points {
+        if text.0 != line {
+            text.0.clone_from(&line);
         }
     }
 }

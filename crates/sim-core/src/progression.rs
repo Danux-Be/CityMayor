@@ -10,6 +10,13 @@
 //! accorde des permis d'achat de parcelles et débloque routes, services et
 //! outils. Tout est en entiers ; une partie sans progression (démo,
 //! anciennes sauvegardes, « tout débloquer ») a tout dès le départ.
+//!
+//! Arbre de développement (règles 14 et plus) : chaque palier rapporte aussi
+//! des points de développement. Les bâtiments de base d'une famille de
+//! services viennent avec leur palier ; les autres sont des nœuds de l'arbre,
+//! à acheter avec ces points une fois leur palier atteint (et leur parent
+//! acheté, s'ils en ont un). Les points ne suffisent pas à tout prendre tôt :
+//! il faut choisir.
 
 use crate::fixed::Fixed;
 use crate::road::RoadSpec;
@@ -30,6 +37,9 @@ pub const MILESTONE_REWARD_CENTS: [i64; MILESTONES] = [
     0, 500_000, 1_000_000, 1_500_000, 2_000_000, 3_000_000, 4_000_000, 5_000_000, 6_500_000, 8_000_000, 10_000_000, 12_500_000, 15_000_000, 17_500_000,
     20_000_000, 25_000_000, 30_000_000, 35_000_000, 40_000_000, 45_000_000, 50_000_000,
 ];
+
+/// Points de développement gagnés en atteignant chaque palier.
+pub const MILESTONE_POINTS: [u32; MILESTONES] = [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10];
 
 /// Permis d'achat de parcelles cumulés à chaque palier.
 pub const MILESTONE_PERMITS: [u32; MILESTONES] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 19, 22, 25, 28, 32, 36, 40, 45, 50];
@@ -172,6 +182,125 @@ impl ServiceKind {
     }
 }
 
+/// Nœud de l'arbre de développement : coût en points, et parent éventuel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub cost: u32,
+    pub parent: Option<ServiceKind>,
+}
+
+impl ServiceKind {
+    /// Nœud de l'arbre de développement (`None` : bâtiment de base de sa
+    /// famille, débloqué par son palier seul).
+    #[must_use]
+    pub const fn node(self) -> Option<Node> {
+        const fn n(cost: u32) -> Option<Node> {
+            Some(Node { cost, parent: None })
+        }
+        const fn after(cost: u32, parent: ServiceKind) -> Option<Node> {
+            Some(Node { cost, parent: Some(parent) })
+        }
+        match self {
+            // Base : un ou deux bâtiments par famille.
+            Self::ElementarySchool
+            | Self::HighSchool
+            | Self::MedicalClinic
+            | Self::Cemetery
+            | Self::FireHouse
+            | Self::PoliceStation
+            | Self::WelfareOffice
+            | Self::PostOffice
+            | Self::RadioMast
+            | Self::SmallCoalPlant
+            | Self::WindTurbine
+            | Self::TransformerStation
+            | Self::WaterTower
+            | Self::GroundwaterPump
+            | Self::WaterPumpingStation
+            | Self::SewageOutlet
+            | Self::Landfill
+            | Self::BusDepot
+            | Self::BusStation
+            | Self::RoadMaintenance
+            | Self::SmallPark
+            | Self::Playground => None,
+            Self::College => n(3),
+            Self::University => after(6, Self::College),
+            Self::Hospital => n(3),
+            Self::Crematorium => n(2),
+            Self::FireStation => n(2),
+            Self::FirewatchTower => n(1),
+            Self::EmergencyShelter => after(2, Self::FireStation),
+            Self::FireHelicopterDepot => after(5, Self::FireStation),
+            Self::PoliceHeadquarters => n(4),
+            Self::Prison => after(5, Self::PoliceHeadquarters),
+            Self::CityHall => n(3),
+            Self::CentralBank => after(6, Self::CityHall),
+            Self::PostSorting => n(2),
+            Self::TelecomTower => n(4),
+            Self::BatteryStorage => n(1),
+            Self::SolarStation => n(2),
+            Self::GasPlant => n(3),
+            Self::CoalPlant => n(3),
+            Self::GeothermalPlant => n(4),
+            Self::NuclearPlant => after(8, Self::GasPlant),
+            Self::WastewaterPlant => n(2),
+            Self::RecyclingCenter => n(2),
+            Self::IncinerationPlant => n(3),
+            Self::TaxiDepot => n(1),
+            Self::TramDepot => n(4),
+            Self::SubwayStation => after(5, Self::TramDepot),
+            Self::TrainStation => n(6),
+            Self::ParkingHall => n(2),
+            Self::AutomatedParking => after(3, Self::ParkingHall),
+            Self::DogPark => n(1),
+            Self::CityPark => n(2),
+            Self::SkatePark => n(2),
+            Self::ParkMaintenance => n(1),
+            Self::SportsPark => after(4, Self::CityPark),
+        }
+    }
+
+    /// Indice dans [`ServiceKind::ALL`] (un bit par genre).
+    fn bit(self) -> u64 {
+        1u64 << ServiceKind::ALL.iter().position(|k| *k == self).unwrap_or(0)
+    }
+}
+
+/// Pourquoi un nœud de l'arbre ne peut pas être acheté.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeError {
+    /// Bâtiment de base : rien à acheter.
+    NotANode,
+    AlreadyUnlocked,
+    /// Son palier n'est pas atteint.
+    Milestone(u8),
+    /// Son parent n'est pas acheté.
+    Parent(ServiceKind),
+    NotEnoughPoints,
+}
+
+impl TreeError {
+    pub const ALL: [Self; 5] = [Self::NotANode, Self::AlreadyUnlocked, Self::Milestone(1), Self::Parent(ServiceKind::College), Self::NotEnoughPoints];
+
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::NotANode => "error-tree-not-a-node",
+            Self::AlreadyUnlocked => "error-tree-unlocked",
+            Self::Milestone(_) => "error-locked",
+            Self::Parent(_) => "error-tree-parent",
+            Self::NotEnoughPoints => "error-tree-points",
+        }
+    }
+}
+
+/// Points de développement gagnés jusqu'au palier `milestone` compris.
+#[must_use]
+pub fn points_until(milestone: u8) -> u32 {
+    MILESTONE_POINTS[..=usize::from(milestone).min(MILESTONES - 1)].iter().sum()
+}
+
 /// Ce que débloque un palier, pour l'afficher.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unlocks {
@@ -212,6 +341,10 @@ pub struct Progression {
     peak_road_m: i64,
     /// Services déjà construits une fois (un bit par genre).
     built: u64,
+    /// Nœuds de l'arbre achetés (un bit par genre).
+    developed: u64,
+    /// Points de développement dépensés.
+    spent: u32,
 }
 
 impl Progression {
@@ -265,8 +398,7 @@ impl Progression {
 
     /// Premier bâtiment d'un service : un bonus, une seule fois par genre.
     pub fn service_built(&mut self, kind: ServiceKind) {
-        let index = ServiceKind::ALL.iter().position(|k| *k == kind).unwrap_or(0);
-        let bit = 1u64 << index;
+        let bit = kind.bit();
         if self.built & bit == 0 {
             self.built |= bit;
             self.xp += FIRST_SERVICE_XP + u64::try_from(kind.cost_cents() / 100_000).unwrap_or(0);
@@ -287,6 +419,58 @@ impl Progression {
     #[must_use]
     pub const fn reached(&self, milestone: u8) -> bool {
         self.milestone >= milestone
+    }
+
+    /// Points de développement gagnés, et encore disponibles.
+    #[must_use]
+    pub fn points(&self) -> (u32, u32) {
+        let earned = points_until(self.milestone);
+        (earned, earned.saturating_sub(self.spent))
+    }
+
+    /// Le service est-il permis par l'arbre (bâtiment de base, ou nœud
+    /// acheté) ?
+    #[must_use]
+    pub fn developed(&self, kind: ServiceKind) -> bool {
+        kind.node().is_none() || self.developed & kind.bit() != 0
+    }
+
+    /// Le nœud peut-il être acheté ? Renvoie son coût.
+    ///
+    /// # Errors
+    /// Voir [`TreeError`].
+    pub fn check_node(&self, kind: ServiceKind) -> Result<u32, TreeError> {
+        let node = kind.node().ok_or(TreeError::NotANode)?;
+        if self.developed(kind) {
+            return Err(TreeError::AlreadyUnlocked);
+        }
+        if !self.reached(kind.milestone()) {
+            return Err(TreeError::Milestone(kind.milestone()));
+        }
+        if let Some(parent) = node.parent.filter(|p| !self.developed(*p)) {
+            return Err(TreeError::Parent(parent));
+        }
+        if self.points().1 < node.cost {
+            return Err(TreeError::NotEnoughPoints);
+        }
+        Ok(node.cost)
+    }
+
+    /// Achète un nœud.
+    ///
+    /// # Errors
+    /// Voir [`TreeError`].
+    pub fn develop(&mut self, kind: ServiceKind) -> Result<u32, TreeError> {
+        let cost = self.check_node(kind)?;
+        self.developed |= kind.bit();
+        self.spent += cost;
+        Ok(cost)
+    }
+
+    /// Visites guidées : ajoute des points d'expansion (hors journal).
+    #[doc(hidden)]
+    pub fn grant_xp_for_tour(&mut self, xp: u64) {
+        self.xp += xp;
     }
 }
 
@@ -312,6 +496,66 @@ mod tests {
         assert!(start.services.contains(&ServiceKind::SewageOutlet));
         // Chaque palier jusqu'au 15e débloque quelque chose.
         assert!((1..=15).all(|m| !unlocks(m).is_empty()));
+    }
+
+    #[test]
+    fn the_tree_fits_the_milestones() {
+        let nodes: Vec<_> = ServiceKind::ALL.iter().copied().filter(|k| k.node().is_some()).collect();
+        assert_eq!(nodes.len(), 34);
+        let total: u32 = nodes.iter().map(|k| k.node().unwrap().cost).sum();
+        // Presque tout à la fin, mais pas tôt.
+        assert!(total <= points_until(20) && total + 10 >= points_until(20), "{total} pour {}", points_until(20));
+        for kind in &nodes {
+            let node = kind.node().unwrap();
+            assert!(node.cost >= 1);
+            if let Some(parent) = node.parent {
+                assert!(parent.node().is_some() && parent.group() == kind.group(), "{kind:?}");
+                assert!(parent.milestone() <= kind.milestone(), "{kind:?}");
+            }
+        }
+        // Chaque famille a un bâtiment de base, débloqué au plus tôt.
+        for group in crate::service::ServiceGroup::ALL {
+            let kinds: Vec<_> = ServiceKind::ALL.iter().filter(|k| k.group() == group).collect();
+            let basic = kinds.iter().filter(|k| k.node().is_none()).map(|k| k.milestone()).min();
+            assert!(basic.is_some_and(|m| kinds.iter().all(|k| k.milestone() >= m)), "{group:?}");
+        }
+    }
+
+    #[test]
+    fn nodes_cost_points_and_follow_their_parents() {
+        let mut p = Progression::starting(0, 0);
+        assert_eq!(p.check_node(ServiceKind::ElementarySchool), Err(TreeError::NotANode));
+        assert_eq!(p.check_node(ServiceKind::College), Err(TreeError::Milestone(8)));
+        p.round(5_000, Fixed::ZERO, 0);
+        p.advance();
+        assert_eq!(p.milestone(), 8);
+        assert_eq!(p.points(), (20, 20));
+        assert_eq!(p.check_node(ServiceKind::University), Err(TreeError::Milestone(11)));
+        assert!(!p.developed(ServiceKind::College) && p.developed(ServiceKind::HighSchool));
+        assert_eq!(p.develop(ServiceKind::College), Ok(3));
+        assert_eq!(p.develop(ServiceKind::College), Err(TreeError::AlreadyUnlocked));
+        assert!(p.developed(ServiceKind::College));
+        assert_eq!(p.check_node(ServiceKind::FireHelicopterDepot), Err(TreeError::Milestone(13)));
+        assert_eq!(p.check_node(ServiceKind::EmergencyShelter), Err(TreeError::Milestone(10)));
+        p.round(10_000, Fixed::ZERO, 0);
+        p.advance();
+        assert_eq!(p.check_node(ServiceKind::EmergencyShelter), Err(TreeError::Parent(ServiceKind::FireStation)));
+        // Dépenser tout ce qui reste.
+        for kind in [ServiceKind::FireStation, ServiceKind::Hospital, ServiceKind::GasPlant, ServiceKind::CityHall, ServiceKind::PoliceHeadquarters] {
+            assert!(p.develop(kind).is_ok(), "{kind:?}");
+        }
+        assert_eq!(p.milestone(), 10);
+        assert_eq!(p.points(), (30, 30 - 3 - 2 - 3 - 3 - 3 - 4));
+        assert_eq!(p.develop(ServiceKind::Prison), Err(TreeError::Milestone(12)));
+        assert_eq!(p.develop(ServiceKind::TramDepot), Ok(4));
+        assert_eq!(p.points().1, 8);
+        assert_eq!(p.develop(ServiceKind::TelecomTower), Err(TreeError::Milestone(12)));
+        assert_eq!(p.develop(ServiceKind::SportsPark), Err(TreeError::Parent(ServiceKind::CityPark)));
+        for kind in [ServiceKind::CityPark, ServiceKind::SportsPark] {
+            assert!(p.develop(kind).is_ok());
+        }
+        assert_eq!(p.points().1, 2);
+        assert_eq!(p.develop(ServiceKind::IncinerationPlant), Err(TreeError::NotEnoughPoints));
     }
 
     #[test]

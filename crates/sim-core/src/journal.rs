@@ -193,6 +193,7 @@ pub fn encode(command: &Command) -> String {
         Command::Undo => "undo".to_owned(),
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
         Command::SetProgression { enabled } => join("progression", &[i64::from(*enabled)]),
+        Command::DevelopService { kind } => format!("develop-{}", kind.slug()),
     }
 }
 
@@ -289,6 +290,11 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(1)?;
             Command::RemovePowerLine { id: u32_of(f[0])? }
         }
+        develop if develop.starts_with("develop-") => {
+            need(0)?;
+            let slug = &develop["develop-".len()..];
+            Command::DevelopService { kind: ServiceKind::from_slug(slug).ok_or_else(|| format!("service inconnu : {slug}"))? }
+        }
         service if service.starts_with("service-") => {
             need(2)?;
             let slug = &service["service-".len()..];
@@ -327,6 +333,7 @@ mod tests {
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
             Command::SetProgression { enabled: true },
+            Command::DevelopService { kind: ServiceKind::NuclearPlant },
             Command::Terraform { stroke: TerrainStroke { kind: BrushKind::Slope, radius_m: 56, strength: 2, points: vec![p(1, -2), p(65_536, 9)] } },
             Command::Paint { stroke: PaintStroke { surface: Some(Surface::Gravel), radius_m: 32, points: vec![p(1, -2), p(5, 6)] } },
             Command::Paint { stroke: PaintStroke { surface: None, radius_m: 16, points: vec![p(1, 2)] } },
