@@ -36,30 +36,55 @@ pub fn scenario_with_rules(name: &str, rules: u32) -> Option<World> {
         "services" => Some(scene::service_parade()),
         "corners" => Some(scene::corner_district()),
         _ => {
-            let mut parts = name.split(':');
-            let map = MapType::from_name(parts.next()?)?;
-            let seed = parts.next()?.parse().ok()?;
-            match (parts.next(), parts.next()) {
-                (None, _) => Some(scene::map_world(map, seed)),
-                (Some(size), None) if size.parse() == Ok(scene::LARGE_MAP_TILES) => Some(scene::large_map_world(map, seed)),
-                _ => None,
+            let (map, seed, large, free) = parse_map(name)?;
+            if !large {
+                return Some(scene::map_world(map, seed));
             }
+            Some(with_progression(scene::large_map_world(map, seed), free, rules))
         }
     }
 }
 
-/// Scénario d'une grande carte choisie : `type:graine:côté en tuiles` (sans
-/// côté : les cartes de 2 km d'avant).
+/// Suffixe d'une carte où tout est débloqué d'emblée.
+const FREE_SUFFIX: &str = ":free";
+
+/// Carte d'un nom de scénario : type, graine, grande carte ?, tout débloqué ?
+fn parse_map(name: &str) -> Option<(MapType, u64, bool, bool)> {
+    let (base, free) = name.strip_suffix(FREE_SUFFIX).map_or((name, false), |b| (b, true));
+    let mut parts = base.split(':');
+    let map = MapType::from_name(parts.next()?)?;
+    let seed = parts.next()?.parse().ok()?;
+    match (parts.next(), parts.next()) {
+        (None, _) if !free => Some((map, seed, false, false)),
+        (Some(size), None) if size.parse() == Ok(scene::LARGE_MAP_TILES) => Some((map, seed, true, free)),
+        _ => None,
+    }
+}
+
+/// Une grande carte neuve démarre ses paliers après ses routes de départ
+/// (règles 13 et plus) ; « tout débloquer » s'en passe.
+fn with_progression(mut world: World, free: bool, rules: u32) -> World {
+    if !free && rules >= sim_core::PROGRESSION_RULES {
+        world.queue(sim_core::Command::SetProgression { enabled: true });
+    }
+    world
+}
+
+/// Scénario d'une grande carte choisie : `type:graine:côté en tuiles`, suivi
+/// de `:free` si tout est débloqué (sans côté : les cartes de 2 km d'avant).
 #[must_use]
-pub fn map_scenario(map: MapType, seed: u64) -> String {
-    format!("{}:{seed}:{}", map.name(), scene::LARGE_MAP_TILES)
+pub fn map_scenario(map: MapType, seed: u64, free: bool) -> String {
+    format!("{}:{seed}:{}{}", map.name(), scene::LARGE_MAP_TILES, if free { FREE_SUFFIX } else { "" })
 }
 
 /// Dernière carte prévisualisée, pour ne pas la générer deux fois (plusieurs
 /// secondes) entre le menu et la partie.
 static PREVIEWED: std::sync::Mutex<Option<(String, World)>> = std::sync::Mutex::new(None);
 
-/// Garde une carte prête, telle que [`scenario`] la construirait.
+/// Garde une carte prête, telle que [`scene::large_map_world`] la
+/// construit, sous le nom de son scénario avec paliers
+/// (`map_scenario(.., false)`) : elle sert aussi à sa version « tout
+/// débloquer ».
 pub fn remember(name: String, world: World) {
     if let Ok(mut slot) = PREVIEWED.lock() {
         *slot = Some((name, world));
@@ -100,7 +125,10 @@ pub struct Session {
 /// # Errors
 /// Scénario inconnu.
 pub fn new_game(scenario_name: &str, name: &str, ticks: u64, progress: &mut dyn FnMut(f32)) -> Result<Session, String> {
-    let mut world = remembered(scenario_name).or_else(|| scenario(scenario_name)).ok_or_else(|| format!("scénario inconnu : {scenario_name}"))?;
+    let ready = parse_map(scenario_name)
+        .filter(|(_, _, large, _)| *large)
+        .and_then(|(map, seed, _, free)| remembered(&map_scenario(map, seed, false)).map(|w| with_progression(w, free, sim_core::RULES)));
+    let mut world = ready.or_else(|| scenario(scenario_name)).ok_or_else(|| format!("scénario inconnu : {scenario_name}"))?;
     let skip = world.journal().len();
     for tick in 0..ticks {
         if scenario_name == "demo" && tick == ticks / 2 {
@@ -579,11 +607,13 @@ mod tests {
 
     #[test]
     fn large_maps_reload_with_their_land() {
-        let name = map_scenario(MapType::Valley, 3);
-        // Une carte déjà prévisualisée sert telle quelle, une seule fois.
-        remember(name.clone(), scenario(&name).unwrap());
+        let name = map_scenario(MapType::Valley, 3, true);
+        // Une carte déjà prévisualisée sert telle quelle, une seule fois,
+        // avec ou sans paliers.
+        remember(map_scenario(MapType::Valley, 3, false), crate::scene::large_map_world(MapType::Valley, 3));
         let mut session = new_game(&name, "Town", 2, &mut |_| {}).unwrap();
-        assert!(remembered(&name).is_none());
+        assert!(remembered(&map_scenario(MapType::Valley, 3, false)).is_none());
+        assert!(session.world.progression().is_none(), "tout est débloqué");
         let row = (0..16).find(|r| session.world.check_parcel(4, *r).is_ok()).unwrap();
         session.world.queue(Command::BuyLand { column: 4, row });
         session.world.tick();
@@ -605,6 +635,38 @@ mod tests {
         assert_eq!(loaded.world.power_lines(), session.world.power_lines());
         assert_eq!(loaded.world.terrain(), session.world.terrain());
         assert_eq!(loaded.world.snapshot(), session.world.snapshot());
+    }
+
+    #[test]
+    fn new_maps_start_at_the_founding_milestone() {
+        let name = map_scenario(MapType::Valley, 3, false);
+        let mut session = new_game(&name, "Town", 2, &mut |_| {}).unwrap();
+        let progression = session.world.progression().expect("paliers actifs");
+        assert_eq!((progression.milestone(), progression.xp()), (0, 0), "l'autoroute de départ ne rapporte rien");
+        let row = (0..16).find(|r| session.world.check_parcel(4, *r) != Err(sim_core::LandError::NotAdjacent)).unwrap();
+        session.world.queue(Command::BuyLand { column: 4, row });
+        session.world.queue(Command::SetTaxes { residential_percent: 14, business_percent: 14 });
+        let rejected: Vec<_> = session.world.tick().rejects().cloned().collect();
+        assert_eq!(
+            rejected,
+            [Command::BuyLand { column: 4, row }, Command::SetTaxes { residential_percent: 14, business_percent: 14 }]
+                .map(|c| { sim_core::CommandError::Locked { milestone: session.world.locked(&c).unwrap() } })
+        );
+        for _ in 0..500 {
+            session.world.tick();
+        }
+        // Le rejeu retrouve les mêmes refus et la même progression.
+        let loaded = load(&session.to_save(), &mut |_| {}).unwrap();
+        assert_eq!(loaded.world.progression(), session.world.progression());
+        assert_eq!(loaded.world.snapshot(), session.world.snapshot());
+        assert_eq!(loaded.world.territory(), session.world.territory());
+        // Une partie d'avant les paliers se rejoue sans eux.
+        let mut old = scenario_with_rules(&name, sim_core::PROGRESSION_RULES - 1).unwrap();
+        old.set_rules(sim_core::PROGRESSION_RULES - 1);
+        old.tick();
+        assert!(old.progression().is_none());
+        assert_eq!(old.journal().len() + 1, scenario(&name).unwrap().journal().len());
+        assert!(scenario("valley:3:free").is_none() && scenario("valley:3:1024:free:free").is_none());
     }
 
     #[test]

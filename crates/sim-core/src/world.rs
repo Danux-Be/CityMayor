@@ -97,6 +97,11 @@ pub struct SimConfig {
     /// Écoles et niveau d'études (règles [`EDUCATION_RULES`] et plus).
     /// `false` : personne ne va à l'école, et personne ne s'en plaint.
     pub education_required: bool,
+    /// Paliers et déblocages (règles [`PROGRESSION_RULES`] et plus).
+    /// `false` (scénarios, démo, « tout débloquer ») : tout est permis.
+    /// Une carte neuve l'active par [`Command::SetProgression`], après ses
+    /// routes de départ.
+    pub progression: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -166,6 +171,7 @@ impl Default for SimConfig {
             police_required: true,
             fire_required: true,
             education_required: true,
+            progression: false,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -219,6 +225,11 @@ pub enum SimEvent {
         error: CommandError,
     },
     /// Un rond-point a été posé (ses 8 segments d'anneau).
+    /// Palier atteint : sa prime est versée.
+    MilestoneReached {
+        milestone: u8,
+        reward_cents: i64,
+    },
     RoundaboutBuilt {
         center: Point,
         segments: u32,
@@ -410,6 +421,8 @@ pub struct World {
     police: crate::police::Police,
     fire: crate::fire::Fire,
     education: crate::education::Education,
+    /// Paliers (règles [`PROGRESSION_RULES`] et plus, si activés).
+    progression: crate::progression::Progression,
     /// Pollution (règles [`POLLUTION_RULES`] et plus).
     pollution: crate::pollution::Pollution,
 }
@@ -448,7 +461,7 @@ pub struct World {
 /// 12. Éducation : élèves par logement, écoles à places, inscription par la
 ///     route ; un enfant sans école rend moins heureux ; le niveau d'études
 ///     donne des emplois qualifiés (plus d'impôts).
-pub const RULES: u32 = 12;
+pub const RULES: u32 = 13;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -477,6 +490,9 @@ pub const FIRE_RULES: u32 = 11;
 
 /// Première version des règles où l'éducation compte.
 pub const EDUCATION_RULES: u32 = 12;
+
+/// Première version des règles où les paliers débloquent le jeu.
+pub const PROGRESSION_RULES: u32 = 13;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -563,6 +579,7 @@ impl World {
             police: crate::police::Police::default(),
             fire: crate::fire::Fire::default(),
             education: crate::education::Education::default(),
+            progression: crate::progression::Progression::default(),
             pollution: crate::pollution::Pollution::default(),
         }
     }
@@ -928,6 +945,7 @@ impl World {
         let (sick, mourning) = self.step_health();
         let crime = self.step_police();
         let unschooled = self.step_education();
+        self.step_progression();
         let shortfalls = crate::population::Shortfalls { unpowered, dry, undrained, polluted, exposure, garbage, sick, mourning, crime, unschooled };
         self.census =
             Census::recompute_with(&self.buildings, self.config.labor_participation, self.census.happiness, self.config.happiness_smoothing, shortfalls);
@@ -952,6 +970,10 @@ impl World {
     fn apply_commands(&mut self) {
         let (width, height) = (self.zoning.width(), self.zoning.height());
         while let Some(command) = self.commands.pop_front() {
+            if let Some(milestone) = self.locked(&command) {
+                self.events.push(SimEvent::CommandRejected { error: CommandError::Locked { milestone } });
+                continue;
+            }
             match command {
                 Command::ZoneRect { rect, zone } => {
                     let mut changed = 0u32;
@@ -997,6 +1019,12 @@ impl World {
                     self.build_roundabout(center, radius_m, spec);
                 }
                 Command::SetRoadConstruction { enabled } => self.config.road_construction = enabled,
+                Command::SetProgression { enabled } => {
+                    if enabled && !self.config.progression {
+                        self.progression = crate::progression::Progression::starting(self.census.population, self.road_length_m());
+                    }
+                    self.config.progression = enabled;
+                }
                 Command::Terraform { stroke } => {
                     let plan = self.plan_terrain(&stroke);
                     match self.check_terrain(&plan) {
@@ -1373,6 +1401,63 @@ impl World {
         self.police.unsafe_share(self.buildings.totals().population)
     }
 
+    /// Les paliers comptent-ils ?
+    #[must_use]
+    pub fn progression_on(&self) -> bool {
+        self.rules >= PROGRESSION_RULES && self.config.progression
+    }
+
+    /// Progression de la ville (règles [`PROGRESSION_RULES`] et plus, si
+    /// activée).
+    #[must_use]
+    pub fn progression(&self) -> Option<&crate::progression::Progression> {
+        self.progression_on().then_some(&self.progression)
+    }
+
+    /// Palier à atteindre pour une commande encore verrouillée.
+    #[must_use]
+    pub fn locked(&self, command: &Command) -> Option<u8> {
+        use crate::progression::{Feature, road_milestone};
+        if !self.progression_on() {
+            return None;
+        }
+        let needed = match command {
+            Command::BuildRoad { spec, .. } | Command::BuildCurve { spec, .. } => road_milestone(*spec),
+            Command::BuildRoundabout { spec, .. } => Feature::Roundabouts.milestone().max(road_milestone(*spec)),
+            Command::BuildService { kind, .. } => kind.milestone(),
+            Command::BuyLand { .. } => Feature::Land.milestone(),
+            Command::BuildDam { .. } => Feature::Dams.milestone(),
+            Command::BuildPowerLine { .. } => Feature::PowerLines.milestone(),
+            Command::SetTaxes { .. } => Feature::Taxes.milestone(),
+            _ => 0,
+        };
+        (!self.progression.reached(needed)).then_some(needed)
+    }
+
+    /// Longueur du réseau routier (m).
+    fn road_length_m(&self) -> i64 {
+        self.roads.segments().map(|(_, s)| s.length_m.raw() >> 16).sum()
+    }
+
+    /// Points d'expansion et paliers.
+    fn step_progression(&mut self) {
+        if !self.progression_on() || self.tick.raw() % crate::progression::ROUND_TICKS != 0 {
+            return;
+        }
+        let road_m = self.road_length_m();
+        self.progression.round(self.census.population, self.census.happiness, road_m);
+        self.reach_milestones();
+    }
+
+    /// Verse les primes des paliers franchis.
+    fn reach_milestones(&mut self) {
+        for milestone in self.progression.advance() {
+            let reward_cents = crate::progression::MILESTONE_REWARD_CENTS[usize::from(milestone)];
+            self.treasury.funds_cents = self.treasury.funds_cents.saturating_add(reward_cents);
+            self.events.push(SimEvent::MilestoneReached { milestone, reward_cents });
+        }
+    }
+
     fn education_on(&self) -> bool {
         self.rules >= EDUCATION_RULES && self.config.education_required
     }
@@ -1674,6 +1759,10 @@ impl World {
                 }
                 self.treasury.pay_works(plan.cost_cents);
                 self.events.push(SimEvent::ServiceBuilt { kind, cost_cents: plan.cost_cents });
+                if self.progression_on() {
+                    self.progression.service_built(kind);
+                    self.reach_milestones();
+                }
             }
             Err((error, _)) => self.events.push(SimEvent::CommandRejected { error: CommandError::Service(error) }),
         }
@@ -3350,6 +3439,82 @@ mod tests {
         assert_eq!(world.services().len(), 1);
         assert!(world.service_problems(0).contains(crate::alerts::Problem::NoPower));
         assert_eq!(world.education().unwrap().places, [0; 3]);
+    }
+
+    /// Ville de [`health_town`] dont les paliers démarrent maintenant.
+    fn progressing_town() -> World {
+        let mut town = health_town(&[]);
+        town.queue(Command::SetProgression { enabled: true });
+        town.tick();
+        town
+    }
+
+    fn rejects(world: &mut World, command: Command) -> Vec<CommandError> {
+        world.queue(command);
+        world.tick().rejects().cloned().collect()
+    }
+
+    #[test]
+    fn locked_tools_wait_for_their_milestone() {
+        use crate::progression::Feature;
+        let mut town = progressing_town();
+        let p = town.progression().unwrap();
+        assert_eq!((p.milestone(), p.xp()), (0, 0), "la ville de départ ne rapporte rien");
+        let highway = Command::BuildRoad { from: tile_point(2, 40), to: tile_point(40, 40), spec: crate::road::RoadSpec::HIGHWAY };
+        assert_eq!(rejects(&mut town, highway.clone()), [CommandError::Locked { milestone: 8 }]);
+        let school = Command::BuildService { kind: ServiceKind::ElementarySchool, at: tile_point(45, 16) };
+        assert_eq!(rejects(&mut town, school.clone()), [CommandError::Locked { milestone: 2 }]);
+        let taxes = Command::SetTaxes { residential_percent: 12, business_percent: 12 };
+        assert_eq!(rejects(&mut town, taxes.clone()), [CommandError::Locked { milestone: Feature::Taxes.milestone() }]);
+        let roundabout = Command::BuildRoundabout { center: tile_point(60, 40), radius_m: Fixed::from_int(20), spec: crate::road::RoadSpec::TWO_WAY };
+        assert_eq!(rejects(&mut town, roundabout), [CommandError::Locked { milestone: Feature::Roundabouts.milestone() }]);
+        let line = Command::BuildPowerLine { from: tile_point(5, 40), to: tile_point(40, 40) };
+        assert_eq!(rejects(&mut town, line), [CommandError::Locked { milestone: Feature::PowerLines.milestone() }]);
+        let street = Command::BuildRoad { from: tile_point(2, 40), to: tile_point(40, 40), spec: crate::road::RoadSpec::TWO_WAY };
+        assert!(rejects(&mut town, street).is_empty(), "la rue est permise dès la fondation");
+        assert!(town.locked(&Command::BuildService { kind: ServiceKind::SmallCoalPlant, at: tile_point(45, 16) }).is_none());
+
+        // Sans paliers (démo, « tout débloquer ») ou sous les règles 12 : tout est permis.
+        let mut free = health_town(&[]);
+        assert!(free.progression().is_none());
+        assert!([&highway, &school, &taxes].iter().all(|c| free.locked(c).is_none()));
+        let mut old = smog_town(PROGRESSION_RULES - 1, &[]);
+        old.queue(Command::SetProgression { enabled: true });
+        old.tick();
+        assert!(old.progression().is_none() && old.locked(&school).is_none());
+        assert!(rejects(&mut free, taxes).is_empty());
+    }
+
+    #[test]
+    fn a_growing_town_reaches_milestones_and_their_rewards() {
+        let mut town = progressing_town();
+        let start = town.census().population;
+        let (mut reached, mut paid) = (Vec::new(), 0);
+        let mut funds = town.treasury().funds_cents;
+        for _ in 0..4 * town.config().ticks_per_day {
+            let report = town.tick();
+            for event in &report.events {
+                if let SimEvent::MilestoneReached { milestone, reward_cents } = event {
+                    reached.push(*milestone);
+                    paid += reward_cents;
+                    assert!(town.treasury().funds_cents >= funds + reward_cents - town.treasury().works_cents.max(0), "prime versée");
+                }
+            }
+            funds = town.treasury().funds_cents;
+        }
+        let p = town.progression().unwrap();
+        let grown = town.census().population - start;
+        assert!(grown > 0 && p.xp() >= u64::from(grown), "{} points pour {grown} habitants de plus", p.xp());
+        assert!(!reached.is_empty() && reached.windows(2).all(|w| w[1] == w[0] + 1) && reached[0] == 1, "{reached:?}");
+        assert_eq!(*reached.last().unwrap(), p.milestone());
+        assert_eq!(paid, (1..=usize::from(p.milestone())).map(|m| crate::progression::MILESTONE_REWARD_CENTS[m]).sum::<i64>());
+
+        // Le palier 2 débloque l'école ; son premier bâtiment rapporte un bonus.
+        if p.milestone() >= 2 {
+            let xp = p.xp();
+            assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::ElementarySchool, at: tile_point(45, 16) }).is_empty());
+            assert!(town.progression().unwrap().xp() >= xp + 18);
+        }
     }
 
     #[test]

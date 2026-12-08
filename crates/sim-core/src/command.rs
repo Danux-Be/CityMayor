@@ -115,6 +115,10 @@ pub enum Command {
     /// Active ou coupe les chantiers routiers pour les routes tracées
     /// ensuite (scénarios : réseau initial livré ouvert, puis chantiers).
     SetRoadConstruction { enabled: bool },
+    /// Active les paliers (règles 13 et plus) : la ville telle qu'elle est
+    /// part de la fondation, et les routes, services et outils se débloquent
+    /// palier après palier.
+    SetProgression { enabled: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +139,8 @@ pub enum CommandError {
     Service(ServiceError),
     /// Ligne haute tension refusée.
     PowerLine(LineError),
+    /// Pas encore débloqué : il faut atteindre ce palier.
+    Locked { milestone: u8 },
 }
 
 impl CommandError {
@@ -151,6 +157,7 @@ impl CommandError {
             CommandError::Dam(inner) => inner.message_key(),
             CommandError::Service(inner) => inner.message_key(),
             CommandError::PowerLine(inner) => inner.message_key(),
+            CommandError::Locked { .. } => "error-locked",
         }
     }
 }
@@ -166,6 +173,7 @@ impl core::fmt::Display for CommandError {
             CommandError::Service(inner) => write!(f, "service refusé : {inner:?}"),
             CommandError::PowerLine(inner) => write!(f, "ligne refusée : {inner}"),
             CommandError::Terraform(inner) => write!(f, "terrassement refusé : {inner:?}"),
+            CommandError::Locked { milestone } => write!(f, "verrouillé jusqu'au palier {milestone}"),
         }
     }
 }

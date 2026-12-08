@@ -301,3 +301,21 @@ problem-burning = On fire
 problem-no-school = No school
 problem-pollution = Heavy pollution
 info-hint = Click a building, a service, a road or a power line to see its details.
+
+## Milestones
+
+hud-milestone = Milestone
+hud-milestone-value = { $number } · { $name }
+progression-title = Milestones
+progression-milestone = Reached
+progression-xp = Expansion points
+progression-xp-value = { $xp } / { $next }
+progression-permits = Land permits used
+progression-permits-value = { $used } of { $total }
+progression-upcoming = Next milestones
+progression-step = { $xp } XP · { $reward }
+progression-next-unlocks = { $milestone } unlocks: { $unlocks }
+progression-all-reached = Every milestone reached: the whole game is open.
+progression-permits-only = more land permits
+banner-milestone = Milestone reached: { $milestone }
+banner-milestone-detail = Reward { $reward } · Unlocked: { $unlocks }

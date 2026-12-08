@@ -107,6 +107,8 @@ struct NewGame {
     seed: u64,
     /// La prochaine frappe remplace la graine au lieu de la compléter.
     fresh: bool,
+    /// Tout débloqué d'emblée (pas de paliers).
+    unlocked: bool,
     /// Temps depuis le dernier changement (s) : on ne régénère pas la carte à
     /// chaque chiffre tapé.
     idle: f32,
@@ -166,6 +168,8 @@ enum MenuAction {
     NewGame,
     PickMap(MapType),
     RandomSeed,
+    /// Paliers, ou tout débloqué d'emblée.
+    ToggleUnlocked,
     StartGame,
     LoadPage,
     LoadSave(usize),
@@ -708,6 +712,8 @@ fn new_game_panel(p: &mut ChildSpawnerCommands, ui_font: &HudFont, texts: &Texts
             }
             let seed = texts.format("new-seed", &[("seed", Arg::from(game.seed.to_string()))]);
             menu_button(col, ui_font, seed, Some(t("new-seed-hint")), MenuAction::RandomSeed, 18.0);
+            let (mode, hint) = if game.unlocked { ("new-unlocked-on", "new-unlocked-on-hint") } else { ("new-unlocked-off", "new-unlocked-off-hint") };
+            menu_button(col, ui_font, t(mode), Some(t(hint)), MenuAction::ToggleUnlocked, 18.0);
             menu_button_tinted(col, ui_font, t("new-start"), None, MenuAction::StartGame, 24.0, ACCENT);
         });
         row.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }).with_children(|col| {
@@ -809,7 +815,7 @@ fn new_game_page(page: Res<MenuPage>, time: Res<Time>, keys: Res<ButtonInput<Key
         let (map, seed) = (quiet.map, quiet.seed);
         quiet.job = Some(spawn_preview(map, seed, move || {
             let mut world = crate::scene::large_map_world(map, seed);
-            session::remember(session::map_scenario(map, seed), world.clone());
+            session::remember(session::map_scenario(map, seed, false), world.clone());
             world.tick();
             map_preview::preview(&world)
         }));
@@ -896,10 +902,11 @@ fn menu_clicks(
             new_game.set(map, seed);
         }
         MenuAction::RandomSeed => new_game.randomize(),
+        MenuAction::ToggleUnlocked => new_game.unlocked = !new_game.unlocked,
         MenuAction::StartGame => {
             // Carte vierge (la démo pré-construite reste pour le tour de
             // captures). Quelques ticks pour poser la route d'entrée.
-            let scenario = session::map_scenario(new_game.map, new_game.seed);
+            let scenario = session::map_scenario(new_game.map, new_game.seed, new_game.unlocked);
             commands.insert_resource(LoadRequest::New { scenario, ticks: 2 });
             error.0 = None;
             next.set(AppState::Loading);

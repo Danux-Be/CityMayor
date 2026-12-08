@@ -29,10 +29,12 @@ pub enum LandError {
     InsufficientFunds,
     /// Hors de la carte, ou carte sans territoire.
     Unavailable,
+    /// Tous les permis du palier sont utilisés (règles 13 et plus).
+    NoPermit,
 }
 
 impl LandError {
-    pub const ALL: [Self; 4] = [Self::AlreadyOwned, Self::NotAdjacent, Self::InsufficientFunds, Self::Unavailable];
+    pub const ALL: [Self; 5] = [Self::AlreadyOwned, Self::NotAdjacent, Self::InsufficientFunds, Self::Unavailable, Self::NoPermit];
 
     #[must_use]
     pub const fn message_key(self) -> &'static str {
@@ -41,6 +43,7 @@ impl LandError {
             Self::NotAdjacent => "error-land-not-adjacent",
             Self::InsufficientFunds => "error-insufficient-funds",
             Self::Unavailable => "error-out-of-bounds",
+            Self::NoPermit => "error-land-no-permit",
         }
     }
 }
@@ -91,6 +94,12 @@ impl Territory {
         [(1, 0), (-1, 0), (0, 1), (0, -1)]
             .iter()
             .any(|&(dx, dy)| matches!((column.checked_add_signed(dx), row.checked_add_signed(dy)), (Some(c), Some(r)) if self.owns(c, r)))
+    }
+
+    /// Parcelles achetées depuis le départ.
+    #[must_use]
+    pub const fn bought(&self) -> u32 {
+        self.bought
     }
 
     pub(crate) fn add(&mut self, column: u32, row: u32) {
@@ -155,6 +164,9 @@ impl World {
         }
         if !territory.touches(column, row) {
             return Err(LandError::NotAdjacent);
+        }
+        if self.progression().is_some_and(|p| territory.bought() >= p.permits()) {
+            return Err(LandError::NoPermit);
         }
         let price = self.parcel_price_cents(column, row);
         if price > self.treasury().funds_cents { Err(LandError::InsufficientFunds) } else { Ok(price) }
@@ -273,6 +285,34 @@ mod tests {
             assert_eq!(errors(&mut w, curve), [CommandError::NotOwned]);
         }
         assert_eq!(w.roads().live_segments(), 0);
+    }
+
+    #[test]
+    fn milestones_grant_land_permits() {
+        use crate::progression::{Feature, MILESTONE_PERMITS};
+        let mut w = world();
+        w.queue(Command::SetProgression { enabled: true });
+        w.tick();
+        // Fondation : ni achat, ni permis.
+        assert_eq!(errors(&mut w, Command::BuyLand { column: 4, row: 1 }), [CommandError::Locked { milestone: Feature::Land.milestone() }]);
+        // Trois routes de 1,9 km : 114 points, premier palier.
+        for y in [100, 600, 1_100] {
+            w.queue(Command::BuildRoad { from: at(40, y), to: at(1_940, y), spec: RoadSpec::TWO_WAY });
+        }
+        let mut reached = Vec::new();
+        for _ in 0..crate::progression::ROUND_TICKS {
+            reached.extend(w.tick().events.into_iter().filter(|e| matches!(e, SimEvent::MilestoneReached { .. })));
+        }
+        assert_eq!(reached.len(), 1, "{reached:?}");
+        assert_eq!(w.progression().unwrap().milestone(), 1);
+        assert_eq!(MILESTONE_PERMITS[1], 1);
+        assert!(w.check_parcel(4, 1).is_ok());
+        w.queue(Command::BuyLand { column: 4, row: 1 });
+        w.tick();
+        assert!(w.owns_tile(4 * PARCEL_TILES, PARCEL_TILES));
+        // Le permis est pris : la parcelle suivante attend le palier 2.
+        assert_eq!(w.check_parcel(5, 1), Err(LandError::NoPermit));
+        assert_eq!(errors(&mut w, Command::BuyLand { column: 5, row: 1 }), [CommandError::Land(LandError::NoPermit)]);
     }
 
     #[test]
