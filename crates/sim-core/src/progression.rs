@@ -117,10 +117,12 @@ pub enum Feature {
     TramLines,
     /// Voies ferrées et trains (règles 18 et plus), avec la gare de train.
     Railways,
+    /// Voies et lignes de métro (règles 19 et plus), avec la station.
+    Metro,
 }
 
 impl Feature {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Land,
         Self::Taxes,
         Self::Roundabouts,
@@ -131,6 +133,7 @@ impl Feature {
         Self::CoachLines,
         Self::TramLines,
         Self::Railways,
+        Self::Metro,
     ];
 
     /// Palier qui la débloque.
@@ -145,6 +148,7 @@ impl Feature {
             Self::CoachLines => ServiceKind::BusStation.milestone(),
             Self::TramLines => ServiceKind::TramDepot.milestone(),
             Self::Railways => ServiceKind::TrainStation.milestone(),
+            Self::Metro => ServiceKind::SubwayStation.milestone(),
             Self::Dams => 6,
         }
     }
@@ -162,6 +166,7 @@ impl Feature {
             Self::CoachLines => "feature-coach-lines",
             Self::TramLines => "feature-tram-lines",
             Self::Railways => "feature-railways",
+            Self::Metro => "feature-metro",
         }
     }
 }
@@ -437,6 +442,9 @@ pub fn unlocks_under(milestone: u8, rules: u32) -> Unlocks {
     }
     if rules < crate::RAIL_RULES {
         u.features.retain(|f| *f != Feature::Railways);
+    }
+    if rules < crate::METRO_RULES {
+        u.features.retain(|f| *f != Feature::Metro);
     }
     u
 }

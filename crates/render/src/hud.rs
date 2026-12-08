@@ -23,6 +23,7 @@ use bevy::ui::{ComputedNode, UiGlobalTransform};
 use city_ui::Arg;
 use city_ui::text;
 use city_ui::tools::{Ghost, ROUNDABOUT_RADII_M, Tool, ToolController};
+use sim_core::rail::TrackLevel;
 use sim_core::terraform::BRUSH_RADII_M;
 use sim_core::{
     BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, ServiceGroup, ServiceKind, Surface, TerrainPlan, TerrainStroke, TileId, World, ZoneType,
@@ -108,6 +109,9 @@ impl Plugin for HudPlugin {
             Ok("tram-stop") => tools.controller.set_tool(Tool::TramStop),
             Ok("rail") => tools.controller.set_tool(Tool::Rail { elevated: false }),
             Ok("viaduct") => tools.controller.set_tool(Tool::Rail { elevated: true }),
+            Ok("metro") => tools.controller.set_tool(Tool::Metro { level: TrackLevel::Underground }),
+            Ok("metro-ground") => tools.controller.set_tool(Tool::Metro { level: TrackLevel::Ground }),
+            Ok("metro-viaduct") => tools.controller.set_tool(Tool::Metro { level: TrackLevel::Elevated }),
             _ => {}
         }
         // `CITYMAYOR_PANEL=progression` : panneau des paliers ouvert.
@@ -150,6 +154,20 @@ impl Plugin for HudPlugin {
                 .chain()
                 .run_if(in_state(crate::screens::AppState::InGame)),
         );
+    }
+}
+
+impl Tools {
+    /// Vue souterraine (métro) : outil du métro en main, station ou ligne
+    /// de métro inspectée.
+    #[must_use]
+    pub fn underground_view(&self, world: &World) -> bool {
+        matches!(self.controller.tool, Tool::Metro { .. })
+            || match self.selected {
+                Some(Selected::Service(id)) => world.services().iter().any(|s| s.id == id && s.kind == ServiceKind::SubwayStation),
+                Some(Selected::BusLine(id)) => world.transit().is_some_and(|t| t.lines().iter().any(|l| l.id == id && l.metro)),
+                _ => false,
+            }
     }
 }
 
@@ -472,6 +490,8 @@ enum Action {
     TramStopTool,
     /// Voie ferrée ; `true` : en viaduc.
     RailTool(bool),
+    /// Voie de métro, au niveau donné.
+    MetroTool(TrackLevel),
 }
 
 #[derive(Component)]
@@ -831,6 +851,11 @@ fn setup_hud(
         if sim.world.rails_on() {
             spawn_button(p, &hud_font, t("tool-rail"), Action::RailTool(false), 0.0);
             spawn_button(p, &hud_font, t("tool-rail-viaduct"), Action::RailTool(true), 0.0);
+        }
+        if sim.world.metro_on() {
+            spawn_button(p, &hud_font, t("tool-metro-tunnel"), Action::MetroTool(TrackLevel::Underground), 0.0);
+            spawn_button(p, &hud_font, t("tool-metro-ground"), Action::MetroTool(TrackLevel::Ground), 0.0);
+            spawn_button(p, &hud_font, t("tool-metro-viaduct"), Action::MetroTool(TrackLevel::Elevated), 0.0);
         }
         spawn_button(p, &hud_font, t("tool-lines"), Action::ToggleLines, 0.0);
     });
@@ -1397,6 +1422,7 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::TramTracksTool => tools.controller.tool == Tool::TramTracks,
         Action::TramStopTool => tools.controller.tool == Tool::TramStop,
         Action::RailTool(elevated) => tools.controller.tool == Tool::Rail { elevated },
+        Action::MetroTool(level) => tools.controller.tool == Tool::Metro { level },
         Action::ToggleLines => tools.lines_open,
         Action::Line(LineChange::Articulated) => transit::articulated(tools, &sim.world),
         Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert | Action::LineStep(_) | Action::Line(_) | Action::Taxi(_) => false,
@@ -1514,6 +1540,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         Action::TramTracksTool => tools.controller.set_tool(Tool::TramTracks),
         Action::TramStopTool => tools.controller.set_tool(Tool::TramStop),
         Action::RailTool(elevated) => tools.controller.set_tool(Tool::Rail { elevated }),
+        Action::MetroTool(level) => tools.controller.set_tool(Tool::Metro { level }),
         Action::Taxi(change) => {
             if let Some(command) = transit::taxi_command(tools, &sim.world, change) {
                 sim.world.queue(command);
@@ -1577,6 +1604,7 @@ fn action_milestone(action: Action) -> Option<u8> {
         Action::Taxi(_) => Feature::CoachLines.milestone(),
         Action::TramTracksTool | Action::TramStopTool => Feature::TramLines.milestone(),
         Action::RailTool(_) => Feature::Railways.milestone(),
+        Action::MetroTool(_) => Feature::Metro.milestone(),
         Action::Tax(..) => Feature::Taxes.milestone(),
         _ => return None,
     })
@@ -2268,6 +2296,7 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         ServiceKind::BusStation => rows.extend(transit::coach_rows(world, id, texts)),
         ServiceKind::TramDepot => rows.extend(transit::tram_rows(world, texts)),
         ServiceKind::TrainStation => rows.extend(transit::train_rows(world, id, texts)),
+        ServiceKind::SubwayStation => rows.extend(transit::metro_rows(world, texts)),
         _ => {}
     }
     Some((texts.text(kind.message_key()), rows))
@@ -3366,9 +3395,10 @@ fn update_ghost(
             fill_flat(&mut data);
             (data, materials.terrain.clone())
         }
-        Some(Ghost::RailTarget { at }) => {
+        Some(Ghost::RailTarget { at } | Ghost::MetroTarget { at }) => {
             let mut data = urban::UrbanMesh::default();
-            let target = world.rails().and_then(|r| {
+            let net = if matches!(tools.ghost, Some(Ghost::MetroTarget { .. })) { world.metro() } else { world.rails() };
+            let target = net.and_then(|r| {
                 let (seg, _, _) = r.nearest(city_ui::tools::point(*at), sim_core::Fixed::from_int(sim_core::rail::TRACK_REACH_M), |s| s.station.is_none())?;
                 r.segment(seg).map(|s| s.curve)
             });
@@ -3718,6 +3748,23 @@ fn update_tooltip(
             }
             Err(error) => (texts.text(error.message_key()), true),
         },
+        Some(Ghost::Rail { plan, .. }) if matches!(tools.controller.tool, Tool::Metro { .. }) => match plan {
+            Ok(rail) => (
+                format!(
+                    "{}\n{hint}",
+                    texts.format(
+                        "metro-details",
+                        &[
+                            ("level", Arg::from(city_ui::text::metro_level_key(rail.level))),
+                            ("length", Arg::from(rail.length_m.to_f32().round() as i64)),
+                            ("cost", Arg::from(text::money(&texts, rail.cost_cents))),
+                        ],
+                    )
+                ),
+                false,
+            ),
+            Err(error) => (texts.text(error.metro_message_key()), true),
+        },
         Some(Ghost::Rail { plan, .. }) => match plan {
             Ok(rail) => {
                 let mut details = texts.format(
@@ -3736,6 +3783,7 @@ fn update_tooltip(
             Err(error) => (texts.text(error.message_key()), true),
         },
         Some(Ghost::RailTarget { .. }) => (texts.text("rail-remove"), false),
+        Some(Ghost::MetroTarget { .. }) => (texts.text("metro-remove"), false),
         Some(Ghost::Dam { plan, .. }) => match plan {
             Ok(dam) => {
                 let tile = sim.world.config().tile_size_m as f32;

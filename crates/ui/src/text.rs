@@ -195,10 +195,30 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         }
         SimEvent::RailRemoved { length_m } => loc.format("event-rail-removed", &[("length", Arg::from(length_m.to_f32().round() as i64))]),
         SimEvent::TrainsChanged { .. } => loc.text("event-trains-changed"),
+        SimEvent::MetroBuilt { length_m, level, cost_cents, .. } => loc.format(
+            "event-metro-built",
+            &[
+                ("level", Arg::from(metro_level_key(*level))),
+                ("length", Arg::from(length_m.to_f32().round() as i64)),
+                ("cost", Arg::from(money(loc, *cost_cents))),
+            ],
+        ),
+        SimEvent::MetroRemoved { length_m } => loc.format("event-metro-removed", &[("length", Arg::from(length_m.to_f32().round() as i64))]),
         SimEvent::TramStopBuilt { cost_cents, .. } => loc.format("event-tram-stop-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         #[allow(unreachable_patterns)]
         _ => return None,
     })
+}
+
+/// Variante des textes du métro selon le niveau (`metro-details`,
+/// `event-metro-built`).
+#[must_use]
+pub fn metro_level_key(level: sim_core::rail::TrackLevel) -> &'static str {
+    match level {
+        sim_core::rail::TrackLevel::Underground => "tunnel",
+        sim_core::rail::TrackLevel::Elevated => "viaduct",
+        sim_core::rail::TrackLevel::Ground => "ground",
+    }
 }
 
 #[cfg(test)]
@@ -243,6 +263,8 @@ mod tests {
         keys.extend(sim_core::rail::RailError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::rail::IntercityState::ALL.iter().map(|s| s.message_key()));
         keys.extend(["event-rail-built", "event-rail-cleared", "event-rail-removed", "event-trains-changed", "line-state-no-trains"]);
+        keys.extend(sim_core::rail::RailError::ALL.iter().map(|e| e.metro_message_key()));
+        keys.extend(["event-metro-built", "event-metro-removed", "line-state-no-metros"]);
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));
@@ -260,6 +282,7 @@ mod tests {
             Tool::Land,
             Tool::Dam,
             Tool::Rail { elevated: false },
+            Tool::Metro { level: sim_core::rail::TrackLevel::Underground },
             Tool::Service(sim_core::ServiceKind::Hospital),
             Tool::BusStop,
             Tool::BusLine,

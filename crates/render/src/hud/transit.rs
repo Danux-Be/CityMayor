@@ -64,6 +64,7 @@ pub(super) fn lines_content(tools: &Tools, world: &World, texts: &Texts) -> Card
             rows.push(row);
         }
         rows.extend(train_summary(world, texts));
+        rows.extend(metro_summary(world, texts));
         let flows = world.coach_flows();
         if !transit.coaches().status().is_empty() {
             let travellers: u32 = flows.iter().map(|f| f.outbound + f.visitors).sum();
@@ -80,7 +81,9 @@ pub(super) fn lines_content(tools: &Tools, world: &World, texts: &Texts) -> Card
         let status = transit.status(i);
         let value = match status {
             Some(s) if s.state == LineState::Running => texts.format(
-                if line.train {
+                if line.metro {
+                    "lines-row-metro"
+                } else if line.train {
                     "lines-row-train"
                 } else if line.tram {
                     "lines-row-tram"
@@ -122,7 +125,9 @@ pub(super) fn line_card(world: &World, id: u32, texts: &Texts) -> Card {
         rows.push((texts.text("info-line-round"), texts.format("unit-minutes", &[("value", Arg::from(minutes(route.cycle_ms())))])));
     }
     rows.push((
-        texts.text(if line.train {
+        texts.text(if line.metro {
+            "info-line-metros"
+        } else if line.train {
             "info-line-trains"
         } else if line.tram {
             "info-line-trams"
@@ -131,7 +136,9 @@ pub(super) fn line_card(world: &World, id: u32, texts: &Texts) -> Card {
         }),
         texts.format("info-line-buses-value", &[("running", Arg::from(status.running)), ("wanted", Arg::from(line.buses))]),
     ));
-    let vehicle = if line.train {
+    let vehicle = if line.metro {
+        "line-vehicle-metro"
+    } else if line.train {
         "line-vehicle-train"
     } else if line.tram {
         "line-vehicle-tram"
@@ -183,10 +190,10 @@ pub(super) fn stop_card(world: &World, id: u32, texts: &Texts) -> Card {
     let lines: Vec<String> = transit.lines_at(id).into_iter().map(|i| transit.lines()[i].number.to_string()).collect();
     let (boarding, alighting) = world.traffic().stop_use(index);
     let state = if transit.place(index).is_some() { texts.text("stop-in-service") } else { texts.text(LineState::StopOffRoad.message_key()) };
-    if kind == StopKind::Train {
+    if matches!(kind, StopKind::Train | StopKind::Metro) {
         // Quais d'une gare : leur entretien est celui de la gare.
         return Some((
-            texts.text("info-train-stop"),
+            texts.text(if kind == StopKind::Metro { "info-metro-stop" } else { "info-train-stop" }),
             vec![
                 (texts.text("info-status"), state),
                 (texts.text("info-stop-lines"), if lines.is_empty() { texts.text("stop-no-line") } else { lines.join(", ") }),
@@ -219,6 +226,7 @@ pub(super) fn stop_card(world: &World, id: u32, texts: &Texts) -> Card {
 /// État d'une ligne : « pas de tram » (ou de train) plutôt que « pas de bus ».
 fn state_key(line: &sim_core::transit::TransitLine, state: LineState) -> &'static str {
     match state {
+        LineState::NoBuses if line.metro => "line-state-no-metros",
         LineState::NoBuses if line.train => "line-state-no-trains",
         LineState::NoBuses if line.tram => "line-state-no-trams",
         _ => state.message_key(),
@@ -251,6 +259,31 @@ fn train_summary(world: &World, texts: &Texts) -> Vec<(String, String)> {
         ));
     }
     rows
+}
+
+/// Ligne « Métro » du panneau des lignes (règles 19 et plus).
+fn metro_summary(world: &World, texts: &Texts) -> Vec<(String, String)> {
+    let (Some(transit), Some(metro)) = (world.transit(), world.metro()) else { return Vec::new() };
+    let (running, fleet) = transit.running_metros();
+    let (ground, viaduct) = metro.track_m();
+    let km = (ground + viaduct + metro.tunnel_m()).to_f32();
+    if fleet == 0 && km <= 0.0 {
+        return Vec::new();
+    }
+    let km = format!("{:.1}", km / 1000.0);
+    vec![(texts.text("lines-metros"), texts.format("lines-metros-row", &[("running", Arg::from(running)), ("fleet", Arg::from(fleet)), ("km", Arg::from(km))]))]
+}
+
+/// Lignes de la fiche d'une station de métro : rames, longueur du réseau.
+pub(super) fn metro_rows(world: &World, texts: &Texts) -> Vec<(String, String)> {
+    let (Some(transit), Some(metro)) = (world.transit(), world.metro()) else { return Vec::new() };
+    let (running, fleet) = transit.running_metros();
+    let (ground, viaduct) = metro.track_m();
+    let km = format!("{:.1}", (ground + viaduct + metro.tunnel_m()).to_f32() / 1000.0);
+    vec![
+        (texts.text("info-metro-fleet"), texts.format("info-train-fleet-value", &[("running", Arg::from(running)), ("fleet", Arg::from(fleet))])),
+        (texts.text("info-metro-tracks"), texts.format("unit-kilometers", &[("value", Arg::from(km))])),
+    ]
 }
 
 /// Lignes de la fiche d'une gare : trains de ville, voie, trains

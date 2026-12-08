@@ -215,6 +215,7 @@ feature-coach-lines = Intercity coaches
 upgrade-taxi-dispatch = Taxi dispatch: pick-up anywhere
 feature-tram-lines = Trams: tracks, stops and lines
 feature-railways = Railways: tracks, stations and trains
+feature-metro = Metro: tunnels, subway stations and trains
 
 overlay-transit = Public transport
 
@@ -258,3 +259,10 @@ event-rail-cleared = { $count ->
 }
 event-rail-removed = Railway removed ({ $length } m)
 event-trains-changed = Intercity train timetable updated
+event-metro-built = { $level ->
+    [tunnel] Metro tunnel dug: { $length } m ({ $cost })
+    [viaduct] Metro viaduct built: { $length } m ({ $cost })
+   *[other] Metro track laid: { $length } m ({ $cost })
+}
+event-metro-removed = Metro track removed ({ $length } m)
+line-state-no-metros = No metro train: a subway station brings 3 trains

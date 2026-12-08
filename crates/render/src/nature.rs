@@ -192,9 +192,10 @@ pub struct GroundChunk {
 /// talus de déblai au-delà des trottoirs.
 #[derive(Clone, Debug, Default)]
 pub struct RoadCarve {
-    /// Tronçons d'axe : extrémités (avec altitude de chaussée) et demi-
-    /// largeur totale (trottoirs compris).
-    pieces: Vec<([f32; 3], [f32; 3], f32)>,
+    /// Tronçons d'axe : extrémités (avec altitude de chaussée), demi-
+    /// largeur totale (trottoirs compris) et largeur de la plateforme au-
+    /// delà (`CARVE_MARGIN_M`, moins pour les tranchées du métro).
+    pieces: Vec<([f32; 3], [f32; 3], f32, f32)>,
     /// Ruban de chaque tronçon : seul le point le plus proche de chaque
     /// route fixe le niveau (une route en courbe et en pente ne tire pas
     /// le sol vers le niveau de ses tronçons voisins).
@@ -212,6 +213,8 @@ const CARVE_DEPTH_M: f32 = 0.12;
 /// limite ne remonte pas au-dessus du bord de la route.
 const CARVE_MARGIN_M: f32 = 8.5;
 const CARVE_SLOPE: f32 = 0.8;
+/// Plateforme au pied des murs d'une tranchée de métro (m).
+const TRENCH_MARGIN_M: f32 = 2.0;
 const CARVE_CELL_M: f32 = 32.0;
 
 impl RoadCarve {
@@ -250,7 +253,7 @@ impl RoadCarve {
                     continue;
                 }
                 let index = carve.pieces.len() as u32;
-                carve.pieces.push((w[0], w[1], reach));
+                carve.pieces.push((w[0], w[1], reach, CARVE_MARGIN_M));
                 carve.owner.push(owner as u32);
                 let pad = reach + CARVE_MARGIN_M + 16.0;
                 let (x0, x1) = (w[0][0].min(w[1][0]) - pad, w[0][0].max(w[1][0]) + pad);
@@ -263,6 +266,30 @@ impl RoadCarve {
             }
         }
         carve
+    }
+
+    /// Tranchées des rampes du métro : le sol descend jusqu'à la voie entre
+    /// ses murs (`half` : demi-largeur entre les murs, m), avec une
+    /// plateforme étroite.
+    #[must_use]
+    pub fn with_trenches(mut self, trenches: &[(Vec<[f32; 3]>, f32)]) -> Self {
+        let first = self.owner.iter().copied().max().map_or(0, |o| o + 1);
+        for (k, (points, half)) in trenches.iter().enumerate() {
+            for w in points.windows(2) {
+                let index = self.pieces.len() as u32;
+                self.pieces.push((w[0], w[1], *half, TRENCH_MARGIN_M));
+                self.owner.push(first + k as u32);
+                let pad = half + CARVE_MARGIN_M + 16.0;
+                let (x0, x1) = (w[0][0].min(w[1][0]) - pad, w[0][0].max(w[1][0]) + pad);
+                let (z0, z1) = (w[0][2].min(w[1][2]) - pad, w[0][2].max(w[1][2]) + pad);
+                for cz in (z0 / CARVE_CELL_M).floor() as i32..=(z1 / CARVE_CELL_M).floor() as i32 {
+                    for cx in (x0 / CARVE_CELL_M).floor() as i32..=(x1 / CARVE_CELL_M).floor() as i32 {
+                        self.cells.entry((cx, cz)).or_default().push(index);
+                    }
+                }
+            }
+        }
+        self
     }
 
     /// Altitude du sol terrassé en `(x, z)`, partant de l'altitude naturelle
@@ -278,7 +305,7 @@ impl RoadCarve {
         // Hauteur de la route la plus proche (coins des carrefours).
         let mut nearest: Option<(f32, f32)> = None;
         for &i in self.cells.get(&key).map_or(&[][..], Vec::as_slice) {
-            let (a, b, _) = self.pieces[i as usize];
+            let (a, b, _, _) = self.pieces[i as usize];
             let (abx, abz) = (b[0] - a[0], b[2] - a[2]);
             let len2 = abx * abx + abz * abz;
             let t = if len2 < 1e-9 { 0.0 } else { (((x - a[0]) * abx + (z - a[2]) * abz) / len2).clamp(0.0, 1.0) };
@@ -302,16 +329,16 @@ impl RoadCarve {
         // Par route : le tronçon le plus proche.
         let mut per_road: std::collections::HashMap<u32, (f32, f32, f32)> = std::collections::HashMap::new();
         for &i in self.cells.get(&key).map_or(&[][..], Vec::as_slice) {
-            let (a, b, reach) = self.pieces[i as usize];
+            let (a, b, reach, margin) = self.pieces[i as usize];
             let (abx, abz) = (b[0] - a[0], b[2] - a[2]);
             let len2 = abx * abx + abz * abz;
             let t = if len2 < 1e-9 { 0.0 } else { (((x - a[0]) * abx + (z - a[2]) * abz) / len2).clamp(0.0, 1.0) };
             let (px, pz) = (a[0] + abx * t, a[2] + abz * t);
             let d = ((x - px).powi(2) + (z - pz).powi(2)).sqrt();
             let road = a[1] + (b[1] - a[1]) * t;
-            let entry = per_road.entry(self.owner[i as usize]).or_insert((f32::INFINITY, road, reach));
+            let entry = per_road.entry(self.owner[i as usize]).or_insert((f32::INFINITY, road, reach + margin - CARVE_MARGIN_M));
             if d < entry.0 {
-                *entry = (d, road, reach);
+                *entry = (d, road, reach + margin - CARVE_MARGIN_M);
             }
         }
         // La plateforme vient de la route la plus proche ; les autres ne font

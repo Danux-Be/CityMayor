@@ -2,8 +2,15 @@
 //! Voies ferrées (lot T4) : profil en long (viaducs, ponts, rampes),
 //! ballast, traverses, rails, caténaire, passages à niveau. Les trains
 //! (`trains.rs`) suivent les mêmes voies ([`Track`]).
+//!
+//! Métro (lot T5) : même voie, sans caténaire (troisième rail) ; les voies
+//! souterraines suivent le relief à `TUNNEL_DEPTH_M` sous le sol et
+//! remontent en tranchée ouverte (rampe, portail) là où elles rejoignent une
+//! voie de surface. La vue souterraine ([`underground_overlay`]) les montre
+//! à travers le sol.
 
-use sim_core::rail::{STATION_SPACING_M, STATION_STUB_M, TRACK_SPACING_M, VIADUCT_HEIGHT_M};
+use sim_core::metro::{PLATFORM_HALF_M, TUNNEL_DEPTH_M};
+use sim_core::rail::{RailNetwork, STATION_SPACING_M, STATION_STUB_M, TRACK_SPACING_M, VIADUCT_HEIGHT_M};
 use sim_core::{RoadSpec, World};
 
 use super::{Path, UP, offset, structure_runs, structures};
@@ -28,6 +35,12 @@ const GAUGE_HALF_M: f32 = 0.75;
 const SLEEPER_STEP_M: f32 = 0.9;
 const MAST_STEP_M: f32 = 55.0;
 
+/// Rampe d'une voie de métro souterraine (m) : de la surface à
+/// `TUNNEL_DEPTH_M` ; tranchée ouverte jusqu'à `PORTAL_DEPTH_M`, puis
+/// portail et tunnel.
+pub const RAMP_M: f32 = 150.0;
+const PORTAL_DEPTH_M: f32 = 7.5;
+
 const BALLAST: [f32; 3] = [0.52, 0.49, 0.45];
 const SLEEPER: [f32; 3] = [0.58, 0.57, 0.55];
 const STEEL: [f32; 3] = [0.42, 0.4, 0.38];
@@ -47,6 +60,10 @@ pub(crate) struct Track {
     pub station: Option<(f32, f32)>,
     /// Passages à niveau : abscisse, demi-largeur de la route.
     crossings: Vec<(f32, f32)>,
+    /// Voie de métro : pas de caténaire.
+    pub metro: bool,
+    /// Voie de métro souterraine.
+    pub underground: bool,
 }
 
 impl Track {
@@ -92,6 +109,13 @@ impl Track {
             .unwrap_or(0.0)
     }
 
+    /// Abscisse dans un tunnel (sous le sol, hors de la tranchée) ?
+    #[must_use]
+    pub fn in_tunnel(&self, s: f32) -> bool {
+        let i = self.bed.arc.partition_point(|&a| a < s).min(self.kinds.len().saturating_sub(1));
+        self.kinds.get(i).is_some_and(|k| *k == Structure::Tunnel)
+    }
+
     fn in_station(&self, s: f32) -> bool {
         self.station.is_some_and(|(a, b)| s > a + 1.0 && s < b - 1.0)
     }
@@ -104,7 +128,55 @@ impl Track {
 /// Voies de la ville, dans l'ordre des tronçons.
 #[must_use]
 pub(crate) fn tracks(world: &World) -> Vec<Track> {
-    let Some(rails) = world.rails() else { return Vec::new() };
+    world.rails().map_or_else(Vec::new, |rails| net_tracks(world, rails, false))
+}
+
+/// Voies du métro (règles 19 et plus), dans l'ordre des tronçons.
+#[must_use]
+pub(crate) fn metro_tracks(world: &World) -> Vec<Track> {
+    world.metro().map_or_else(Vec::new, |metro| net_tracks(world, metro, true))
+}
+
+/// Tranchées des rampes du métro, pour creuser le sol (`RoadCarve::
+/// with_trenches`) : axe au pied du ballast, demi-largeur entre les murs.
+#[must_use]
+pub(crate) fn metro_trenches(world: &World) -> Vec<(Vec<[f32; 3]>, f32)> {
+    let mut out = Vec::new();
+    for track in metro_tracks(world).iter().filter(|t| t.underground) {
+        for (kind, a, b) in structure_runs(&track.bed, &track.kinds) {
+            if kind != Structure::Ground || b - a < 1.0 {
+                continue;
+            }
+            let points = track.bed.stations(a, b).into_iter().map(|(p, _, _)| [p[0], p[1] - 0.6, p[2]]).collect();
+            out.push((points, TRACK_SPACING_M * 0.5 + 3.4));
+        }
+    }
+    out
+}
+
+/// Un nœud de surface qui touche une voie souterraine : une rampe y monte.
+fn ramp_node(net: &RailNetwork, n: u32) -> bool {
+    let next = net.neighbors(n);
+    next.iter().any(|(s, _)| net.segment(*s).is_some_and(|g| g.underground)) && !next.iter().all(|(s, _)| net.segment(*s).is_some_and(|g| g.underground))
+}
+
+/// Enfoncement sous le sol (m) à l'abscisse `s` d'une voie souterraine de
+/// longueur `length` : rampe douce depuis chaque bout de surface, plus
+/// raide sur un tronçon court (le bout profond reste à `TUNNEL_DEPTH_M`).
+#[must_use]
+pub fn tunnel_depth(s: f32, length: f32, ramps: [bool; 2]) -> f32 {
+    let count = ramps.iter().filter(|r| **r).count().max(1) as f32;
+    let span = RAMP_M.min(length / count).max(1.0);
+    let ramp = |d: f32| {
+        let t = (d / span).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let a = if ramps[0] { ramp(s) } else { 1.0 };
+    let b = if ramps[1] { ramp(length - s) } else { 1.0 };
+    TUNNEL_DEPTH_M * a.min(b)
+}
+
+fn net_tracks(world: &World, rails: &RailNetwork, metro: bool) -> Vec<Track> {
     let ground = |p: [f32; 2]| {
         let g = ground_altitude_m(world, p[0], p[1]);
         crate::nature::water_level_m(world, p[0], p[1]).map_or(g, |w| g.max(w))
@@ -114,9 +186,10 @@ pub(crate) fn tracks(world: &World) -> Vec<Track> {
     let node_height = |n: u32| {
         let next = rails.neighbors(n);
         let up = !next.is_empty() && next.iter().all(|(s, _)| rails.segment(*s).is_some_and(|g| g.elevated));
-        ground(pos(n)) + LIFT_M + if up { VIADUCT_HEIGHT_M } else { 0.0 }
+        let down = !next.is_empty() && next.iter().all(|(s, _)| rails.segment(*s).is_some_and(|g| g.underground));
+        ground(pos(n)) + LIFT_M + if up { VIADUCT_HEIGHT_M } else { 0.0 } - if down { TUNNEL_DEPTH_M } else { 0.0 }
     };
-    let crossings = world.level_crossings();
+    let crossings = if metro { Vec::new() } else { world.level_crossings() };
     let mut out = Vec::new();
     let mut samples = Vec::new();
     for (id, seg) in rails.segments() {
@@ -128,10 +201,24 @@ pub(crate) fn tracks(world: &World) -> Vec<Track> {
         for w in plan.windows(2) {
             arc.push(arc.last().copied().unwrap_or(0.0) + ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt());
         }
-        let above: Vec<(f32, f32)> =
-            if seg.elevated { plan.iter().zip(&arc).map(|(p, s)| (*s, ground(*p) + LIFT_M + VIADUCT_HEIGHT_M)).collect() } else { Vec::new() };
-        let ends = [Some(node_height(seg.a)), Some(node_height(seg.b))];
-        let (points, kinds) = profile_pinned(world, &plan, RoadSpec::HIGHWAY, LIFT_M, &above, ends);
+        let (points, kinds) = if seg.underground {
+            // Sous le sol, au relief près ; rampes vers la surface.
+            let ramps = [ramp_node(rails, seg.a), ramp_node(rails, seg.b)];
+            let length = arc.last().copied().unwrap_or(0.0);
+            plan.iter()
+                .zip(&arc)
+                .map(|(p, s)| {
+                    let depth = tunnel_depth(*s, length, ramps);
+                    let kind = if depth > PORTAL_DEPTH_M { Structure::Tunnel } else { Structure::Ground };
+                    ([p[0], ground(*p) + LIFT_M - depth, p[1]], kind)
+                })
+                .unzip()
+        } else {
+            let above: Vec<(f32, f32)> =
+                if seg.elevated { plan.iter().zip(&arc).map(|(p, s)| (*s, ground(*p) + LIFT_M + VIADUCT_HEIGHT_M)).collect() } else { Vec::new() };
+            let ends = [Some(node_height(seg.a)), Some(node_height(seg.b))];
+            profile_pinned(world, &plan, RoadSpec::HIGHWAY, LIFT_M, &above, ends)
+        };
         let bed = Path::new(&points);
         // Passages à niveau : abscisse et demi-largeur de la route.
         let here: Vec<(f32, f32)> = crossings
@@ -147,11 +234,11 @@ pub(crate) fn tracks(world: &World) -> Vec<Track> {
         let dip = |s: f32| here.iter().map(|(c, half)| (((s - c).abs() - half - 2.0) / DIP_M).clamp(0.0, 1.0)).fold(1.0f32, f32::min);
         let top: Vec<[f32; 3]> = points.iter().zip(&arc).map(|(p, s)| [p[0], p[1] + RAIL_TOP_M * dip(*s), p[2]]).collect();
         let station = seg.station.and_then(|sid| world.services().iter().find(|s| s.id == sid)).map(|s| {
-            let half = s.plot.half_width.to_f32();
+            let half = if metro { PLATFORM_HALF_M as f32 } else { s.plot.half_width.to_f32() };
             let mid = length * 0.5;
             (mid - half, mid + half)
         });
-        out.push(Track { segment: id, path: Path::new(&top), bed, kinds, station, crossings: here });
+        out.push(Track { segment: id, path: Path::new(&top), bed, kinds, station, crossings: here, metro, underground: seg.underground });
     }
     out
 }
@@ -269,6 +356,17 @@ fn push_track(world: &World, mesh: &mut UrbanMesh, track: &Track) {
             }
         }
     }
+    if track.metro {
+        // Troisième rail, pas de caténaire ; murs de la tranchée des rampes.
+        if track.underground {
+            for &(kind, a, b) in &runs {
+                if kind == Structure::Ground {
+                    trench_walls(world, mesh, track, a, b);
+                }
+            }
+        }
+        return;
+    }
     // Caténaire : poteaux, consoles, fil de contact au-dessus de chaque voie.
     let underground = |s: f32| runs.iter().any(|(k, a, b)| *k == Structure::Tunnel && s >= *a && s <= *b);
     let count = (length / MAST_STEP_M).ceil().max(1.0) as usize;
@@ -305,6 +403,90 @@ fn push_track(world: &World, mesh: &mut UrbanMesh, track: &Track) {
     }
 }
 
+/// Murs de soutènement d'une rampe de métro, de `s0` à `s1` : du pied
+/// du ballast jusqu'à un garde-corps au-dessus du sol, de chaque côté.
+fn trench_walls(world: &World, mesh: &mut UrbanMesh, track: &Track, s0: f32, s1: f32) {
+    const CONCRETE: [f32; 3] = [0.7, 0.69, 0.66];
+    let st = track.bed.stations(s0, s1);
+    for side in [-1.0f32, 1.0] {
+        let o = |s: f32| side * (track.half_spacing(s) + 3.4);
+        let top = |p: [f32; 3], n: [f32; 2], s: f32| {
+            let q = offset(p, n, o(s), 0.0);
+            (ground_altitude_m(world, q[0], q[2]) + 1.0).max(p[1] + 1.0) - p[1]
+        };
+        for w in st.windows(2) {
+            let ((pa, na, sa), (pb, nb, sb)) = (w[0], w[1]);
+            let (ta, tb) = (top(pa, na, sa), top(pb, nb, sb));
+            for (face, d) in [(-side, 0.0f32), (side, 0.4 * side)] {
+                let quad = [offset(pa, na, o(sa) + d, -0.8), offset(pb, nb, o(sb) + d, -0.8), offset(pb, nb, o(sb) + d, tb), offset(pa, na, o(sa) + d, ta)];
+                let quad = if face * side > 0.0 { quad } else { [quad[1], quad[0], quad[3], quad[2]] };
+                mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Layer::Concrete, CONCRETE, [na[0] * face, 0.0, na[1] * face]);
+            }
+            let cap = [offset(pa, na, o(sa), ta), offset(pb, nb, o(sb), tb), offset(pb, nb, o(sb) + 0.4 * side, tb), offset(pa, na, o(sa) + 0.4 * side, ta)];
+            mesh.surface(&cap, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, CONCRETE, UP);
+        }
+    }
+}
+
+/// Caisse vue d'en haut : demi-longueur, milieu, direction, couleur.
+pub type BodyMark = (f32, [f32; 3], [f32; 3], [f32; 3]);
+
+/// Vue souterraine : bande sombre le long des tunnels du métro (quais plus
+/// clairs) et caisses des rames qui y roulent, à la couleur de leur ligne ;
+/// dessinée par-dessus le sol.
+#[must_use]
+pub fn underground_overlay(tracks: &[Track], bodies: &[BodyMark]) -> UrbanMesh {
+    let mut mesh = UrbanMesh::default();
+    let quad = |mesh: &mut UrbanMesh, q: [[f32; 3]; 4], color: [f32; 4]| {
+        let base = mesh.positions.len() as u32;
+        mesh.positions.extend_from_slice(&q);
+        mesh.colors.extend_from_slice(&[color; 4]);
+        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    };
+    for track in tracks.iter().filter(|t| t.underground) {
+        let st = track.bed.stations(0.0, track.length());
+        for w in st.windows(2) {
+            let ((pa, na, sa), (pb, nb, sb)) = (w[0], w[1]);
+            let mid = (sa + sb) * 0.5;
+            let deep = track.in_tunnel(mid);
+            let platform = track.in_station(mid);
+            let half = |s: f32| track.half_spacing(s) + if platform { 4.0 } else { 2.2 };
+            let color = if platform {
+                [0.92, 0.92, 0.95, 0.85]
+            } else if deep {
+                [0.16, 0.2, 0.3, 0.8]
+            } else {
+                [0.35, 0.38, 0.45, 0.5]
+            };
+            quad(
+                &mut mesh,
+                [offset(pa, na, -half(sa), 0.0), offset(pb, nb, -half(sb), 0.0), offset(pb, nb, half(sb), 0.0), offset(pa, na, half(sa), 0.0)],
+                color,
+            );
+            // Les deux voies.
+            for side in [-1.0f32, 1.0] {
+                let (oa, ob) = (side * track.half_spacing(sa), side * track.half_spacing(sb));
+                quad(
+                    &mut mesh,
+                    [offset(pa, na, oa - 0.8, 0.05), offset(pb, nb, ob - 0.8, 0.05), offset(pb, nb, ob + 0.8, 0.05), offset(pa, na, oa + 0.8, 0.05)],
+                    [0.55, 0.6, 0.7, 0.9],
+                );
+            }
+        }
+    }
+    // Caisses : milieu, direction (unitaire), couleur ; demi-longueur.
+    for &(half, p, d, rgb) in bodies {
+        let l = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-4);
+        let (f, r) = ([d[0] / l * half, d[2] / l * half], [-d[2] / l * 1.5, d[0] / l * 1.5]);
+        let y = p[1] + 0.3;
+        let at = |a: f32, b: f32| [p[0] + f[0] * a + r[0] * b, y, p[2] + f[1] * a + r[1] * b];
+        quad(&mut mesh, [at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)], [rgb[0], rgb[1], rgb[2], 1.0]);
+    }
+    mesh.normals = vec![[0.0, 1.0, 0.0]; mesh.positions.len()];
+    mesh.uvs = vec![[0.0, 0.0]; mesh.positions.len()];
+    mesh
+}
+
 /// Un passage à niveau : centre, axe de la route (unitaire), demi-largeur
 /// de la route, distance du bord des voies, voie.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -334,7 +516,7 @@ impl CrossingSite {
 pub(crate) fn crossing_sites(world: &World, tracks: &[Track]) -> Vec<CrossingSite> {
     let mut out = Vec::new();
     for c in world.level_crossings() {
-        let Some(track) = tracks.iter().find(|t| t.segment == c.rail) else { continue };
+        let Some(track) = tracks.iter().find(|t| !t.metro && t.segment == c.rail) else { continue };
         let Some(road) = world.roads().segment(c.road) else { continue };
         let d = road.curve.derivative(c.road_t);
         let l = (d.x.to_f32().powi(2) + d.y.to_f32().powi(2)).sqrt().max(1e-6);
@@ -427,7 +609,16 @@ mod tests {
     #[test]
     fn station_tracks_widen_to_the_platforms() {
         let path = Path::new(&[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]);
-        let track = Track { segment: 0, bed: path.clone(), path, kinds: vec![Structure::Ground; 2], station: Some((20.0, 80.0)), crossings: Vec::new() };
+        let track = Track {
+            segment: 0,
+            bed: path.clone(),
+            path,
+            kinds: vec![Structure::Ground; 2],
+            station: Some((20.0, 80.0)),
+            crossings: Vec::new(),
+            metro: false,
+            underground: false,
+        };
         assert!((track.half_spacing(50.0) - STATION_SPACING_M * 0.5).abs() < 1e-4);
         assert!((track.half_spacing(0.0) - TRACK_SPACING_M * 0.5).abs() < 1e-4);
         assert!(track.half_spacing(10.0) > TRACK_SPACING_M * 0.5 && track.half_spacing(10.0) < STATION_SPACING_M * 0.5);
@@ -435,5 +626,23 @@ mod tests {
         let (f, b) = (track.rail_at(50.0, true), track.rail_at(50.0, false));
         assert!((f[2] - b[2]).abs() > 8.0);
         assert_eq!(open_runs(&track, 0.0, 100.0, false), vec![(0.0, 21.0), (79.0, 100.0)]);
+    }
+
+    #[test]
+    fn metro_ramps_dive_from_the_surface_to_the_tunnel() {
+        let l = 600.0;
+        assert!(tunnel_depth(0.0, l, [true, false]).abs() < 1e-4);
+        assert!((tunnel_depth(l, l, [true, false]) - TUNNEL_DEPTH_M).abs() < 1e-4);
+        assert!((tunnel_depth(RAMP_M, l, [true, true]) - TUNNEL_DEPTH_M).abs() < 1e-4);
+        assert!(tunnel_depth(l - 10.0, l, [true, true]) < 1.0);
+        // Tronçon court : la rampe se raidit, le bout profond reste au fond.
+        assert!((tunnel_depth(0.0, 60.0, [false, true]) - TUNNEL_DEPTH_M).abs() < 1e-4);
+        assert!(tunnel_depth(60.0, 60.0, [false, true]).abs() < 1e-4);
+        let mut last = 0.0;
+        for k in 0..=30 {
+            let d = tunnel_depth(k as f32 * 5.0, l, [true, false]);
+            assert!(d >= last - 1e-4);
+            last = d;
+        }
     }
 }

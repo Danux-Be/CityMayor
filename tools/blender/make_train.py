@@ -62,6 +62,11 @@ BOGIE, AXLES = 7.6, 1.25
 WHEEL_R, WHEEL_X, WHEEL_W = 0.45, 0.72, 0.12
 # Hauteur du fil de contact (le jeu y tend la caténaire : `railway.rs`).
 WIRE_Z = 6.2
+# Portes de chaque flanc (milieu de la baie, m) : tête, voiture du milieu,
+# milieu de l'intercité ; pantographe sur le toit (pas pour le métro, qui
+# prend le courant au troisième rail).
+HEAD_DOORS, MIDDLE_DOORS, INTERCITY_MIDDLE_DOORS = [-6.0, 4.5], [-5.8, 4.5], [-8.6, 7.3]
+PANTOGRAPH = True
 
 
 def tile_uv(tile):
@@ -242,7 +247,7 @@ def build_body(kind, lod):
         if lod == 2:
             nose = nose[:1]
         start = -half + 1.1
-        doors = [-6.0, 4.5] if lod < 2 else []
+        doors = HEAD_DOORS if lod < 2 else []
     elif kind == "intercity":
         # Nez profilé, long et bas.
         nose = [(-half, 0.42, 0.40), (-half + 0.8, 0.66, 0.62), (-half + 1.8, 0.82, 0.80), (-half + 3.0, 0.93, 0.92), (-half + 4.2, 0.99, 0.99)]
@@ -254,7 +259,7 @@ def build_body(kind, lod):
         nose = []
         start = -half + 0.15
         stations.append((ring(-half), "pillar", False))
-        doors = ([-8.6, 7.3] if LIVERY else [-5.8, 4.5]) if lod < 2 else []
+        doors = (INTERCITY_MIDDLE_DOORS if LIVERY else MIDDLE_DOORS) if lod < 2 else []
     stations += [(ring(y, sx, zs), "window", True) for y, sx, zs in nose]
     end = half - 0.15
     for y0, y1, k in side_pattern(start, end, doors, lod):
@@ -275,8 +280,9 @@ def build_body(kind, lod):
                 # Girouette au-dessus du pare-brise.
                 m.box(-0.6, 0.6, -half + 0.12, -half + 0.2, 3.35, 3.55, DARK, skip=("back",))
         bellows(m, half, 1.0) if lod < 2 else cap(m, stations[-1][0], False, [DARK] * 5)
-        pantograph(m, half - 4.0 if kind == "intercity" else -half + 5.0, lod)
-        if lod == 0:
+        if PANTOGRAPH:
+            pantograph(m, half - 4.0 if kind == "intercity" else -half + 5.0, lod)
+        if lod == 0 and PANTOGRAPH:
             m.box(-0.75, 0.75, 0.0, 4.0, PROFILE[5][1], PROFILE[5][1] + 0.3, GREY)
     else:
         if lod < 2:
@@ -354,8 +360,9 @@ def export(kind, name):
     save(name + "_masque", mask, True)
 
 
-os.makedirs(OUT, exist_ok=True)
-export("head", "train")
-export("middle", "train_milieu")
-LIVERY = True
-export("intercity", "intercite")
+if __name__ == "__main__":
+    os.makedirs(OUT, exist_ok=True)
+    export("head", "train")
+    export("middle", "train_milieu")
+    LIVERY = True
+    export("intercity", "intercite")

@@ -442,6 +442,74 @@ caténaire, barrières), `render/src/trains.rs` (trains animés),
   d'une même voie ne s'évitent pas), voies uniques, gares de passage à
   plus de deux voies.
 
+## Lot T5 : métro (fait, règles 19)
+
+Réseau du métro, stations souterraines, rames, vue souterraine. Code :
+`sim-core/src/metro.rs` (prix, rames), `sim-core/src/rail.rs` (niveaux de
+voie, rampes), `sim-core/src/world.rs` (commandes, plan de pose commun au
+train et au métro, quais des stations), `sim-core/src/transit.rs` (lignes
+de métro), `render/src/roads/railway.rs` (voies, rampes et tranchées, vue
+souterraine), `render/src/trains.rs` (rames animées), `ui/src/tools.rs`
+(outil Métro), `render/src/hud/transit.rs` (fiches).
+
+- **Réseau** : un second graphe de voies (`World::metro`), à part du train.
+  `Command::BuildMetro { from, via, to, level }` pose une voie double à un
+  niveau : **tunnel** (250 $ par mètre, 2 000 $ par km et par mois), **sol**
+  (50 $ / m, 400 $ / km / mois) ou **viaduc** (150 $ / m, 1 200 $ / km /
+  mois). Un tunnel ne touche à rien en surface : ni bâtiment, ni zonage, ni
+  service sur le tracé ; une voie au sol ne croise aucune route (« go under
+  it or over it »). `Command::RemoveMetro { at }` retire une voie.
+- **Rampes** : un bout de voie s'accroche à un bout de n'importe quel
+  niveau ; deux niveaux qui se rejoignent font une rampe. Dans le rendu, la
+  voie souterraine suit le relief à 14 m sous le sol et remonte sur 150 m
+  (moins sur un tronçon court) : tranchée ouverte entre deux murs de
+  soutènement, sol creusé, puis portail et tunnel au-delà de 7,5 m.
+- **Stations** : la station de métro pose son quai sous elle, en tunnel,
+  dans l'axe de sa rue (100 m) et son arrêt (`StopKind::Metro`) ; on s'y
+  raccorde par les bouts ; démolir la station retire son quai. Chaque
+  station apporte 3 rames. Le bâtiment de la station sert d'édicule
+  (entrée).
+- **Lignes de métro** : l'outil de ligne, commencé sur une station, ne
+  prend que des stations ; la rame roule à 70 km/h, s'arrête 30 s,
+  rebrousse chemin aux terminus, porte 480 voyageurs et coûte 1 500 $ par
+  mois en service ; billet de bus par défaut (2 $), recettes avec les
+  autres billets.
+- **Progression** : voies et lignes s'ouvrent avec la station de métro
+  (`Feature::Metro`).
+- **Règles 19** : tout ce qui précède. Sous les règles 18, ces commandes
+  sont refusées, les stations de métro ne posent pas de quai, et les
+  parties se rejouent à l'identique (testé : démo aux règles 18, partie
+  avec des stations de métro).
+- **Interface** : outils Tunnel, Voie et Viaduc de métro dans le menu
+  Transports (même geste que la voie ferrée ; fantôme, longueur, coût,
+  raison d'un refus) ; la démolition retire une voie de métro au clic, même
+  en tunnel (pas le quai). **Vue souterraine** quand l'outil du métro est
+  en main ou qu'une station ou une ligne de métro est inspectée : tunnels,
+  quais et rames dessinés par-dessus la ville. Panneau des lignes : ligne
+  Métro ; fiche de la station : rames et km de réseau.
+- **Rendu** : voies sans caténaire (troisième rail), murs de tranchée et
+  portails aux rampes, viaducs par les ouvrages des routes ; les arbres
+  s'écartent des voies de surface et des rampes. **Rame** modélisée dans
+  Blender (`tools/blender/make_metro.py`, avec les outils de
+  `make_train.py` : caisse plus basse et plus étroite, trois portes larges
+  par flanc, bandeau à la couleur de la ligne, pas de pantographe) : quatre
+  voitures, cachées en tunnel (vues dans la vue souterraine).
+- **Démo** : trois stations sous la rue courbe du centre, reliées en
+  tunnel, une ligne ; une queue de manœuvre passe sous le fleuve, remonte
+  en rampe sur le plateau de l'est et finit au sol.
+- **Au passage** : la forme d'une rame de tram, pour le garde-fou des
+  véhicules, suit maintenant la corde de la rame (tête → queue) au lieu de
+  prolonger la tête tout droit, qui débordait dans la voie d'en face au
+  sortir d'une courbe et bloquait la voiture qui y roulait.
+- Captures : `CITYMAYOR_METRO=1` (vues `station-metro-N`, `metro-rampe`,
+  `metro-rampe-pres`, `metro-reseau`, `metro-rame-0` qui suit une rame),
+  `CITYMAYOR_UNDERGROUND=1` (vue souterraine toujours affichée),
+  `CITYMAYOR_TOOL=metro|metro-ground|metro-viaduct`.
+- **Pas encore** : correspondances entre métro, train et tram (une ligne
+  ne prend qu'un genre d'arrêt ; les trajets ne changent pas de ligne),
+  stations en surface ou en viaduc, intérieur des stations (quais et
+  couloirs modélisés), signaux et cantons.
+
 ## Points d'attention
 
 - **Coût par tick** : le choix du mode et la charge des lignes se calculent

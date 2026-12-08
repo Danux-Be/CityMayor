@@ -10,3 +10,5 @@ Changes made by `tools/blender/make_vehicles.py`: real-world scale, hidden faces
 The tram (tram, tram_milieu) is modeled from scratch by `tools/blender/make_tram.py`: a head car and a middle car with procedural textures; the tail of the three-car tram is the head car turned around.
 
 The trains (train, train_milieu, intercite) are modeled from scratch by `tools/blender/make_train.py`: a driving car, a middle car and a streamlined intercity driving car, with procedural textures; the tail of each train is a driving car turned around.
+
+The metro train (metro, metro_milieu) is modeled from scratch by `tools/blender/make_metro.py`, which reuses the tools of `make_train.py`: a lower, narrower body with three wide doors per side and no pantograph (third rail), with procedural textures; the tail is the head car turned around.

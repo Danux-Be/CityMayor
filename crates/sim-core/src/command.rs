@@ -158,6 +158,12 @@ pub enum Command {
     /// Trains de l'extérieur d'une gare de train (identifiant du service) :
     /// départs par heure (0 : aucun), prix du billet.
     SetTrains { station: u32, departures: u8, fare_cents: u16 },
+    /// Pose une double voie de métro de `from` à `to`, courbée vers `via`,
+    /// en tunnel, au sol ou en viaduc (règles 19 et plus). Un bout posé sur
+    /// une voie d'un autre niveau la rejoint par une rampe.
+    BuildMetro { from: Point, via: Point, to: Point, level: crate::rail::TrackLevel },
+    /// Retire le tronçon de métro le plus proche de `at` (règles 19 et plus).
+    RemoveMetro { at: Point },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +194,8 @@ pub enum CommandError {
     Transit(crate::transit::TransitError),
     /// Voie ferrée refusée.
     Rail(crate::rail::RailError),
+    /// Voie de métro refusée.
+    Metro(crate::rail::RailError),
 }
 
 impl CommandError {
@@ -209,6 +217,7 @@ impl CommandError {
             CommandError::Tree(inner) => inner.message_key(),
             CommandError::Transit(inner) => inner.message_key(),
             CommandError::Rail(inner) => inner.message_key(),
+            CommandError::Metro(inner) => inner.metro_message_key(),
         }
     }
 }
@@ -229,6 +238,7 @@ impl core::fmt::Display for CommandError {
             CommandError::Tree(inner) => write!(f, "arbre : {inner:?}"),
             CommandError::Transit(inner) => write!(f, "transports : {inner:?}"),
             CommandError::Rail(inner) => write!(f, "voie ferrée : {inner:?}"),
+            CommandError::Metro(inner) => write!(f, "métro : {inner:?}"),
         }
     }
 }
