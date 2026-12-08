@@ -174,6 +174,7 @@ mod tests {
             sick_share: Fixed::ZERO,
             mourning_share: Fixed::ZERO,
             crime_share: Fixed::ZERO,
+            unschooled_share: Fixed::ZERO,
         }
     }
 

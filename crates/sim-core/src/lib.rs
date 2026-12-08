@@ -53,6 +53,7 @@ pub mod coverage;
 pub mod dam;
 pub mod demand;
 pub mod economy;
+pub mod education;
 pub mod fire;
 pub mod fixed;
 pub mod garbage;
@@ -120,8 +121,8 @@ pub use traffic::{Traffic, Trip};
 pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
 pub use world::{
-    FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, RULES, SimConfig, SimEvent, TRANSMISSION_RULES, TickReport,
-    WATER_RULES, World,
+    EDUCATION_RULES, FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, RULES, SimConfig, SimEvent, TRANSMISSION_RULES,
+    TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};

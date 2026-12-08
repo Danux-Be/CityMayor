@@ -33,8 +33,17 @@ fn run(world: &mut World, ticks: u32) {
 /// livrés d'emblée. Les chantiers ont leurs propres tests (`road_works_*`,
 /// `building_works_*`).
 fn instant_roads() -> SimConfig {
-    // Électricité : tests dédiés (`power_*`) ; ici, la croissance seule.
-    SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, pollution: false, ..SimConfig::default() }
+    // Électricité, éducation : tests dédiés (`power_*`, `world.rs`) ; ici,
+    // la croissance seule.
+    SimConfig {
+        road_construction: false,
+        building_construction: false,
+        power_required: false,
+        water_required: false,
+        pollution: false,
+        education_required: false,
+        ..SimConfig::default()
+    }
 }
 
 #[test]

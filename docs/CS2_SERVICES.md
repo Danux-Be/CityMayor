@@ -394,6 +394,50 @@ développement), qui débloquera tout cela petit à petit.
   camion de la circulation visible roule à la vitesse des autres véhicules,
   donc arrive bien après l'extinction simulée.
 
+### Lot 10 : éducation (fait, règles 12)
+
+- `sim-core/src/education.rs`, tournée toutes les 300 ticks (1 h de jeu).
+- **Élèves** : chaque logement compte des élèves de primaire (8 % de ses
+  habitants), de secondaire (5 %) et du supérieur (5 %). Le reste de la
+  division est arrondi une fois pour toutes par logement (hachage de sa
+  case) : un logement de 4 habitants a un écolier une fois sur trois, et
+  toujours le même.
+- **Écoles** : école primaire (1 200 places, 4 bus), lycée (1 800, 6 bus),
+  haute école (2 500), université (6 000). Sans courant, pas de classe.
+- **Inscriptions** : par niveau, les élèves les plus proches par la route
+  d'abord, toutes écoles confondues, jusqu'à 15 min de route et dans la
+  limite des places. La distance tient compte de la place du logement le
+  long de sa rue (`Reach::compute_along`) : une école pleine refuse les
+  plus éloignés.
+- **Sans école** : un logement dont un écolier ou un lycéen n'est pas
+  inscrit est signalé (problème « No school », chapeau de diplômé) ; ses
+  habitants perdent jusqu'à 0,15 de bonheur. Le supérieur ne fait pas de
+  plainte, mais il compte dans le niveau d'études.
+- **Niveau d'études** : par niveau, la part des élèves inscrits, lissée de
+  10 % par jour vers sa cible (les élèves d'aujourd'hui sont les actifs de
+  demain) ; pondéré 40 % primaire, 35 % secondaire, 25 % supérieur. Une
+  ville entièrement instruite gagne 25 % d'impôts en plus (ligne
+  « Skilled workforce » du budget).
+- Vue « Education » : part des élèves sans école, par logement ; bilan :
+  élèves et places du primaire et du secondaire, niveau d'études. Fiches :
+  élèves et bus d'une école ; pour un logement, ses élèves par niveau et
+  leur école, ou combien n'en ont pas. Entretien au budget (1 500 à
+  12 000 € par mois).
+- Rendu : bus scolaires de 7 h à 8 h 45 (surtout vers l'école) et de
+  15 h 30 à 17 h 15 (surtout vers les logements), un pour 50 élèves, vers
+  les logements dont les enfants vont à cette école. Aux mêmes heures, près
+  de la moitié des piétons sont des écoliers (quelques parents) ou des
+  lycéens qui vont à pied à leur école ou en reviennent. Écoliers et
+  lycéens portent un cartable (modélisé dans `tools/blender/make_people.py`).
+- Démo : deux écoles primaires (une par rive) et un lycée ; tous les élèves
+  de primaire et de secondaire sont inscrits. Avec une seule école
+  primaire, 44 % des habitants avaient un enfant sans école.
+- Visite : `CITYMAYOR_EDUCATION=1` (école, entrée à l'heure de classe, bus
+  suivi, lycée), `CITYMAYOR_OVERLAY=education`, `CITYMAYOR_PANEL=school`.
+- Pas encore : le niveau d'études ne change pas les bâtiments (niveaux 2 et
+  3) ni le type d'emplois ; pas de diplômés qui vieillissent ; bibliothèques
+  et campus sans effet.
+
 ## Sources
 
 1. Paradox, « Electricity & Water » (CS2) :

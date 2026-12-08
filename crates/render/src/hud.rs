@@ -70,6 +70,7 @@ impl Plugin for HudPlugin {
             "health" => Some(Overlay::Health),
             "crime" => Some(Overlay::Crime),
             "fire" => Some(Overlay::Fire),
+            "education" | "school" => Some(Overlay::Education),
             "noise" => Some(Overlay::Noise),
             "pollution" | "air" => Some(Overlay::Pollution),
             "ground" => Some(Overlay::GroundPollution),
@@ -1312,6 +1313,7 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     (texts.text("budget-building-upkeep"), signed(-estimate.building_upkeep_cents)),
                     (texts.text("budget-snow"), signed(-estimate.snow_clearing_cents)),
                     (texts.text("budget-services"), signed(-estimate.service_upkeep_cents)),
+                    (texts.text("budget-education"), signed(estimate.education_income_cents)),
                     (texts.text("budget-power-sales"), signed(estimate.power_sales_cents)),
                     (texts.text("budget-power-purchases"), signed(-estimate.power_purchases_cents)),
                     (texts.text("budget-works"), signed(-estimate.works_cents)),
@@ -1441,6 +1443,25 @@ fn utility_rows(world: &World, tile: TileId, texts: &Texts) -> Vec<(String, Stri
             rows.push((texts.text("info-fire"), value));
         }
     }
+    if let Some(education) = world.education() {
+        if let Some(id) = world.buildings().at(tile).filter(|id| world.buildings().get(*id).is_some_and(|b| b.complete && b.is_household())) {
+            let slot = id.index();
+            let (pupils, enrolled) = (education.pupils_at(slot), education.enrolled_at(slot));
+            for (level, key) in ["info-pupils-elementary", "info-pupils-high", "info-pupils-higher"].into_iter().enumerate() {
+                if pupils[level] == 0 {
+                    continue;
+                }
+                let school = education.school_of(slot, level).and_then(|i| world.services().get(i)).map(|s| texts.text(s.kind.message_key()));
+                let value = match school {
+                    Some(name) if enrolled[level] == pupils[level] => {
+                        texts.format("info-pupils-enrolled", &[("count", Arg::from(pupils[level])), ("school", Arg::from(name))])
+                    }
+                    _ => texts.format("info-pupils-missing", &[("missing", Arg::from(pupils[level] - enrolled[level])), ("count", Arg::from(pupils[level]))]),
+                };
+                rows.push((texts.text(key), value));
+            }
+        }
+    }
     if let Some(police) = world.police() {
         if let Some(id) = world.buildings().at(tile).filter(|id| world.buildings().get(*id).is_some_and(|b| b.complete)) {
             let slot = id.index();
@@ -1567,6 +1588,13 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
             texts.format("info-trucks-out-value", &[("out", Arg::from(out)), ("total", Arg::from(kind.fire_trucks()))]),
         ));
         rows.push((texts.text("info-fires-put-out"), fire.map_or(0, |f| f.put_out_today(index)).to_string()));
+    }
+    if kind.school_places() > 0 {
+        let students = world.education().map_or(0, |e| e.students(index));
+        rows.push((texts.text("info-students"), texts.format("info-graves-value", &[("now", Arg::from(students)), ("peak", Arg::from(kind.school_places()))])));
+        if kind.school_buses() > 0 {
+            rows.push((texts.text("info-school-buses"), kind.school_buses().to_string()));
+        }
     }
     if kind.patrol_cars() > 0 {
         rows.push((texts.text("info-patrol-cars"), kind.patrol_cars().to_string()));
@@ -1696,6 +1724,7 @@ const fn problem_look(problem: sim_core::Problem) -> (usize, usize) {
         Problem::Mourning => (11, 0),
         Problem::Crime => (0, 0),
         Problem::Burning => (1, 0),
+        Problem::NoSchool => (3, 0),
         Problem::Pollution => (14, 0),
     }
 }
@@ -1825,6 +1854,8 @@ fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMu
             "cemetery" => s.kind.hearses() > 0,
             "police" => s.kind.patrol_cars() > 0,
             "fire" => s.kind.fire_trucks() > 0,
+            "school" => s.kind.school_places() > 0,
+            "high-school" => s.kind == sim_core::ServiceKind::HighSchool,
             "prison" => s.kind == sim_core::ServiceKind::Prison,
             _ => false,
         };
@@ -1884,6 +1915,8 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
         Overlay::Crime => [[0.3, 0.4, 0.9, 0.0], [0.45, 0.55, 0.95, 0.35], [0.35, 0.4, 0.85, 0.5], [0.25, 0.25, 0.7, 0.62], [0.2, 0.12, 0.45, 0.72]],
         // Incendies : caserne proche (transparent) → loin ou en feu (rouge).
         Overlay::Fire => [[0.95, 0.45, 0.15, 0.0], [1.0, 0.75, 0.3, 0.3], [1.0, 0.55, 0.2, 0.45], [0.95, 0.3, 0.1, 0.6], [0.8, 0.1, 0.05, 0.72]],
+        // Éducation : tous inscrits (transparent) → sans école (orange).
+        Overlay::Education => [[0.95, 0.7, 0.2, 0.0], [1.0, 0.85, 0.35, 0.3], [1.0, 0.7, 0.25, 0.45], [0.95, 0.55, 0.15, 0.6], [0.85, 0.35, 0.1, 0.72]],
         // Crue : sec (transparent) → profond.
         Overlay::FloodRisk => [[0.35, 0.75, 1.0, 0.0], [0.35, 0.75, 1.0, 0.45], [0.25, 0.55, 1.0, 0.55], [0.25, 0.35, 0.95, 0.62], [0.35, 0.15, 0.8, 0.7]],
         // Ressources : rien (transparent) → riche.
@@ -2013,6 +2046,7 @@ fn update_panels(
         Overlay::Health => ("legend-health-good", "legend-health-bad"),
         Overlay::Crime => ("legend-crime-safe", "legend-crime-unsafe"),
         Overlay::Fire => ("legend-fire-near", "legend-fire-far"),
+        Overlay::Education => ("legend-education-schooled", "legend-education-missing"),
         Overlay::Pollution | Overlay::GroundPollution => ("legend-pollution-clean", "legend-pollution-heavy"),
         Overlay::Noise => ("legend-noise-quiet", "legend-noise-loud"),
         _ => ("legend-low", "legend-high"),
@@ -2053,6 +2087,22 @@ fn update_panels(
                             ("destroyed", Arg::from(f.destroyed_today)),
                             ("out", Arg::from(f.trucks_out)),
                             ("trucks", Arg::from(f.trucks)),
+                        ],
+                    )
+                },
+            ),
+            // Éducation : élèves et places du primaire et du secondaire, niveau.
+            0 if overlay == Overlay::Education => sim.world.education().map_or_else(
+                || texts.text(overlay.message_key()),
+                |e| {
+                    texts.format(
+                        "legend-education-balance",
+                        &[
+                            ("elementary", Arg::from(e.eligible[0])),
+                            ("elementary_places", Arg::from(e.places[0])),
+                            ("high", Arg::from(e.eligible[1])),
+                            ("high_places", Arg::from(e.places[1])),
+                            ("level", Arg::from((e.level().to_f32() * 100.0).round())),
                         ],
                     )
                 },

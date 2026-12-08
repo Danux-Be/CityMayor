@@ -2811,6 +2811,25 @@ impl Tour {
                 views.push(("police".to_owned(), at, 0.6, 0.6, 24.0));
             }
         }
+        // `CITYMAYOR_EDUCATION` : la première école à bus, la cour (élèves
+        // à pied aux heures de classe), un bus scolaire, et le lycée.
+        if std::env::var_os("CITYMAYOR_EDUCATION").is_some() {
+            let ground = |x: f32, z: f32| Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+            let (mut school, mut high) = (false, false);
+            for (i, service) in world.services().iter().enumerate().filter(|(_, s)| s.kind.school_buses() > 0) {
+                let Some((_, face)) = world.service_road(i) else { continue };
+                let at = ground(face.x.to_f32(), face.y.to_f32());
+                if service.kind == sim_core::ServiceKind::ElementarySchool && !school {
+                    school = true;
+                    views.push(("ecole".to_owned(), at, 2.4, 0.5, 130.0));
+                    views.push(("ecole-entree".to_owned(), at, 2.2, 0.7, 55.0));
+                    views.push(("bus-scolaire".to_owned(), at, 0.6, 0.85, 38.0));
+                } else if service.kind == sim_core::ServiceKind::HighSchool && !high {
+                    high = true;
+                    views.push(("lycee".to_owned(), at, 2.4, 0.5, 150.0));
+                }
+            }
+        }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
                 let (x, z) = ((a.x.to_f32() + b.x.to_f32()) * 0.5, (a.y.to_f32() + b.y.to_f32()) * 0.5);
@@ -2968,6 +2987,7 @@ fn tour_step(
         "corbillard" => Some(vehicles::Duty::Hearse),
         "police" => Some(vehicles::Duty::Police),
         "pompiers" => Some(vehicles::Duty::Fire),
+        "bus-scolaire" => Some(vehicles::Duty::SchoolBus),
         _ => None,
     };
     if let Some(duty) = duty {
