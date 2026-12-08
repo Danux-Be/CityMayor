@@ -316,6 +316,7 @@ pub fn run() {
         .insert_resource(Cars::default())
         .insert_resource(Crowd::default())
         .insert_resource(Railway::default())
+        .insert_resource(Subway::default())
         .insert_resource(Tour::inactive())
         .init_resource::<Graphics>()
         .init_resource::<CurrentSky>()
@@ -336,6 +337,7 @@ pub fn run() {
                 refresh_city,
                 (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops, refresh_rails).chain(),
                 run_trains,
+                (refresh_metro, run_metro).chain(),
                 animate_traffic,
                 signal_clock,
                 animate_crowd,
@@ -680,7 +682,9 @@ impl City {
 struct Ground {
     material: Handle<TerrainMaterial>,
     chunks: Vec<(Entity, Handle<Mesh>, [f32; 4])>,
-    signature: (u32, u32),
+    signature: (u32, u32, u32),
+    /// Tranchées des rampes du métro de la dernière construction.
+    trenches: Vec<(Vec<[f32; 3]>, f32)>,
     /// Rubans de la dernière construction : seuls les morceaux touchés par
     /// une route ajoutée ou retirée sont refaits.
     strips: Vec<scene::RoadStrip>,
@@ -691,8 +695,13 @@ struct Ground {
 }
 
 /// Empreinte de la géométrie du réseau : nombre de segments et de nœuds.
-fn ground_signature(world: &World) -> (u32, u32) {
-    (world.roads().live_segments(), world.roads().node_count())
+fn ground_signature(world: &World) -> (u32, u32, u32) {
+    (world.roads().live_segments(), world.roads().node_count(), world.metro().map_or(0, |m| m.revision()))
+}
+
+/// Sol creusé sous les routes et dans les tranchées du métro.
+fn ground_carve(world: &World, strips: &[scene::RoadStrip]) -> nature::RoadCarve {
+    nature::RoadCarve::new(strips).with_trenches(&crate::roads::railway::metro_trenches(world))
 }
 
 /// Cellules du sol par morceau (sommets d'un côté).
@@ -722,7 +731,20 @@ impl Ground {
         let mut touched = strips_changed(&self.strips, &strips);
         touched.extend(relief);
         touched.extend(painted);
-        let carve = nature::RoadCarve::new(&strips);
+        let trenches = crate::roads::railway::metro_trenches(world);
+        if trenches != self.trenches {
+            // Rampes posées ou retirées : leurs environs se refont.
+            for (points, half) in self.trenches.iter().chain(&trenches) {
+                let pad = half + 30.0;
+                let xs = points.iter().map(|p| p[0]);
+                let zs = points.iter().map(|p| p[2]);
+                let (x0, x1) = (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max));
+                let (z0, z1) = (zs.clone().fold(f32::MAX, f32::min), zs.fold(f32::MIN, f32::max));
+                touched.push([x0 - pad, z0 - pad, x1 + pad, z1 + pad]);
+            }
+            self.trenches.clone_from(&trenches);
+        }
+        let carve = nature::RoadCarve::new(&strips).with_trenches(&trenches);
         self.strips = strips;
         let inside = move |b: [f32; 4]| touched.iter().any(|t| overlaps(b, *t));
         let mut kept = Vec::new();
@@ -975,6 +997,117 @@ fn refresh_rails(sim: Res<Sim>, handles: Res<Handles>, mut commands: Commands, m
     let handle = meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD));
     let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default())).id();
     railway.shown = Some((entity, handle));
+}
+
+/// Métro (lot T5) : voies (surface, viaducs, rampes, tunnels), rames, vue
+/// souterraine.
+#[derive(Resource)]
+struct Subway {
+    /// Voies et relief du dernier maillage.
+    key: Option<(u32, u32)>,
+    tracks: Vec<crate::roads::railway::Track>,
+    revision: u32,
+    shown: Option<(Entity, Handle<Mesh>)>,
+    trains: crate::trains::Trains,
+    /// Caisses à l'air libre (dessinées avec les véhicules).
+    surface: Vec<crate::trains::TrainBody>,
+    /// Vue souterraine : entité (maillage par-dessus le sol).
+    overlay: Option<(Entity, Handle<Mesh>)>,
+}
+
+impl Default for Subway {
+    fn default() -> Self {
+        Self { key: None, tracks: Vec::new(), revision: 0, shown: None, trains: crate::trains::Trains::metro(), surface: Vec::new(), overlay: None }
+    }
+}
+
+/// Une caisse à plus de 4 m sous le sol : en tunnel.
+fn underground_body(world: &World, pose: &vehicles::VehiclePose) -> bool {
+    pose.position[1] < nature::ground_altitude_m(world, pose.position[0], pose.position[2]) - 4.0
+}
+
+fn refresh_metro(sim: Res<Sim>, handles: Res<Handles>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut subway: ResMut<Subway>) {
+    let world = &sim.world;
+    let key = world.metro().map(|m| (m.revision(), world.terrain_revision()));
+    if key == subway.key {
+        return;
+    }
+    subway.key = key;
+    subway.revision = subway.revision.wrapping_add(1);
+    if let Some((entity, handle)) = subway.shown.take() {
+        commands.entity(entity).despawn();
+        meshes.remove(&handle);
+    }
+    subway.tracks = crate::roads::railway::metro_tracks(world);
+    let data = crate::roads::railway::rail_mesh(world, &subway.tracks);
+    if data.is_empty() {
+        return;
+    }
+    let handle = meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD));
+    let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default())).id();
+    subway.shown = Some((entity, handle));
+}
+
+/// Rames du métro ; vue souterraine (tunnels, quais et rames dessinés
+/// par-dessus le sol) quand l'outil du métro est en main, ou une station
+/// ou une ligne de métro inspectée (`CITYMAYOR_UNDERGROUND=1` : toujours).
+#[allow(clippy::too_many_arguments)]
+fn run_metro(
+    time: Res<Time>,
+    sim: Res<Sim>,
+    tools: Option<Res<hud::Tools>>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut subway: ResMut<Subway>,
+) {
+    let subway = &mut *subway;
+    let world = &sim.world;
+    subway.trains.refresh(world, &subway.tracks, subway.revision);
+    let dt = time.delta_secs().min(0.1) * time_factor(&sim);
+    subway.trains.step(dt);
+    let (deep, open): (Vec<_>, Vec<_>) = subway.trains.bodies().iter().partition(|b| underground_body(world, &b.2));
+    subway.surface = open;
+    let view = std::env::var("CITYMAYOR_UNDERGROUND").is_ok_and(|v| v == "1") || tools.is_some_and(|t| t.underground_view(world));
+    if let Some((entity, handle)) = subway.overlay.take() {
+        if view {
+            subway.overlay = Some((entity, handle));
+        } else {
+            commands.entity(entity).despawn();
+            meshes.remove(&handle);
+        }
+    }
+    if !view || subway.tracks.is_empty() {
+        return;
+    }
+    let bodies: Vec<crate::roads::railway::BodyMark> = deep.iter().map(|(_, paint, pose)| (9.2, pose.position, pose.direction, *paint)).collect();
+    let data = urban_mesh(crate::roads::railway::underground_overlay(&subway.tracks, &bodies), RenderAssetUsages::default());
+    if let Some((_, handle)) = &subway.overlay {
+        if let Some(mut mesh) = meshes.get_mut(handle) {
+            *mesh = data;
+        }
+        return;
+    }
+    let material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        cull_mode: None,
+        // Par-dessus le sol et les bâtiments.
+        depth_bias: 1.0e9,
+        ..default()
+    });
+    let handle = meshes.add(data);
+    let entity = commands
+        .spawn((
+            Mesh3d(handle.clone()),
+            MeshMaterial3d(material),
+            Transform::default(),
+            bevy::camera::visibility::NoFrustumCulling,
+            bevy::light::NotShadowCaster,
+        ))
+        .id();
+    subway.overlay = Some((entity, handle));
 }
 
 /// Trains : horaires, positions ; barrières baissées quand un train
@@ -1334,6 +1467,7 @@ fn animate_traffic(
     mut cars: ResMut<Cars>,
     mut crowd: ResMut<Crowd>,
     railway: Res<Railway>,
+    subway: Res<Subway>,
     mut materials: ResMut<Assets<VehicleMaterial>>,
     camera: Query<&Transform, With<OrbitCamera>>,
     mut shown: Query<(&mut Transform, &mut Visibility, &mut Mesh3d, &mut bevy::mesh::MeshTag), Without<OrbitCamera>>,
@@ -1387,6 +1521,7 @@ fn animate_traffic(
                 .chain(v.sections().into_iter().map(|(model, pose)| (model, v.paint, pose, false)))
         })
         .chain(railway.trains.bodies().iter().map(|&(model, paint, pose)| (model, paint, pose, false)))
+        .chain(subway.surface.iter().map(|&(model, paint, pose)| (model, paint, pose, false)))
         .collect();
     for (index, &(model, paint, pose, head)) in bodies.iter().enumerate() {
         let position = Vec3::from(pose.position);
@@ -1807,6 +1942,8 @@ fn vehicle_layers() -> (Image, Image) {
         "train",
         "train_milieu",
         "intercite",
+        "metro",
+        "metro_milieu",
     );
     const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
         "_masque.jpg",
@@ -1836,6 +1973,8 @@ fn vehicle_layers() -> (Image, Image) {
         "train",
         "train_milieu",
         "intercite",
+        "metro",
+        "metro_milieu",
     );
     (
         texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
@@ -2064,6 +2203,7 @@ fn setup(
         material: terrain_mat.clone(),
         chunks: Vec::new(),
         signature: ground_signature(world),
+        trenches: crate::roads::railway::metro_trenches(world),
         strips: scene::roads(world),
         terrain_revision: world.terrain_revision(),
         heights: world.terrain().heights().as_slice().to_vec(),
@@ -2071,7 +2211,7 @@ fn setup(
         paint: world.paint().as_slice().to_vec(),
     };
     if !disabled("sol") {
-        let carve = nature::RoadCarve::new(&ground.strips);
+        let carve = ground_carve(world, &ground.strips);
         ground.spawn(world, &carve, &mut commands, &mut meshes, &|_| true);
     }
     commands.insert_resource(ground);
@@ -2722,7 +2862,10 @@ fn refresh_city(
     let forest = &mut *forest;
     // Voie posée ou retirée (rare) : toutes les cellules de la ville revoient
     // leurs arbres, qui s'écartent du ballast.
-    let rails_now = world.rails().map_or(0, sim_core::rail::RailNetwork::revision);
+    let rails_now = world
+        .rails()
+        .map_or(0, sim_core::rail::RailNetwork::revision)
+        .wrapping_add(world.metro().map_or(0, sim_core::rail::RailNetwork::revision).rotate_left(16));
     let rails_moved = rails_now != *rails_seen;
     *rails_seen = rails_now;
     let touched = |cell: &ForestCell| {
@@ -3120,6 +3263,37 @@ impl Tour {
                 }
             }
         }
+        // `CITYMAYOR_METRO` : les stations (édicules), la rampe et sa
+        // tranchée, le réseau vu d'en haut (avec `CITYMAYOR_UNDERGROUND=1` :
+        // la vue souterraine), puis une rame suivie.
+        if let Some(metro) = world.metro().filter(|_| std::env::var_os("CITYMAYOR_METRO").is_some()) {
+            let ground = |x: f32, z: f32| Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+            let heading = |c: &sim_core::BezierCubic| (c.p1.y.to_f32() - c.p0.y.to_f32()).atan2(c.p1.x.to_f32() - c.p0.x.to_f32());
+            for (k, service) in world.services().iter().filter(|s| s.kind == sim_core::ServiceKind::SubwayStation).enumerate().take(2) {
+                let c = service.plot.center;
+                let face = (service.plot.front.y.to_f32()).atan2(service.plot.front.x.to_f32());
+                views.push((format!("station-metro-{k}"), ground(c.x.to_f32(), c.y.to_f32()), face + 0.6, 0.4, 70.0));
+            }
+            if let Some((_, seg)) = metro.segments().find(|(_, s)| !s.underground) {
+                // La rampe : le bout de la voie de surface qui touche un tunnel.
+                let under = |n: u32| metro.neighbors(n).iter().any(|(g, _)| metro.segment(*g).is_some_and(|g| g.underground));
+                let (end, toward) = if under(seg.a) { (seg.curve.p0, -1.0) } else { (seg.curve.p1, 1.0) };
+                let dir = heading(&seg.curve) + if toward > 0.0 { 0.0 } else { std::f32::consts::PI };
+                let at = ground(end.x.to_f32(), end.y.to_f32());
+                views.push(("metro-rampe".to_owned(), at, 1.9 - dir, 0.35, 90.0));
+                views.push(("metro-rampe-pres".to_owned(), at, 0.9 - dir, 0.3, 40.0));
+            }
+            let mids: Vec<sim_core::Point> = metro.segments().map(|(_, s)| s.curve.eval(sim_core::Fixed::HALF)).collect();
+            if !mids.is_empty() {
+                let n = mids.len() as f32;
+                let (x, z) = (mids.iter().map(|p| p.x.to_f32()).sum::<f32>() / n, mids.iter().map(|p| p.y.to_f32()).sum::<f32>() / n);
+                views.push(("metro-reseau".to_owned(), ground(x, z), 0.3, 1.1, 650.0));
+            }
+            if let Some(service) = world.services().iter().find(|s| s.kind == sim_core::ServiceKind::SubwayStation) {
+                let c = service.plot.center;
+                views.push(("metro-rame-0".to_owned(), ground(c.x.to_f32(), c.y.to_f32()), 0.4, 1.0, 260.0));
+            }
+        }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
                 let (x, z) = ((a.x.to_f32() + b.x.to_f32()) * 0.5, (a.y.to_f32() + b.y.to_f32()) * 0.5);
@@ -3227,6 +3401,7 @@ fn tour_step(
     mut exit: MessageWriter<AppExit>,
     cars: Option<Res<Cars>>,
     railway: Option<Res<Railway>>,
+    subway: Option<Res<Subway>>,
     mut sim: ResMut<Sim>,
 ) {
     if !tour.active {
@@ -3307,6 +3482,15 @@ fn tour_step(
     };
     if let Some(model) = model {
         let body = railway.as_ref().and_then(|r| r.trains.bodies().iter().find(|b| b.0 == model).map(|b| b.2.position));
+        if let Some([x, y, z]) = body {
+            for mut camera in &mut cameras {
+                camera.look_at(Vec3::new(x, y, z), yaw, pitch, distance);
+            }
+        }
+    }
+    // Vue « metro-rame-… » : la première caisse de tête d'une rame de métro.
+    if name.starts_with("metro-rame-") {
+        let body = subway.as_ref().and_then(|s| s.trains.bodies().iter().find(|b| b.0 == vehicles::METRO).map(|b| b.2.position));
         if let Some([x, y, z]) = body {
             for mut camera in &mut cameras {
                 camera.look_at(Vec3::new(x, y, z), yaw, pitch, distance);

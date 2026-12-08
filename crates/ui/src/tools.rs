@@ -19,12 +19,14 @@
 //! | Arrêt de bus | un clic au bord de la rue, du côté voulu |
 //! | Ligne de bus | un clic par arrêt, puis sur le premier pour fermer la boucle |
 //! | Voie ferrée | départ, arrivée ; la voie continue en courbe douce depuis l'arrivée |
+//! | Métro | idem, au niveau choisi (tunnel, sol, viaduc) |
 //!
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
     BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, PaintChange, PaintStroke, Point, PowerLine, RailPlan, Rect, RoadSpec, SegmentId,
-    ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneType, rail::RailError,
+    ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneType,
+    rail::{RailError, TrackLevel},
     transit::StopPlace,
 };
 
@@ -88,6 +90,12 @@ pub enum Tool {
     Rail {
         elevated: bool,
     },
+    /// Voie de métro double (règles 19) : même geste que la voie ferrée,
+    /// au niveau choisi (tunnel, sol, viaduc) ; deux niveaux qui se
+    /// rejoignent font une rampe.
+    Metro {
+        level: TrackLevel,
+    },
 }
 
 impl Tool {
@@ -123,6 +131,13 @@ impl Tool {
                     "tool-hint-rail-start"
                 } else {
                     "tool-hint-rail-end"
+                }
+            }
+            Tool::Metro { .. } => {
+                if step == 0 {
+                    "tool-hint-metro-start"
+                } else {
+                    "tool-hint-metro-end"
                 }
             }
             Tool::BusLine => match step {
@@ -283,6 +298,10 @@ pub enum Ghost {
     RailTarget {
         at: [f32; 2],
     },
+    /// Voie de métro visée par la démolition (point sur la voie).
+    MetroTarget {
+        at: [f32; 2],
+    },
 }
 
 /// État d'un outil pendant un geste.
@@ -358,7 +377,7 @@ impl ToolController {
     /// Route courbe (ou voie ferrée) qui se prolonge dans l'axe du tronçon
     /// précédent.
     fn continuing(&self) -> bool {
-        matches!(self.tool, Tool::Road { curved: true, .. } | Tool::Rail { .. }) && self.points.len() == 1 && self.tangent.is_some()
+        matches!(self.tool, Tool::Road { curved: true, .. } | Tool::Rail { .. } | Tool::Metro { .. }) && self.points.len() == 1 && self.tangent.is_some()
     }
 
     /// Clic droit / Échap : annule le tracé en cours ; s'il n'y en a pas,
@@ -435,6 +454,15 @@ impl ToolController {
                 }
                 _ => Ghost::None,
             },
+            Tool::Metro { level } => match self.points.as_slice() {
+                [from] => {
+                    let via = self.tangent.map_or([(from[0] + cursor[0]) * 0.5, (from[1] + cursor[1]) * 0.5], |t| smooth_control(*from, t, cursor));
+                    let plan = world.plan_metro(point(*from), point(via), point(cursor), level);
+                    let (from, to) = plan.as_ref().map_or((*from, cursor), |p| (pair(p.curve.p0), pair(p.curve.p1)));
+                    Ghost::Rail { from, via, to, plan }
+                }
+                _ => Ghost::None,
+            },
             Tool::Dam => match self.points.as_slice() {
                 [from] => Ghost::Dam { from: *from, to: cursor, plan: world.plan_dam(point(*from), point(cursor)).map(Box::new) },
                 _ => Ghost::None,
@@ -484,10 +512,11 @@ impl ToolController {
                     (Some(segment), ..) => Ghost::RoadTarget { segment },
                     (None, Some(id), _) => Ghost::DamTarget { id },
                     (None, None, Some(service)) => Ghost::ServiceTarget { id: service.id },
-                    (None, None, None) => match (line_under(world, cursor), rail_under(world, cursor)) {
-                        (Some(id), _) => Ghost::LineTarget { id },
-                        (None, Some(at)) => Ghost::RailTarget { at },
-                        (None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                    (None, None, None) => match (line_under(world, cursor), rail_under(world, cursor), metro_under(world, cursor)) {
+                        (Some(id), ..) => Ghost::LineTarget { id },
+                        (None, Some(at), _) => Ghost::RailTarget { at },
+                        (None, None, Some(at)) => Ghost::MetroTarget { at },
+                        (None, None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
                     },
                 },
             },
@@ -623,6 +652,16 @@ impl ToolController {
                 Ghost::Rail { .. } => {}
                 _ => self.points = vec![cursor],
             },
+            Tool::Metro { level } => match ghost {
+                Ghost::Rail { via, plan: Ok(plan), .. } => {
+                    let (from, to) = (pair(plan.curve.p0), pair(plan.curve.p1));
+                    commands.push(Command::BuildMetro { from: point(from), via: point(via), to: point(to), level });
+                    self.tangent = unit(pair(plan.curve.c1), to).or_else(|| unit(from, to));
+                    self.points = vec![to];
+                }
+                Ghost::Rail { .. } => {}
+                _ => self.points = vec![cursor],
+            },
             Tool::Dam => match ghost {
                 Ghost::Dam { from, to, plan: Ok(_) } => {
                     commands.push(Command::BuildDam { from: point(from), to: point(to) });
@@ -685,6 +724,7 @@ impl ToolController {
                 Ghost::StopTarget { id } => commands.push(Command::RemoveBusStop { id }),
                 Ghost::LineTarget { id } => commands.push(Command::RemovePowerLine { id }),
                 Ghost::RailTarget { at } => commands.push(Command::RemoveRail { at: point(at) }),
+                Ghost::MetroTarget { at } => commands.push(Command::RemoveMetro { at: point(at) }),
                 Ghost::ServiceTarget { id } => commands.push(Command::RemoveService { id }),
                 Ghost::RoadTarget { segment } => commands.push(Command::BulldozeRoad { segment }),
                 Ghost::Area { rect, .. } => commands.push(Command::BulldozeRect { rect }),
@@ -850,6 +890,14 @@ fn rail_under(world: &World, p: [f32; 2]) -> Option<[f32; 2]> {
     let rails = world.rails()?;
     let (seg, t, _) = rails.nearest(point(p), Fixed::from_int(sim_core::rail::TRACK_REACH_M), |s| s.station.is_none())?;
     rails.segment(seg).map(|s| pair(s.curve.eval(t)))
+}
+
+/// Voie de métro sous le curseur, souterraine comprise (hors quais, qui
+/// suivent leur station).
+fn metro_under(world: &World, p: [f32; 2]) -> Option<[f32; 2]> {
+    let metro = world.metro()?;
+    let (seg, t, _) = metro.nearest(point(p), Fixed::from_int(sim_core::rail::TRACK_REACH_M), |s| s.station.is_none())?;
+    metro.segment(seg).map(|s| pair(s.curve.eval(t)))
 }
 
 fn dam_under(world: &World, p: [f32; 2]) -> Option<u32> {
@@ -1164,6 +1212,35 @@ mod tests {
         t.press(Some([150.0, 202.0]));
         let commands = t.release(&w, Some([150.0, 202.0]));
         assert!(matches!(commands.as_slice(), [Command::RemoveRail { .. }]), "{commands:?}");
+    }
+
+    #[test]
+    fn metro_tracks_are_drawn_at_their_level_and_bulldozed() {
+        let mut w = world();
+        let mut t = ToolController::default();
+        t.set_tool(Tool::Metro { level: TrackLevel::Underground });
+        assert_eq!(t.tool.hint_key(t.step()), "tool-hint-metro-start");
+        assert!(t.release(&w, Some([40.0, 200.0])).is_empty());
+        let g = t.ghost(&w, Some([140.0, 200.0]));
+        let Ghost::Rail { plan: Ok(plan), .. } = g else { panic!("tunnel refusé : {g:?}") };
+        assert_eq!(plan.level, TrackLevel::Underground);
+        let commands = t.release(&w, Some([140.0, 200.0]));
+        assert!(matches!(commands.as_slice(), [Command::BuildMetro { level: TrackLevel::Underground, .. }]), "{commands:?}");
+        for command in commands {
+            w.queue(command);
+        }
+        assert!(w.tick().rejects().next().is_none());
+        assert_eq!(w.metro().unwrap().segments().count(), 1);
+        assert_eq!(t.tool.hint_key(t.step()), "tool-hint-metro-end");
+        // Rampe : la suite en surface part du bout du tunnel.
+        t.set_tool(Tool::Metro { level: TrackLevel::Ground });
+        t.release(&w, Some([140.0, 200.0]));
+        let Ghost::Rail { from, plan: Ok(_), .. } = t.ghost(&w, Some([300.0, 200.0])) else { panic!("rampe refusée") };
+        assert!((from[0] - 140.0).abs() < 0.5);
+        t.set_tool(Tool::Bulldoze);
+        t.press(Some([100.0, 202.0]));
+        let commands = t.release(&w, Some([100.0, 202.0]));
+        assert!(matches!(commands.as_slice(), [Command::RemoveMetro { .. }]), "{commands:?}");
     }
 
     #[test]

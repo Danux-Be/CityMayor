@@ -2,6 +2,8 @@
 //! posés sur les voies (`roads::railway`) selon les horaires de la
 //! simulation. Hors de la circulation routière : ils ne croisent les
 //! voitures qu'aux passages à niveau, dont ils baissent les barrières.
+//! Les rames de métro (lot T5) suivent les voies du métro de la même façon
+//! (une seconde instance de [`Trains`]).
 
 use std::collections::HashMap;
 
@@ -10,15 +12,31 @@ use sim_core::rail::{IntercityState, TRAIN_DWELL_MS};
 use sim_core::transit::LineState;
 
 use crate::roads::railway::Track;
-use crate::vehicles::{INTERCITY, TRAIN, TRAIN_MIDDLE, VehiclePose};
+use crate::vehicles::{INTERCITY, METRO, METRO_MIDDLE, TRAIN, TRAIN_MIDDLE, VehiclePose};
 
-/// D'un milieu de caisse au suivant (caisse et soufflet, m).
-const CAR_PITCH_M: f32 = 22.3;
-/// Du milieu de la caisse au milieu d'un bogie (`make_train.py`).
-const BOGIE_M: f32 = 7.6;
-/// Caisses d'une rame de ville, d'un train de l'extérieur.
-const CITY_CARS: usize = 4;
-const INTERCITY_CARS: usize = 5;
+/// Composition d'une rame : modèle de tête (la queue est la tête
+/// retournée), du milieu, nombre de caisses, d'un milieu de caisse au
+/// suivant (caisse et soufflet), du milieu de la caisse au milieu d'un
+/// bogie (`make_train.py`, `make_metro.py` ; m).
+#[derive(Clone, Copy, Debug)]
+struct Consist {
+    head: usize,
+    middle: usize,
+    cars: usize,
+    pitch: f32,
+    bogie: f32,
+}
+
+impl Consist {
+    fn half(&self) -> f32 {
+        self.cars as f32 * self.pitch * 0.5
+    }
+}
+
+/// Rame de ville, train de l'extérieur, rame de métro.
+const CITY: Consist = Consist { head: TRAIN, middle: TRAIN_MIDDLE, cars: 4, pitch: 22.3, bogie: 7.6 };
+const INTERCITY_TRAIN: Consist = Consist { head: INTERCITY, middle: TRAIN_MIDDLE, cars: 5, pitch: 22.3, bogie: 7.6 };
+const METRO_TRAIN: Consist = Consist { head: METRO, middle: METRO_MIDDLE, cars: 4, pitch: 19.5, bogie: 6.4 };
 /// Accélération et freinage (m/s²), vitesse des trains de l'extérieur.
 const ACCEL: f32 = 0.7;
 const INTERCITY_SPEED: f32 = 120.0 / 3.6;
@@ -138,6 +156,7 @@ struct Run {
     cycle_ms: f64,
     running: u32,
     paint: [f32; 3],
+    consist: Consist,
 }
 
 /// Trains de l'extérieur d'une gare : aller (gare → bord), retour.
@@ -157,6 +176,8 @@ pub type TrainBody = (usize, [f32; 3], VehiclePose);
 /// Les trains de la ville.
 #[derive(Debug, Default)]
 pub struct Trains {
+    /// Rames du métro (sinon les trains).
+    metro: bool,
     key: Option<(u32, u32, u32)>,
     runs: Vec<Run>,
     intercity: Vec<Intercity>,
@@ -165,6 +186,12 @@ pub struct Trains {
 }
 
 impl Trains {
+    /// Les rames du métro.
+    #[must_use]
+    pub fn metro() -> Self {
+        Self { metro: true, ..Self::default() }
+    }
+
     /// Reprend lignes et horaires si les transports ou les voies ont changé.
     pub(crate) fn refresh(&mut self, world: &World, tracks: &[Track], revision: u32) {
         let (Some(transit), Some(intercity)) = (world.transit(), world.intercity()) else {
@@ -179,17 +206,19 @@ impl Trains {
         }
         self.key = Some(key);
         let by_id: HashMap<u32, &Track> = tracks.iter().map(|t| (t.segment, t)).collect();
-        let rails = world.rails();
+        let metro = self.metro;
+        let rails = if metro { world.metro() } else { world.rails() };
         let sim_length = |seg: u32| rails.and_then(|r| r.segment(seg)).map_or(1.0, |s| s.length_m.to_f32());
+        let (consist, dwell) = if metro { (METRO_TRAIN, sim_core::metro::DWELL_MS) } else { (CITY, TRAIN_DWELL_MS) };
         self.runs = transit
             .lines()
             .iter()
             .enumerate()
-            .filter(|(_, l)| l.train)
+            .filter(|(_, l)| if metro { l.metro } else { l.train })
             .filter_map(|(i, line)| {
                 let status = transit.status(i)?;
                 let route = status.route.as_ref().filter(|_| status.state == LineState::Running && status.running > 0)?;
-                let half = CITY_CARS as f32 * CAR_PITCH_M * 0.5;
+                let half = consist.half();
                 let mut legs = Vec::new();
                 for k in 1..route.stops.len() {
                     let (a, b) = (route.stops[k - 1].0 + 1, route.stops[k].0);
@@ -199,19 +228,24 @@ impl Trains {
                     let from = (along(0, k - 1) + half).min(course.length());
                     let to = (along(path.len() - 1, k) + half).min(course.length());
                     let total = route.arrive_ms[k].saturating_sub(route.arrive_ms[k - 1]) as f64;
-                    let dwell_ms = (TRAIN_DWELL_MS as f64).min(total);
+                    let dwell_ms = (dwell as f64).min(total);
                     legs.push(Leg { course, from, to, dwell_ms, travel_ms: total - dwell_ms });
                 }
                 let rgb = line.rgb();
-                Some(Run { legs, cycle_ms: route.cycle_ms() as f64, running: status.running, paint: rgb.map(|c| f32::from(c) / 255.0) })
+                Some(Run { legs, cycle_ms: route.cycle_ms() as f64, running: status.running, paint: rgb.map(|c| f32::from(c) / 255.0), consist })
             })
             .collect();
+        if metro {
+            self.intercity.clear();
+            self.place();
+            return;
+        }
         self.intercity = intercity
             .status()
             .iter()
             .filter(|s| s.state == IntercityState::Running && s.departures > 0 && !s.route.is_empty())
             .map(|s| {
-                let half = INTERCITY_CARS as f32 * CAR_PITCH_M * 0.5;
+                let half = INTERCITY_TRAIN.half();
                 let (out, starts) = course(&by_id, &s.route);
                 let station = s.route[0].0;
                 let mid = sim_length(station) * 0.5;
@@ -262,7 +296,7 @@ impl Trains {
                         } else {
                             leg.from + advance(leg.to - leg.from, (leg.travel_ms / 1000.0) as f32, ((t - leg.dwell_ms) / 1000.0) as f32)
                         };
-                        push_train(&mut bodies, &leg.course, head, CITY_CARS, TRAIN, run.paint);
+                        push_train(&mut bodies, &leg.course, head, run.consist, run.paint);
                         break;
                     }
                     t -= total;
@@ -278,14 +312,14 @@ impl Trains {
             if t_out < window {
                 let moving = ((t_out - INTERCITY_DWELL_MS).max(0.0) / 1000.0) as f32;
                 let head = run.from + advance(run.out.length() - run.from + 40.0, travel_s, moving);
-                push_train(&mut bodies, &run.out, head, INTERCITY_CARS, INTERCITY, INTERCITY_PAINT);
+                push_train(&mut bodies, &run.out, head, INTERCITY_TRAIN, INTERCITY_PAINT);
             }
             // Arrivées, à mi-chemin entre deux départs.
             let t_in = (t + run.headway_ms * 0.5).rem_euclid(run.headway_ms);
             if t_in < window {
                 let moving = (t_in / 1000.0) as f32;
                 let head = advance(run.to_back, travel_s, moving);
-                push_train(&mut bodies, &run.back, head, INTERCITY_CARS, INTERCITY, INTERCITY_PAINT);
+                push_train(&mut bodies, &run.back, head, INTERCITY_TRAIN, INTERCITY_PAINT);
             }
         }
         self.bodies = bodies;
@@ -293,19 +327,20 @@ impl Trains {
 }
 
 /// Caisses d'une rame dont le nez est à l'abscisse `head` du parcours.
-fn push_train(out: &mut Vec<TrainBody>, course: &Course, head: f32, cars: usize, model: usize, paint: [f32; 3]) {
+fn push_train(out: &mut Vec<TrainBody>, course: &Course, head: f32, consist: Consist, paint: [f32; 3]) {
     let length = course.length();
+    let (cars, bogie) = (consist.cars, consist.bogie);
     for i in 0..cars {
-        let center = head - CAR_PITCH_M * (i as f32 + 0.5);
+        let center = head - consist.pitch * (i as f32 + 0.5);
         // Hors du parcours (sortie de la carte, avant l'entrée) : rien.
-        if center - BOGIE_M < -1.0 || center + BOGIE_M > length + 1.0 {
+        if center - bogie < -1.0 || center + bogie > length + 1.0 {
             continue;
         }
-        let (f, r) = (course.at(center + BOGIE_M), course.at(center - BOGIE_M));
+        let (f, r) = (course.at(center + bogie), course.at(center - bogie));
         let d = [f[0] - r[0], f[1] - r[1], f[2] - r[2]];
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4);
         let mut direction = [d[0] / l, d[1] / l, d[2] / l];
-        let kind = if i == 0 || i + 1 == cars { model } else { TRAIN_MIDDLE };
+        let kind = if i == 0 || i + 1 == cars { consist.head } else { consist.middle };
         // La queue est la tête retournée.
         if i + 1 == cars && i > 0 {
             direction = [-direction[0], -direction[1], -direction[2]];
@@ -341,13 +376,17 @@ mod tests {
             c.push([k as f32 * 2.0, 0.0, 0.0]);
         }
         let mut out = Vec::new();
-        push_train(&mut out, &c, 150.0, 4, TRAIN, [1.0, 0.0, 0.0]);
+        push_train(&mut out, &c, 150.0, CITY, [1.0, 0.0, 0.0]);
         assert_eq!(out.iter().map(|b| b.0).collect::<Vec<_>>(), [TRAIN, TRAIN_MIDDLE, TRAIN_MIDDLE, TRAIN]);
         assert!(out[0].2.direction[0] > 0.99 && out[3].2.direction[0] < -0.99);
-        assert!((out[0].2.position[0] - (150.0 - CAR_PITCH_M * 0.5)).abs() < 1e-3);
+        assert!((out[0].2.position[0] - (150.0 - CITY.pitch * 0.5)).abs() < 1e-3);
         // Le nez sorti du parcours : les caisses dehors disparaissent.
         out.clear();
-        push_train(&mut out, &c, 210.0, 4, TRAIN, [1.0, 0.0, 0.0]);
+        push_train(&mut out, &c, 210.0, CITY, [1.0, 0.0, 0.0]);
         assert_eq!(out.len(), 3);
+        // Rame de métro : ses propres caisses, plus courtes.
+        out.clear();
+        push_train(&mut out, &c, 150.0, METRO_TRAIN, [0.0, 0.0, 1.0]);
+        assert_eq!(out.iter().map(|b| b.0).collect::<Vec<_>>(), [METRO, METRO_MIDDLE, METRO_MIDDLE, METRO]);
     }
 }

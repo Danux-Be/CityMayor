@@ -128,7 +128,7 @@ impl VehicleModel {
 }
 
 /// Couches de texture, dans l'ordre des modèles (`fleet`).
-pub const VEHICLE_NAMES: [&str; 26] = [
+pub const VEHICLE_NAMES: [&str; 28] = [
     "citadine",
     "compacte",
     "berline",
@@ -155,6 +155,8 @@ pub const VEHICLE_NAMES: [&str; 26] = [
     "train",
     "train_milieu",
     "intercite",
+    "metro",
+    "metro_milieu",
 ];
 /// Taxi (règles 16 et plus : seulement les courses de la simulation).
 pub const TAXI: usize = 10;
@@ -185,6 +187,10 @@ pub const TRAM_MIDDLE: usize = 22;
 pub const TRAIN: usize = 23;
 pub const TRAIN_MIDDLE: usize = 24;
 pub const INTERCITY: usize = 25;
+/// Rame de métro (règles 19 et plus, `tools/blender/make_metro.py`) :
+/// caisse de tête (la queue est la même, retournée), voiture du milieu.
+pub const METRO: usize = 26;
+pub const METRO_MIDDLE: usize = 27;
 /// Rame de tram (`tools/blender/make_tram.py`) : du milieu de la caisse de
 /// tête au bout de son soufflet, demi-longueur de la caisse du milieu
 /// soufflets compris, caisse de queue du soufflet au nez (m).
@@ -326,6 +332,7 @@ pub fn fleet() -> &'static [VehicleModel] {
             "suv" => 12, "tout_terrain" => 3, "pickup" => 5, "sportive" => 1, "taxi" => 4, "fourgon" => 5, "camion" => 2,
             "ambulance" => 0, "police" => 0, "pompiers" => 0, "benne" => 0, "bus_scolaire" => 0, "bus" => 0, "voirie" => 0, "autocar" => 0,
             "tram" => 0, "tram_milieu" => 0, "train" => 0, "train_milieu" => 0, "intercite" => 0,
+            "metro" => 0, "metro_milieu" => 0,
         )
         .into_iter()
         .map(|(name, bytes, weight): (&'static str, &[u8], u32)| {
@@ -945,7 +952,23 @@ impl Shape {
     }
 
     fn vehicle(v: &Vehicle) -> Self {
-        Self::of(&fleet()[v.model], v.front, v.back, 0.0)
+        let model = &fleet()[v.model];
+        if v.model == TRAM {
+            // Rame entière : de l'avant de la tête au nez de la queue, en
+            // corde. Prolongée tout droit dans l'axe de la tête, la boîte
+            // déborderait dans la voie d'en face au sortir d'une courbe (et
+            // bloquerait la voiture qui y roule, qui la bloquerait à son tour).
+            let nose = v.trail[1];
+            let span = ((v.front[0] - nose[0]).powi(2) + (v.front[2] - nose[2]).powi(2)).sqrt();
+            if span > 5.0 && span < 40.0 {
+                let d = [(v.front[0] - nose[0]) / span, (v.front[2] - nose[2]) / span];
+                let n = [-d[1], d[0]];
+                let (a, b, w) = (model.front, -span, model.half_width);
+                let c = |l: f32, s: f32| [v.front[0] + d[0] * l + n[0] * s, v.front[2] + d[1] * l + n[1] * s];
+                return Self { corners: [c(a, w), c(a, -w), c(b, -w), c(b, w)], center: c((a + b) * 0.5, 0.0), y: (v.front[1] + v.back[1]) * 0.5 };
+            }
+        }
+        Self::of(model, v.front, v.back, 0.0)
     }
 
     /// Les deux rectangles se coupent-ils (axes séparateurs) ?
@@ -3124,16 +3147,26 @@ mod tests {
             let heavy = VEHICLE_NAMES.iter().position(|n| *n == name).is_some_and(|i| i > TRUCK);
             let (wheelbase, radius, length, half) = if heavy { (2.5..8.0, 0.3..0.7, 4.5..13.0, 0.9..1.8) } else { (2.0..4.5, 0.25..0.5, 3.5..7.6, 0.8..1.3) };
             // Rame de tram : la tête compte toute la rame (25 à 27 m) ;
-            // caisses de train : 21 à 23 m, plus larges.
+            // caisses de train : 21 à 23 m, plus larges ; de métro : 18 à 20 m.
             let train = name.starts_with("train") || name == "intercite";
+            let metro = name.starts_with("metro");
             let length = if name == "tram" {
                 25.0..27.0
             } else if train {
                 21.0..23.0
+            } else if metro {
+                18.0..20.0
             } else {
                 length
             };
-            let (wheelbase, half) = if train { (15.0..19.0, 1.3..1.6) } else { (wheelbase, half) };
+            let (wheelbase, half) = if train {
+                (15.0..19.0, 1.3..1.6)
+            } else if metro {
+                (12.0..15.5, 1.3..1.5)
+            } else {
+                (wheelbase, half)
+            };
+            let radius = if metro { 0.3..0.5 } else { radius };
             assert!(wheelbase.contains(&m.wheelbase) && radius.contains(&m.wheel_radius), "{name} : {} {}", m.wheelbase, m.wheel_radius);
             assert!(length.contains(&m.length()) && half.contains(&m.half_width), "{name} : {} {}", m.length(), m.half_width);
             assert_eq!(m.weight == 0, heavy, "{name} : seuls les véhicules de service restent hors de la circulation");

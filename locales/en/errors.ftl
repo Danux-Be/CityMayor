@@ -56,4 +56,7 @@ error-rail-highway = Tracks cross a highway only on a viaduct.
 error-rail-too-short = Too short for a railway.
 error-rail-no-track = Point at a railway.
 error-rail-station-track = Station tracks go with their station: demolish the station.
+error-metro-unavailable = The metro arrived after this city was founded.
+error-metro-road = Surface metro tracks cannot cross a road: go under it or over it.
+error-metro-station-track = Platform tracks go with their subway station: demolish the station.
 error-tracks-road = Tram tracks go on streets, avenues and boulevards, not on roundabouts.

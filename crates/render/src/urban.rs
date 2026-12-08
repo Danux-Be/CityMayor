@@ -1599,24 +1599,35 @@ fn garden_house(site: &Site) -> Option<Footprint> {
 /// (deux voies, ballast, poteaux de caténaire).
 const RAIL_TREE_CLEARANCE_M: i32 = 9;
 
-/// Le point est-il sur l'emprise d'une voie ferrée (règles 18) ?
+/// Le point est-il sur l'emprise d'une voie ferrée (règles 18) ou d'une
+/// voie de métro à l'air libre ou de sa rampe (règles 19) ?
 pub fn near_rail(world: &World, x: f32, z: f32) -> bool {
-    let Some(rails) = world.rails() else { return false };
-    // Tri rapide : la courbe reste dans l'enveloppe de ses points de contrôle.
     let r = RAIL_TREE_CLEARANCE_M as f32;
-    let around = |seg: &sim_core::rail::RailSegment| {
-        let c = &seg.curve;
-        let xs = [c.p0.x, c.c0.x, c.c1.x, c.p1.x].map(sim_core::Fixed::to_f32);
-        let zs = [c.p0.y, c.c0.y, c.c1.y, c.p1.y].map(sim_core::Fixed::to_f32);
-        let (x0, x1) = (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
-        let (z0, z1) = (zs.iter().copied().fold(f32::MAX, f32::min), zs.iter().copied().fold(f32::MIN, f32::max));
-        x >= x0 - r && x <= x1 + r && z >= z0 - r && z <= z1 + r
-    };
-    if !rails.segments().any(|(_, s)| around(s)) {
-        return false;
-    }
     let m = |v: f32| sim_core::Fixed::from_ratio((v * 10.0) as i32, 10);
-    rails.nearest(sim_core::Point::new(m(x), m(z)), sim_core::Fixed::from_int(RAIL_TREE_CLEARANCE_M), around).is_some()
+    let here = sim_core::Point::new(m(x), m(z));
+    let near_net = |net: &sim_core::rail::RailNetwork| {
+        // Rampe d'une voie souterraine : près d'un bout qui touche la surface.
+        let ramp_end = |n: u32| {
+            let next = net.neighbors(n);
+            let surface = next.iter().any(|(s, _)| net.segment(*s).is_some_and(|g| !g.underground));
+            surface
+                && net.node(n).is_some_and(|p| {
+                    let reach = crate::roads::railway::RAMP_M + r;
+                    (p.pos.x.to_f32() - x).powi(2) + (p.pos.y.to_f32() - z).powi(2) < reach * reach
+                })
+        };
+        // Tri rapide : la courbe reste dans l'enveloppe de ses points de contrôle.
+        let around = |seg: &sim_core::rail::RailSegment| {
+            let c = &seg.curve;
+            let xs = [c.p0.x, c.c0.x, c.c1.x, c.p1.x].map(sim_core::Fixed::to_f32);
+            let zs = [c.p0.y, c.c0.y, c.c1.y, c.p1.y].map(sim_core::Fixed::to_f32);
+            let (x0, x1) = (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
+            let (z0, z1) = (zs.iter().copied().fold(f32::MAX, f32::min), zs.iter().copied().fold(f32::MIN, f32::max));
+            x >= x0 - r && x <= x1 + r && z >= z0 - r && z <= z1 + r && (!seg.underground || ramp_end(seg.a) || ramp_end(seg.b))
+        };
+        net.segments().any(|(_, s)| around(s)) && net.nearest(here, sim_core::Fixed::from_int(RAIL_TREE_CLEARANCE_M), around).is_some()
+    };
+    world.rails().is_some_and(near_net) || world.metro().is_some_and(near_net)
 }
 
 /// Un arbre de la zone jouable a-t-il sa place en `(x, z)` (tuile `tile`) ?

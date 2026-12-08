@@ -485,6 +485,28 @@ info-train-stop = Station platforms
 info-train-fleet = Trains
 info-train-fleet-value = { $running } running / { $fleet } at the stations
 info-rail-tracks = Railway
+
+# Metro (rules 19 and later).
+tool-metro-tunnel = Metro tunnel
+tool-metro-ground = Metro track
+tool-metro-viaduct = Metro viaduct
+tool-hint-metro-start = Click where the metro track starts: a track end (any level) or open land.
+tool-hint-metro-end = Click where the track ends; it carries on from there. Two levels meeting make a ramp. Right-click to stop.
+metro-details = { $level ->
+    [tunnel] Tunnel
+    [viaduct] Viaduct
+   *[other] Surface track
+} · { $length } m · { $cost }
+metro-remove = Remove this metro track
+underground-view = Underground view
+lines-metros = Metro
+lines-metros-row = { $running } / { $fleet } trains running · { $km } km of tunnel
+lines-row-metro = { $riders } / { $capacity } per hour · { $buses } trains
+info-line-metros = Metro trains
+line-vehicle-metro = Four-car metro train, { $seats } seats
+info-metro-stop = Underground platforms
+info-metro-fleet = Metro trains
+info-metro-tracks = Metro
 info-intercity = Intercity service
 info-intercity-route = To the map edge
 info-intercity-trains = Intercity trains

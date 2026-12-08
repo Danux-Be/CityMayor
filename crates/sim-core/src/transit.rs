@@ -150,6 +150,16 @@ pub enum StopKind {
     Tram,
     /// Quai d'une gare de train, posé avec elle (règles 18 et plus).
     Train,
+    /// Quai d'une station de métro, posé avec elle (règles 19 et plus).
+    Metro,
+}
+
+/// Réseaux de voies que voient les lignes : voies ferrées (règles 18 et
+/// plus), métro (règles 19 et plus).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tracks<'a> {
+    pub rails: Option<&'a crate::rail::RailNetwork>,
+    pub metro: Option<&'a crate::rail::RailNetwork>,
 }
 
 /// Un arrêt de bus ou une station de taxis.
@@ -182,13 +192,21 @@ pub struct TransitLine {
     pub tram: bool,
     /// Ligne de train (ses arrêts sont des gares) : sur les voies ferrées.
     pub train: bool,
+    /// Ligne de métro (ses arrêts sont des stations de métro).
+    pub metro: bool,
 }
 
 impl TransitLine {
     /// Ligne de bus (ni tram ni train) ?
     #[must_use]
     pub const fn bus(&self) -> bool {
-        !self.tram && !self.train
+        !self.tram && !self.train && !self.metro
+    }
+
+    /// Ligne sur des voies (train ou métro) ?
+    #[must_use]
+    pub const fn on_tracks(&self) -> bool {
+        self.train || self.metro
     }
 
     /// Couleur (sRGB 8 bits).
@@ -202,6 +220,8 @@ impl TransitLine {
     pub const fn seats(&self) -> u32 {
         if self.train {
             crate::rail::TRAIN_SEATS
+        } else if self.metro {
+            crate::metro::SEATS
         } else if self.tram {
             TRAM_SEATS
         } else if self.articulated {
@@ -216,6 +236,9 @@ impl TransitLine {
     pub const fn bus_upkeep_cents(&self, running: u32) -> i64 {
         if self.train {
             return running as i64 * crate::rail::TRAIN_UPKEEP_CENTS;
+        }
+        if self.metro {
+            return running as i64 * crate::metro::UPKEEP_CENTS;
         }
         if self.tram {
             return running as i64 * TRAM_UPKEEP_CENTS;
@@ -460,7 +483,7 @@ pub struct Transit {
     coverage: Vec<u8>,
     coverage_width: u32,
     /// Empreinte du réseau et des dépôts pour laquelle le calcul vaut.
-    signature: (u32, u32, u32, u32, u64, u64),
+    signature: (u32, u32, u32, u32, u64, u64, u64),
     dirty: bool,
     /// Change à chaque nouveau calcul (le trafic et le rendu s'y fient).
     revision: u32,
@@ -482,6 +505,8 @@ pub struct Transit {
     tram_fleet: u32,
     /// Trains de ville logés par les gares (règles 18 et plus).
     train_fleet: u32,
+    /// Rames de métro des stations.
+    metro_fleet: u32,
 }
 
 /// Temps de parcours d'un tronçon entier par un bus (ms).
@@ -606,6 +631,19 @@ impl Transit {
     #[must_use]
     pub fn train_upkeep_cents(&self) -> i64 {
         self.lines.iter().zip(&self.status).filter(|(l, _)| l.train).map(|(l, s)| l.bus_upkeep_cents(s.running)).sum()
+    }
+
+    /// Entretien mensuel des rames de métro en service (centimes).
+    #[must_use]
+    pub fn metro_upkeep_cents(&self) -> i64 {
+        self.lines.iter().zip(&self.status).filter(|(l, _)| l.metro).map(|(l, s)| l.bus_upkeep_cents(s.running)).sum()
+    }
+
+    /// Rames de métro en service, et logées par les stations.
+    #[must_use]
+    pub fn running_metros(&self) -> (u32, u32) {
+        let running = self.lines.iter().zip(&self.status).filter(|(l, _)| l.metro).map(|(_, s)| s.running).sum();
+        (running, self.metro_fleet)
     }
 
     /// Trains de ville en service, et logés par les gares.
@@ -796,9 +834,15 @@ impl Transit {
 
     /// Pose le quai d'une gare de train : `at`, un point de sa voie à quai.
     pub fn add_train_stop(&mut self, at: Point) -> u32 {
+        self.add_track_stop(at, StopKind::Train)
+    }
+
+    /// Pose le quai d'une gare (`Train`) ou d'une station de métro
+    /// (`Metro`) : `at`, un point de sa voie à quai.
+    pub fn add_track_stop(&mut self, at: Point, kind: StopKind) -> u32 {
         let id = self.next_stop;
         self.next_stop += 1;
-        self.stops.push(BusStop { id, kind: StopKind::Train, at, heading: Point::default() });
+        self.stops.push(BusStop { id, kind, at, heading: Point::default() });
         self.places.push(None);
         self.dirty = true;
         id
@@ -862,9 +906,15 @@ impl Transit {
         let number = (1..).find(|n| self.lines.iter().all(|l| l.number != *n)).unwrap_or(id + 1);
         let color = (0..LINE_COLORS.len() as u8).find(|c| self.lines.iter().all(|l| l.color != *c)).unwrap_or((id % LINE_COLORS.len() as u32) as u8);
         let kind = stops.first().and_then(|s| self.stop_index(*s)).map(|i| self.stops[i].kind);
-        let (tram, train) = (kind == Some(StopKind::Tram), kind == Some(StopKind::Train));
-        let (buses, fare_cents) = if train { (2, crate::rail::DEFAULT_TRAIN_FARE_CENTS / 10) } else { (DEFAULT_LINE_BUSES, DEFAULT_FARE_CENTS) };
-        self.lines.push(TransitLine { id, number, stops, color, buses, fare_cents, articulated: false, tram, train });
+        let (tram, train, metro) = (kind == Some(StopKind::Tram), kind == Some(StopKind::Train), kind == Some(StopKind::Metro));
+        let (buses, fare_cents) = if train {
+            (2, crate::rail::DEFAULT_TRAIN_FARE_CENTS / 10)
+        } else if metro {
+            (2, DEFAULT_FARE_CENTS)
+        } else {
+            (DEFAULT_LINE_BUSES, DEFAULT_FARE_CENTS)
+        };
+        self.lines.push(TransitLine { id, number, stops, color, buses, fare_cents, articulated: false, tram, train, metro });
         self.dirty = true;
         id
     }
@@ -896,15 +946,8 @@ impl Transit {
 
     /// Replace les arrêts, trace les lignes, répartit la flotte et calcule
     /// la desserte, si quelque chose a changé.
-    pub fn refresh(
-        &mut self,
-        network: &RoadNetwork,
-        services: &[Service],
-        now: Tick,
-        size: (u32, u32, i32),
-        taxis: Option<&TaxiInputs>,
-        rails: Option<&crate::rail::RailNetwork>,
-    ) {
+    pub fn refresh(&mut self, network: &RoadNetwork, services: &[Service], now: Tick, size: (u32, u32, i32), taxis: Option<&TaxiInputs>, tracks: Tracks<'_>) {
+        let (rails, metro) = (tracks.rails, tracks.metro);
         let open = network.segments().filter(|(_, s)| s.is_open(now)).count() as u32;
         let depots = services.iter().filter(|s| s.kind == ServiceKind::BusDepot).count() as u32;
         // Taxis et cars : dépôts, gares, centrale (rien avant les règles 16).
@@ -918,7 +961,9 @@ impl Transit {
         });
         let stations = rails.map_or(0, |_| services.iter().filter(|s| s.kind == ServiceKind::TrainStation).count() as u32);
         let rail_key = rails.map_or(0, |r| u64::from(r.revision()) << 20 | u64::from(stations & 0xF_FFFF));
-        let signature = (network.live_segments(), network.segment_slots() as u32, open, depots, more, rail_key);
+        let metro_stations = metro.map_or(0, |_| services.iter().filter(|s| s.kind == ServiceKind::SubwayStation).count() as u32);
+        let metro_key = metro.map_or(0, |m| u64::from(m.revision()) << 20 | u64::from(metro_stations & 0xF_FFFF));
+        let signature = (network.live_segments(), network.segment_slots() as u32, open, depots, more, rail_key, metro_key);
         if !self.dirty && signature == self.signature {
             return;
         }
@@ -935,6 +980,7 @@ impl Transit {
             self.coaches.refresh(network, &t.stations, t.map_m, now);
         }
         self.train_fleet = stations * crate::rail::TRAINS_PER_STATION;
+        self.metro_fleet = metro_stations * crate::metro::TRAINS_PER_STATION;
         self.signature = signature;
         self.dirty = false;
         self.revision = self.revision.wrapping_add(1);
@@ -947,6 +993,9 @@ impl Transit {
                 if s.kind == StopKind::Train {
                     return Self::train_place(rails?, services, s.at);
                 }
+                if s.kind == StopKind::Metro {
+                    return Self::train_place(metro?, services, s.at);
+                }
                 let tram = s.kind == StopKind::Tram;
                 let (segment, t, _) = network.nearest_on_road_where(s.at, snap, |seg| seg.spec.class != RoadClass::Highway && (seg.tram || !tram))?;
                 self.locate(network, segment, t, s.heading)
@@ -954,13 +1003,13 @@ impl Transit {
             .collect();
         self.places = places;
         // Tracés, puis flotte dans l'ordre des lignes.
-        let (mut fleet, mut trams, mut trains) = (depots * DEPOT_BUSES, self.tram_fleet, self.train_fleet);
+        let (mut fleet, mut trams, mut trains, mut metros) = (depots * DEPOT_BUSES, self.tram_fleet, self.train_fleet, self.metro_fleet);
         let mut status = Vec::with_capacity(self.lines.len());
         for line in &self.lines {
-            let route = match (line.train, rails) {
-                (true, Some(rails)) => self.trace_train(rails, line),
-                (true, None) => Err(LineState::StopOffRoad),
-                (false, _) => self.trace(network, line, now),
+            let route = match (line.train, line.metro) {
+                (true, _) => rails.map_or(Err(LineState::StopOffRoad), |r| self.trace_train(r, line, crate::rail::TRAIN_KPH, crate::rail::TRAIN_DWELL_MS)),
+                (_, true) => metro.map_or(Err(LineState::StopOffRoad), |m| self.trace_train(m, line, crate::metro::KPH, crate::metro::DWELL_MS)),
+                _ => self.trace(network, line, now),
             };
             let (state, route) = match route {
                 Ok(r) => (LineState::Running, Some(r)),
@@ -968,6 +1017,8 @@ impl Transit {
             };
             let pool = if line.train {
                 &mut trains
+            } else if line.metro {
+                &mut metros
             } else if line.tram {
                 &mut trams
             } else {
@@ -1031,11 +1082,10 @@ impl Transit {
         Some(StopPlace { segment: SegmentId::new(rail), t, forward: true, along_m, point: seg.curve.eval(t), curb: station.plot.center, rail: true })
     }
 
-    /// Tracé d'une ligne de train : d'une gare à la suivante par le plus
-    /// court chemin, dans un sens ou dans l'autre (les trains font demi-tour
-    /// en gare).
-    fn trace_train(&self, rails: &crate::rail::RailNetwork, line: &TransitLine) -> Result<LineRoute, LineState> {
-        use crate::rail::{TRAIN_DWELL_MS, TRAIN_KPH};
+    /// Tracé d'une ligne de train (ou de métro) : d'une gare à la suivante
+    /// par le plus court chemin, dans un sens ou dans l'autre (les rames
+    /// font demi-tour en gare), à `kph`, avec `dwell_ms` d'arrêt.
+    fn trace_train(&self, rails: &crate::rail::RailNetwork, line: &TransitLine, kph: u64, dwell_ms: u64) -> Result<LineRoute, LineState> {
         let places: Vec<StopPlace> =
             line.stops.iter().map(|id| self.stop_index(*id).and_then(|i| self.place(i)).copied().ok_or(LineState::StopOffRoad)).collect::<Result<_, _>>()?;
         let first = places[0];
@@ -1043,15 +1093,15 @@ impl Transit {
         let mut elapsed = 0u64;
         for k in 1..=places.len() {
             let (from, to) = (places[k - 1].segment.raw(), places[k % places.len()].segment.raw());
-            let half = |s: u32| rails.ms(s, TRAIN_KPH) / 2;
+            let half = |s: u32| rails.ms(s, kph) / 2;
             let half_m = |s: u32| rails.segment(s).map_or(Fixed::ZERO, |g| g.length_m.mul(Fixed::HALF));
             let (path, ms) = [true, false]
                 .into_iter()
-                .filter_map(|f| rails.shortest((from, f), |s| s.0 == to, TRAIN_KPH))
+                .filter_map(|f| rails.shortest((from, f), |s| s.0 == to, kph))
                 .min_by_key(|(p, ms)| (*ms, p.len()))
                 .ok_or(LineState::Unreachable(k - 1))?;
             // Du milieu du quai de départ au milieu du quai d'arrivée.
-            elapsed += TRAIN_DWELL_MS + (ms + half(from)).saturating_sub(half(to));
+            elapsed += dwell_ms + (ms + half(from)).saturating_sub(half(to));
             out.length_m +=
                 path.iter().skip(1).map(|(s, _)| rails.segment(*s).map_or(Fixed::ZERO, |g| g.length_m)).fold(half_m(from), |a, b| a + b) - half_m(to);
             out.rail.extend_from_slice(&path);
@@ -1276,7 +1326,7 @@ mod tests {
         let (mut t, ids) = transit_on(&n, &[at(200, 6), at(200, 394)]);
         assert!(t.check_stops(&ids).is_ok());
         t.add_line(ids);
-        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None, None);
+        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None, Tracks::default());
         let status = t.status(0).expect("ligne");
         assert_eq!(status.state, LineState::Running);
         assert_eq!(status.running, u32::from(DEFAULT_LINE_BUSES));
@@ -1298,7 +1348,7 @@ mod tests {
         let n = block();
         let (mut t, ids) = transit_on(&n, &[at(200, 6), at(200, 394)]);
         t.add_line(ids.clone());
-        t.refresh(&n, &[], Tick::ZERO, (60, 60, 8), None, None);
+        t.refresh(&n, &[], Tick::ZERO, (60, 60, 8), None, Tracks::default());
         assert_eq!(t.status(0).map(|s| (s.state, s.running)), Some((LineState::NoBuses, 0)));
         // Une impasse : pas de demi-tour, la ligne ne passe pas.
         let mut m = RoadNetwork::new();
@@ -1307,7 +1357,7 @@ mod tests {
         m.ensure_topology();
         let (mut u, ids) = transit_on(&m, &[at(200, 6), at(200, -6)]);
         u.add_line(ids);
-        u.refresh(&m, &depot(), Tick::ZERO, (60, 60, 8), None, None);
+        u.refresh(&m, &depot(), Tick::ZERO, (60, 60, 8), None, Tracks::default());
         assert_eq!(u.status(0).map(|s| s.state), Some(LineState::Unreachable(0)));
     }
 
@@ -1320,7 +1370,7 @@ mod tests {
         let settings = LineSettings { color: 0, buses: 15, fare_cents: 200, articulated: false };
         t.set_line(first, settings).expect("réglage");
         t.set_line(second, LineSettings { color: 1, ..settings }).expect("réglage");
-        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None, None);
+        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None, Tracks::default());
         assert_eq!(t.status(0).map(|s| s.running), Some(15));
         assert_eq!(t.status(1).map(|s| s.running), Some(DEPOT_BUSES - 15));
         assert_eq!(t.running_buses(), DEPOT_BUSES);
@@ -1331,14 +1381,14 @@ mod tests {
         let n = block();
         let (mut t, ids) = transit_on(&n, &[at(200, 6), at(200, 394)]);
         let id = t.add_line(ids);
-        t.refresh(&n, &depot(), Tick::ZERO, (120, 120, 8), None, None);
+        t.refresh(&n, &depot(), Tick::ZERO, (120, 120, 8), None, Tracks::default());
         let ride = t.best_ride(at(200, 40), at(200, 360)).expect("trajet");
         assert_eq!((ride.board, ride.alight), (0, 1));
         // Trop loin de tout arrêt : rien.
         assert!(t.best_ride(at(2_000, 40), at(200, 360)).is_none());
         // Un billet plus cher : le trajet compte plus long.
         t.set_line(id, LineSettings { color: 0, buses: 3, fare_cents: 600, articulated: false }).expect("réglage");
-        t.refresh(&n, &depot(), Tick::ZERO, (120, 120, 8), None, None);
+        t.refresh(&n, &depot(), Tick::ZERO, (120, 120, 8), None, Tracks::default());
         let dear = t.best_ride(at(200, 40), at(200, 360)).expect("trajet");
         assert_eq!(dear.total_ms - ride.total_ms, 400 * FARE_MS_PER_CENT as u64);
         // Desserte : pleine à l'arrêt, nulle à 600 m.
@@ -1364,14 +1414,14 @@ mod tests {
         let mut n = block();
         let (mut t, ids) = transit_on(&n, &[at(200, 6), at(200, 394)]);
         t.add_line(ids);
-        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None, None);
+        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None, Tracks::default());
         let before = t.place(0).copied().expect("placé");
         // Le bas du carré est coupé en deux (au quart du paramètre).
         let seg = before.segment;
         let node = n.split_segment(seg, Fixed::from_ratio(1, 4)).expect("coupe");
         n.ensure_topology();
         let cut = n.node(node).expect("nœud").pos.x;
-        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None, None);
+        t.refresh(&n, &depot(), Tick::ZERO, (60, 60, 8), None, Tracks::default());
         let after = t.place(0).copied().expect("replacé");
         assert_ne!(after.segment, before.segment);
         assert_eq!(after.forward, before.forward);
@@ -1392,9 +1442,9 @@ mod tests {
         t.add_stop(&n, place, StopKind::Taxi);
         let inputs = TaxiInputs { dispatch: false, stations: Vec::new(), map_m: (Fixed::from_int(800), Fixed::from_int(800)), trams: false };
         // Sans les règles 16 : pas de taxis.
-        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), None, None);
+        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), None, Tracks::default());
         assert!(t.best_taxi(at(200, 30), 100_000, 1_000).is_none());
-        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), Some(&inputs), None);
+        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), Some(&inputs), Tracks::default());
         assert_eq!(t.taxi_fleet(), TAXIS_PER_DEPOT);
         let near = t.best_taxi(at(200, 30), 100_000, 2_000).expect("station à deux pas");
         assert_eq!(near.stand, Some(0));
@@ -1402,7 +1452,7 @@ mod tests {
         assert!(near.total_ms > 100_000 + STAND_WAIT_MS);
         // Loin de la station : rien sans centrale ; avec, un taxi vient.
         assert!(t.best_taxi(at(200, 600), 100_000, 1_000).is_none());
-        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), Some(&TaxiInputs { dispatch: true, ..inputs.clone() }), None);
+        t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), Some(&TaxiInputs { dispatch: true, ..inputs.clone() }), Tracks::default());
         let called = t.best_taxi(at(200, 600), 100_000, 1_000).expect("centrale");
         assert_eq!(called.stand, None);
         // Les stations ne comptent ni dans l'entretien des bus ni dans leur desserte.

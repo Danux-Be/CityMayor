@@ -58,6 +58,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let taxied = rules >= sim_core::TAXI_RULES;
     let trammed = rules >= sim_core::TRAM_RULES;
     let railed = rules >= sim_core::RAIL_RULES;
+    let metro = rules >= sim_core::METRO_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -97,6 +98,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     }
     if railed {
         budget.start_funds_cents += DEMO_STATIONS.len() as i64 * sim_core::ServiceKind::TrainStation.cost_cents() + DEMO_RAIL_ALLOWANCE_CENTS;
+    }
+    if metro {
+        budget.start_funds_cents += DEMO_SUBWAY.len() as i64 * sim_core::ServiceKind::SubwayStation.cost_cents() + DEMO_METRO_ALLOWANCE_CENTS;
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -288,9 +292,66 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     if railed {
         demo_railway(&mut world, &mut plan, taxied, trammed);
     }
+    if metro {
+        demo_metro(&mut world);
+    }
 
     plan.zone(&mut world);
     world
+}
+
+/// Stations de métro de la démo (tuiles), au sud de la rue courbe du
+/// centre ; queue de manœuvre à l'est : sous le fleuve, rampe sur le
+/// plateau de la rive est (hors de l'eau), puis voie au sol.
+const DEMO_SUBWAY: [[f32; 2]; 3] = [[33.0, 78.0], [62.0, 75.0], [92.0, 79.0]];
+const DEMO_METRO_TAIL: [[f32; 2]; 2] = [[178.0, 90.0], [194.0, 90.0]];
+/// Tunnels et voie de la démo (centimes, environ 930 m de tunnel).
+const DEMO_METRO_ALLOWANCE_CENTS: i64 = 27_000_000;
+
+/// Métro (règles 19) : trois stations sous la rue courbe du centre, reliées
+/// en tunnel, une ligne ; à l'est, une queue de manœuvre passe sous le
+/// fleuve, remonte en rampe sur le plateau et finit au sol. Les quais ne se connaissent qu'une fois les stations
+/// posées : une copie de la ville les pose d'abord pour lire leurs bouts
+/// (la vraie ville refait les mêmes poses dans le même ordre).
+fn demo_metro(world: &mut World) {
+    let stations: Vec<Command> =
+        DEMO_SUBWAY.iter().map(|[x, y]| Command::BuildService { kind: sim_core::ServiceKind::SubwayStation, at: Point::new(m_of(*x), m_of(*y)) }).collect();
+    let mut probe = world.clone();
+    for command in &stations {
+        probe.queue(command.clone());
+    }
+    probe.tick();
+    let Some(net) = probe.metro() else { return };
+    let ends: Vec<(Point, Point)> = probe
+        .services()
+        .iter()
+        .filter(|s| s.kind == sim_core::ServiceKind::SubwayStation)
+        .filter_map(|s| {
+            let seg = net.segment(net.station_track(s.id)?)?;
+            let (a, b) = (net.node(seg.a)?.pos, net.node(seg.b)?.pos);
+            Some(if a.x < b.x { (a, b) } else { (b, a) })
+        })
+        .collect();
+    if ends.len() != DEMO_SUBWAY.len() {
+        return;
+    }
+    let stops_before = probe.transit().map_or(0, |t| t.stops().len()) - DEMO_SUBWAY.len();
+    for command in stations {
+        world.queue(command);
+    }
+    let half = |a: Point, b: Point| Point::new((a.x + b.x) / Fixed::from_int(2), (a.y + b.y) / Fixed::from_int(2));
+    let [t0, t1] = DEMO_METRO_TAIL.map(|[x, y]| Point::new(m_of(x), m_of(y)));
+    let tunnels = [
+        (ends[0].1, ends[1].0, sim_core::rail::TrackLevel::Underground),
+        (ends[1].1, ends[2].0, sim_core::rail::TrackLevel::Underground),
+        (ends[2].1, t0, sim_core::rail::TrackLevel::Underground),
+        (t0, t1, sim_core::rail::TrackLevel::Ground),
+    ];
+    for (from, to, level) in tunnels {
+        world.queue(Command::BuildMetro { from, via: half(from, to), to, level });
+    }
+    let first = stops_before as u32;
+    world.queue(Command::CreateLine { stops: (first..first + DEMO_SUBWAY.len() as u32).collect() });
 }
 
 /// Gares de la démo (tuiles : milieu de la façade sur sa rue droite).
@@ -1334,7 +1395,10 @@ mod tests {
             world.tick();
         }
         let transit = world.transit().expect("transports");
-        assert_eq!((transit.stops().len(), transit.lines().len()), (DEMO_BUS_STOPS + DEMO_TAXI_STANDS + DEMO_TRAM_STOPS + DEMO_STATIONS.len(), 4));
+        assert_eq!(
+            (transit.stops().len(), transit.lines().len()),
+            (DEMO_BUS_STOPS + DEMO_TAXI_STANDS + DEMO_TRAM_STOPS + DEMO_STATIONS.len() + DEMO_SUBWAY.len(), 5)
+        );
         for i in 0..2 {
             let status = transit.status(i).unwrap();
             assert_eq!(status.state, sim_core::LineState::Running, "ligne {i}");
@@ -1422,6 +1486,26 @@ mod tests {
         assert!(stations.iter().all(|id| intercity.status_of(*id).is_some_and(|s| s.state == sim_core::rail::IntercityState::Running)));
     }
 
+    #[test]
+    fn the_demo_has_a_metro_line_in_tunnels_with_a_ramp() {
+        let mut world = demo_city_with_rules(sim_core::RULES);
+        let rejects: Vec<_> = world.tick().rejects().cloned().collect();
+        assert!(rejects.is_empty(), "{rejects:?}");
+        world.tick();
+        let metro = world.metro().expect("métro");
+        let stations: Vec<u32> = world.services().iter().filter(|s| s.kind == sim_core::ServiceKind::SubwayStation).map(|s| s.id).collect();
+        assert_eq!(stations.len(), DEMO_SUBWAY.len());
+        assert!(stations.iter().all(|id| metro.station_track(*id).is_some()));
+        assert!(metro.tunnel_m().to_f32() > 400.0, "tunnels");
+        assert!(metro.segments().any(|(_, s)| !s.underground), "rampe vers la surface");
+        let transit = world.transit().unwrap();
+        let index = transit.lines().iter().position(|l| l.metro).expect("ligne de métro");
+        let status = transit.status(index).unwrap();
+        assert_eq!(status.state, sim_core::LineState::Running, "{status:?}");
+        assert!(status.running >= 2, "{status:?}");
+        assert!(transit.lines()[index].stops.iter().all(|s| transit.stops().iter().any(|t| t.id == *s && t.kind == sim_core::transit::StopKind::Metro)));
+    }
+
     /// Le pâté de test se peuple (les verrous du terrassement s'y vérifient).
     #[test]
     fn small_block_gets_inhabited() {
@@ -1492,7 +1576,17 @@ mod tests {
         // Centrale, eau et décharge posées.
         assert_eq!(
             world.services().len(),
-            1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len() + 1 + DEMO_TAXIS.len() + 1 + DEMO_STATIONS.len()
+            1 + DEMO_WATERWORKS.len()
+                + 1
+                + DEMO_HEALTH.len()
+                + DEMO_POLICE.len()
+                + 1
+                + DEMO_SCHOOLS.len()
+                + 1
+                + DEMO_TAXIS.len()
+                + 1
+                + DEMO_STATIONS.len()
+                + DEMO_SUBWAY.len()
         );
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.

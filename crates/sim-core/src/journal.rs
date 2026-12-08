@@ -220,6 +220,15 @@ pub fn encode(command: &Command) -> String {
         }
         Command::RemoveRail { at } => join("remove-rail", &point_fields(*at)),
         Command::SetTrains { station, departures, fare_cents } => join("trains", &[i64::from(*station), i64::from(*departures), i64::from(*fare_cents)]),
+        Command::BuildMetro { from, via, to, level } => {
+            let mut fields = Vec::with_capacity(7);
+            for p in [from, via, to] {
+                fields.extend(point_fields(*p));
+            }
+            fields.push(i64::from(level.code()));
+            join("metro", &fields)
+        }
+        Command::RemoveMetro { at } => join("remove-metro", &point_fields(*at)),
     }
 }
 
@@ -379,6 +388,15 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(7)?;
             Command::BuildRail { from: point(&f[0..2]), via: point(&f[2..4]), to: point(&f[4..6]), elevated: f[6] != 0 }
         }
+        "metro" => {
+            need(7)?;
+            let level = u8::try_from(f[6]).ok().and_then(crate::rail::TrackLevel::from_code).ok_or_else(|| format!("niveau inconnu : {}", f[6]))?;
+            Command::BuildMetro { from: point(&f[0..2]), via: point(&f[2..4]), to: point(&f[4..6]), level }
+        }
+        "remove-metro" => {
+            need(2)?;
+            Command::RemoveMetro { at: point(&f[0..2]) }
+        }
         "remove-rail" => {
             need(2)?;
             Command::RemoveRail { at: point(&f[0..2]) }
@@ -461,6 +479,14 @@ mod tests {
             Command::BuildRail { from: p(0, 65_536 * 400), via: p(65_536 * 200, 65_536 * 410), to: p(65_536 * 400, 65_536 * 400), elevated: true },
             Command::RemoveRail { at: p(65_536 * 100, -7) },
             Command::SetTrains { station: 9, departures: 3, fare_cents: 4_500 },
+            Command::BuildMetro {
+                from: p(65_536 * 10, 65_536 * 20),
+                via: p(65_536 * 60, 65_536 * 25),
+                to: p(65_536 * 110, 65_536 * 20),
+                level: crate::rail::TrackLevel::Underground,
+            },
+            Command::BuildMetro { from: p(0, 0), via: p(65_536 * 50, 0), to: p(65_536 * 100, 0), level: crate::rail::TrackLevel::Elevated },
+            Command::RemoveMetro { at: p(65_536 * 30, 65_536 * 2) },
         ]
     }
 

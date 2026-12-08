@@ -18,6 +18,11 @@
 //!   ville. Les **trains de l'extérieur** d'une gare y vont et en
 //!   reviennent, comme les cars d'une gare routière.
 //!
+//! - **Métro** (lot T5, règles 19) : un second réseau du même genre
+//!   (`World::metro`), dont les tronçons peuvent aussi être **souterrains**
+//!   ([`TrackLevel::Underground`]). Un nœud peut joindre des niveaux
+//!   différents : c'est une rampe (le tunnel remonte vers la surface).
+//!
 //! Tout est en entiers et en virgule fixe, dans l'ordre des identifiants.
 
 use std::cmp::Reverse;
@@ -99,6 +104,8 @@ pub enum RailError {
     /// Trop court.
     TooShort,
     InsufficientFunds,
+    /// Une voie de métro au sol ne croise pas de route (tunnel ou viaduc).
+    Road,
     /// Pas de voie à portée (retrait).
     NoTrack,
     /// La voie à quai d'une gare ne se retire qu'avec la gare.
@@ -106,8 +113,17 @@ pub enum RailError {
 }
 
 impl RailError {
-    pub const ALL: [Self; 8] =
-        [Self::Unavailable, Self::NotOwned, Self::ServiceInTheWay, Self::Highway, Self::TooShort, Self::InsufficientFunds, Self::NoTrack, Self::StationTrack];
+    pub const ALL: [Self; 9] = [
+        Self::Unavailable,
+        Self::NotOwned,
+        Self::ServiceInTheWay,
+        Self::Highway,
+        Self::Road,
+        Self::TooShort,
+        Self::InsufficientFunds,
+        Self::NoTrack,
+        Self::StationTrack,
+    ];
 
     #[must_use]
     pub const fn message_key(self) -> &'static str {
@@ -116,11 +132,60 @@ impl RailError {
             Self::NotOwned => "error-land-not-owned",
             Self::ServiceInTheWay => "error-rail-service",
             Self::Highway => "error-rail-highway",
+            Self::Road => "error-metro-road",
             Self::TooShort => "error-rail-too-short",
             Self::InsufficientFunds => "error-insufficient-funds",
             Self::NoTrack => "error-rail-no-track",
             Self::StationTrack => "error-rail-station-track",
         }
+    }
+
+    /// Clé du message pour le métro (règles et quais propres au métro).
+    #[must_use]
+    pub const fn metro_message_key(self) -> &'static str {
+        match self {
+            Self::Unavailable => "error-metro-unavailable",
+            Self::StationTrack => "error-metro-station-track",
+            other => other.message_key(),
+        }
+    }
+}
+
+/// Niveau d'un tronçon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TrackLevel {
+    Ground,
+    Elevated,
+    /// En tunnel (métro, règles 19 et plus).
+    Underground,
+}
+
+impl TrackLevel {
+    pub const ALL: [Self; 3] = [Self::Ground, Self::Elevated, Self::Underground];
+
+    /// Code du journal.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Ground => 0,
+            Self::Elevated => 1,
+            Self::Underground => 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ground),
+            1 => Some(Self::Elevated),
+            2 => Some(Self::Underground),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn of(elevated: bool) -> Self {
+        if elevated { Self::Elevated } else { Self::Ground }
     }
 }
 
@@ -137,10 +202,19 @@ pub struct RailSegment {
     pub b: u32,
     pub curve: BezierCubic,
     pub length_m: Fixed,
-    /// En viaduc (sinon au sol).
+    /// En viaduc (sinon au sol, ou en tunnel si `underground`).
     pub elevated: bool,
+    /// En tunnel (métro).
+    pub underground: bool,
     /// Voie à quai de la gare (identifiant du service).
     pub station: Option<u32>,
+}
+
+impl RailSegment {
+    #[must_use]
+    pub const fn level(&self) -> TrackLevel {
+        if self.underground { TrackLevel::Underground } else { TrackLevel::of(self.elevated) }
+    }
 }
 
 /// Un passage à niveau : une voie au sol croise une route.
@@ -223,11 +297,17 @@ impl RailNetwork {
 
     /// Relie deux nœuds par `curve` (ses bouts sont ramenés sur les nœuds).
     pub fn connect(&mut self, a: u32, b: u32, curve: BezierCubic, elevated: bool, station: Option<u32>) -> u32 {
+        self.connect_at(a, b, curve, TrackLevel::of(elevated), station)
+    }
+
+    /// Comme [`Self::connect`], à un niveau quelconque.
+    pub fn connect_at(&mut self, a: u32, b: u32, curve: BezierCubic, level: TrackLevel, station: Option<u32>) -> u32 {
+        let (elevated, underground) = (level == TrackLevel::Elevated, level == TrackLevel::Underground);
         let (pa, pb) = (self.nodes[a as usize].pos, self.nodes[b as usize].pos);
         let (d0, d1) = (Point::new(pa.x - curve.p0.x, pa.y - curve.p0.y), Point::new(pb.x - curve.p1.x, pb.y - curve.p1.y));
         let curve = BezierCubic { p0: pa, c0: Point::new(curve.c0.x + d0.x, curve.c0.y + d0.y), c1: Point::new(curve.c1.x + d1.x, curve.c1.y + d1.y), p1: pb };
         let id = self.segments.len() as u32;
-        self.segments.push(Some(RailSegment { a, b, curve, length_m: curve.length(), elevated, station }));
+        self.segments.push(Some(RailSegment { a, b, curve, length_m: curve.length(), elevated, underground, station }));
         self.adjacency[a as usize].push((id, true));
         self.adjacency[b as usize].push((id, false));
         self.revision = self.revision.wrapping_add(1);
@@ -251,8 +331,8 @@ impl RailNetwork {
         let (head, tail) = seg.curve.split(t);
         self.remove(id);
         let node = self.add_node(head.p1);
-        self.connect(seg.a, node, head, seg.elevated, seg.station);
-        self.connect(node, seg.b, tail, seg.elevated, seg.station);
+        self.connect_at(seg.a, node, head, seg.level(), seg.station);
+        self.connect_at(node, seg.b, tail, seg.level(), seg.station);
         Some(node)
     }
 
@@ -302,14 +382,14 @@ impl RailNetwork {
     /// qui touchent `ignore`) : `(tronçon, paramètre sur lui, paramètre sur
     /// la courbe)`.
     #[must_use]
-    pub fn crossings(&self, curve: BezierCubic, elevated: bool, ignore: &[u32]) -> Vec<(u32, Fixed, Fixed)> {
+    pub fn crossings(&self, curve: BezierCubic, level: TrackLevel, ignore: &[u32]) -> Vec<(u32, Fixed, Fixed)> {
         let steps_new = curve.suggested_steps().max(1);
         let mut new_pts = Vec::new();
         curve.sample_into(steps_new, &mut new_pts);
         let mut out = Vec::new();
         let mut samples = Vec::new();
         for (id, seg) in self.segments() {
-            if seg.elevated != elevated || ignore.contains(&seg.a) || ignore.contains(&seg.b) {
+            if seg.level() != level || ignore.contains(&seg.a) || ignore.contains(&seg.b) {
                 continue;
             }
             let steps = seg.curve.suggested_steps().max(1);
@@ -328,13 +408,20 @@ impl RailNetwork {
         out
     }
 
-    /// Longueur de voie (m) : au sol, en viaduc. Les voies à quai des gares
-    /// n'y sont pas (comptées avec la gare).
+    /// Longueur de voie (m) : au sol, en viaduc (hors tunnels :
+    /// [`Self::tunnel_m`]). Les voies à quai des gares n'y sont pas
+    /// (comptées avec la gare).
     #[must_use]
     pub fn track_m(&self) -> (Fixed, Fixed) {
         self.segments()
-            .filter(|(_, s)| s.station.is_none())
+            .filter(|(_, s)| s.station.is_none() && !s.underground)
             .fold((Fixed::ZERO, Fixed::ZERO), |(g, v), (_, s)| if s.elevated { (g, v + s.length_m) } else { (g + s.length_m, v) })
+    }
+
+    /// Longueur de tunnel (m), quais des stations exclus.
+    #[must_use]
+    pub fn tunnel_m(&self) -> Fixed {
+        self.segments().filter(|(_, s)| s.station.is_none() && s.underground).fold(Fixed::ZERO, |a, (_, s)| a + s.length_m)
     }
 
     /// Entretien mensuel des voies (centimes).
@@ -364,7 +451,7 @@ impl RailNetwork {
     pub fn level_crossings(&self, roads: &RoadNetwork) -> Vec<LevelCrossing> {
         let mut out = Vec::new();
         let (mut rail_pts, mut road_pts) = (Vec::new(), Vec::new());
-        for (id, seg) in self.segments().filter(|(_, s)| !s.elevated) {
+        for (id, seg) in self.segments().filter(|(_, s)| !s.elevated && !s.underground) {
             let steps = seg.curve.suggested_steps().max(1);
             seg.curve.sample_into(steps, &mut rail_pts);
             for (road, r) in roads.segments() {
@@ -711,8 +798,8 @@ mod tests {
     fn crossings_split_at_the_same_level_only() {
         let (mut n, [west, ..]) = network();
         let cross = BezierCubic::straight(at(250, 200), at(250, 800));
-        assert_eq!(n.crossings(cross, false, &[]).len(), 1);
-        assert!(n.crossings(cross, true, &[]).is_empty(), "un viaduc passe au-dessus");
+        assert_eq!(n.crossings(cross, TrackLevel::Ground, &[]).len(), 1);
+        assert!(n.crossings(cross, TrackLevel::Elevated, &[]).is_empty(), "un viaduc passe au-dessus");
         let node = n.split(west, Fixed::HALF).expect("coupe");
         assert_eq!(n.node(node).map(|p| p.pos), Some(at(250, 500)));
         assert_eq!(n.neighbors(node).len(), 2);
