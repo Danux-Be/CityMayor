@@ -91,6 +91,9 @@ pub struct SimConfig {
     /// Délits, patrouilles et prisons (règles [`POLICE_RULES`] et plus).
     /// `false` : aucun délit.
     pub police_required: bool,
+    /// Incendies et pompiers (règles [`FIRE_RULES`] et plus). `false` :
+    /// aucun feu.
+    pub fire_required: bool,
     pub land_value_budget_per_tick: usize,
     pub population_budget_per_tick: usize,
     /// Plancher du flux migratoire entrant, en résidents par tick.
@@ -158,6 +161,7 @@ impl Default for SimConfig {
             garbage_required: true,
             health_required: true,
             police_required: true,
+            fire_required: true,
             land_value_budget_per_tick: 4096,
             population_budget_per_tick: 4096,
             max_inflow_per_tick: 6,
@@ -214,6 +218,16 @@ pub enum SimEvent {
     RoundaboutBuilt {
         center: Point,
         segments: u32,
+    },
+    /// Un bâtiment a pris feu.
+    FireStarted {
+        id: BuildingId,
+    },
+    /// Un bâtiment a entièrement brûlé : il est retiré.
+    BuildingBurnedDown {
+        id: BuildingId,
+        kind: BuildingKind,
+        residents: u32,
     },
     /// Un chantier de bâtiment est livré : logements ou emplois disponibles.
     BuildingCompleted {
@@ -390,6 +404,7 @@ pub struct World {
     garbage: crate::garbage::Garbage,
     health: crate::health::Health,
     police: crate::police::Police,
+    fire: crate::fire::Fire,
     /// Pollution (règles [`POLLUTION_RULES`] et plus).
     pollution: crate::pollution::Pollution,
 }
@@ -423,7 +438,9 @@ pub struct World {
 ///    cliniques et hôpitaux ; décès, cimetières et crématoriums.
 /// 10. Police : délits (malheur, chômage), patrouilles par la route,
 ///     cellules et prisons ; un quartier peu sûr rend moins heureux.
-pub const RULES: u32 = 10;
+/// 11. Incendies : départs de feu (genre, taille, météo), propagation,
+///     casernes et camions par la route ; un bâtiment brûlé est détruit.
+pub const RULES: u32 = 11;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -446,6 +463,9 @@ pub const HEALTH_RULES: u32 = 9;
 
 /// Première version des règles où la criminalité et la police comptent.
 pub const POLICE_RULES: u32 = 10;
+
+/// Première version des règles où les incendies comptent.
+pub const FIRE_RULES: u32 = 11;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -530,6 +550,7 @@ impl World {
             garbage: crate::garbage::Garbage::default(),
             health: crate::health::Health::default(),
             police: crate::police::Police::default(),
+            fire: crate::fire::Fire::default(),
             pollution: crate::pollution::Pollution::default(),
         }
     }
@@ -716,7 +737,8 @@ impl World {
         let garbage_upkeep: i64 = if self.rules >= GARBAGE_RULES { self.services.iter().map(|s| s.kind.garbage_upkeep_cents()).sum() } else { 0 };
         let health_upkeep: i64 = if self.rules >= HEALTH_RULES { self.services.iter().map(|s| s.kind.health_upkeep_cents()).sum() } else { 0 };
         let police_upkeep: i64 = if self.rules >= POLICE_RULES { self.services.iter().map(|s| s.kind.police_upkeep_cents()).sum() } else { 0 };
-        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep;
+        let fire_upkeep: i64 = if self.rules >= FIRE_RULES { self.services.iter().map(|s| s.kind.fire_upkeep_cents()).sum() } else { 0 };
+        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep + fire_upkeep;
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -777,6 +799,7 @@ impl World {
             Overlay::Garbage => self.garbage_on(),
             Overlay::Health => self.health_on(),
             Overlay::Crime => self.police_on(),
+            Overlay::Fire => self.fire_on(),
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => self.pollution_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
@@ -842,6 +865,7 @@ impl World {
             self.garbage.mark_dirty();
             self.health.mark_dirty();
             self.police.mark_dirty();
+            self.fire.mark_dirty();
         }
         self.apply_commands();
         self.open_finished_roads();
@@ -879,6 +903,8 @@ impl World {
             self.walk_tiles = self.traffic.tile_walking(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
         }
 
+        // Incendies d'abord : un bâtiment détruit ne compte plus nulle part.
+        self.step_fire();
         let unpowered = self.step_power();
         let (dry, undrained, polluted) = self.step_water();
         let exposure = self.step_pollution();
@@ -1328,6 +1354,67 @@ impl World {
             self.police.update(&input);
         }
         self.police.unsafe_share(self.buildings.totals().population)
+    }
+
+    fn fire_on(&self) -> bool {
+        self.rules >= FIRE_RULES && self.config.fire_required
+    }
+
+    /// Risque d'incendie selon la météo du moment (millièmes) : moitié moins
+    /// sous la pluie ou la neige, moitié plus au-dessus de 25 °C.
+    fn fire_weather_permille(&self) -> u64 {
+        let Some(climate) = &self.climate else { return 1_000 };
+        if climate.precipitation_mm() > 0 {
+            500
+        } else if climate.temperature_dc(self.calendar.hour_of_day(self.tick)) >= 250 {
+            1_500
+        } else {
+            1_000
+        }
+    }
+
+    /// Départs de feu, camions, dégâts ; retire les bâtiments détruits.
+    fn step_fire(&mut self) {
+        if !self.fire_on() || !self.fire.due(self.tick) {
+            return;
+        }
+        let input = crate::fire::FireInputs {
+            roads: &self.roads,
+            lots: &self.lots,
+            buildings: &self.buildings,
+            services: &self.services,
+            width: self.zoning.width(),
+            height: self.zoning.height(),
+            tile_size_m: self.config.tile_size_m,
+            weather_permille: self.fire_weather_permille(),
+            ticks_per_day: self.config.ticks_per_day,
+            now: self.tick,
+        };
+        let report = self.fire.update(&input);
+        for id in report.ignited {
+            self.events.push(SimEvent::FireStarted { id });
+        }
+        for id in report.destroyed {
+            if let Some(b) = self.buildings.remove(id) {
+                self.growth_candidates_dirty = true;
+                self.events.push(SimEvent::BuildingBurnedDown { id, kind: b.kind, residents: b.occupants });
+            }
+        }
+    }
+
+    /// Incendies et casernes (règles [`FIRE_RULES`] et plus).
+    #[must_use]
+    pub fn fire(&self) -> Option<&crate::fire::Fire> {
+        self.fire_on().then_some(&self.fire)
+    }
+
+    /// Met le feu au bâtiment de la tuile `tile` (visites guidées : hors
+    /// journal, ne pas utiliser en partie).
+    #[doc(hidden)]
+    pub fn ignite_for_tour(&mut self, tile: TileId) {
+        if self.fire_on() && self.buildings.at(tile).is_some() {
+            self.fire.ignite(tile.index(), self.tick);
+        }
     }
 
     /// Police et criminalité (règles [`POLICE_RULES`] et plus).
@@ -2156,6 +2243,12 @@ impl World {
                 self.buildings.get(id).filter(|b| b.complete && self.police_on())?;
                 Some(self.police.level(id.index()))
             }
+            // Incendies : en feu, ou loin des casernes.
+            Overlay::Fire => {
+                let id = self.buildings.at(tile)?;
+                self.buildings.get(id).filter(|b| b.complete && self.fire_on())?;
+                Some(self.fire.level(id.index()))
+            }
             // Pollution : air, sol, bruit (règles de la pollution).
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => {
                 if !self.pollution_on() {
@@ -2978,6 +3071,143 @@ mod tests {
         assert!(p.held(prison) > p.held(station), "{} en prison, {} au poste", p.held(prison), p.held(station));
     }
 
+    /// Les logements livrés, de l'ouest à l'est.
+    fn homes(world: &World) -> Vec<TileId> {
+        let width = world.zoning().width() as usize;
+        let mut homes: Vec<TileId> = world.buildings().iter().filter(|(_, b)| b.is_household() && b.complete).map(|(_, b)| b.tile).collect();
+        homes.sort_by_key(|t| t.index() % width);
+        homes
+    }
+
+    /// Un logement livré, le plus à l'ouest (loin des services).
+    fn far_home(world: &World) -> TileId {
+        homes(world).first().copied().expect("aucune maison")
+    }
+
+    /// Ville de test qui a eu le temps de pousser (le feu éteint jusque-là).
+    fn grown_town(kinds: &[(ServiceKind, i32)]) -> World {
+        let mut town = health_town(kinds);
+        let four_days = 4 * town.config().ticks_per_day as u32;
+        live(&mut town, four_days);
+        town.config.fire_required = true;
+        // Une tournée : la portée des casernes est calculée.
+        live(&mut town, crate::fire::ROUND_TICKS as u32);
+        town
+    }
+
+    /// Joue `ticks` ticks ; vrai si un bâtiment a brûlé entièrement.
+    fn live_burning(world: &mut World, ticks: u32) -> bool {
+        let mut burned = false;
+        for _ in 0..ticks {
+            burned |= world.tick().events.iter().any(|e| matches!(e, SimEvent::BuildingBurnedDown { .. }));
+        }
+        burned
+    }
+
+    #[test]
+    fn a_home_burns_down_without_firemen_and_a_station_saves_it() {
+        use crate::alerts::{AlertKind, Problem};
+        let mut alone = grown_town(&[]);
+        let mut covered = grown_town(&[(ServiceKind::FireStation, 45)]);
+
+        // Sans pompiers : le feu se voit, puis la maison disparaît.
+        let tile = far_home(&alone);
+        let people = alone.census().population;
+        alone.ignite_for_tour(tile);
+        live(&mut alone, 3 * crate::fire::ROUND_TICKS as u32);
+        let f = alone.fire().unwrap();
+        assert!(f.burning >= 1 && f.blaze(tile.index()).is_some_and(|b| b.truck.is_none() && b.damage > 0));
+        assert!(alone.troubled_buildings().iter().any(|(t, p)| *t == tile && p.worst() == Some(Problem::Burning)));
+        assert!(alone.alerts().iter().any(|a| a.kind == AlertKind::Problem(Problem::Burning) && a.at.is_some()));
+        assert_eq!(alone.overlay_cell(Overlay::Fire, tile), Some(Fixed::ONE));
+        assert!(live_burning(&mut alone, crate::fire::BURN_TICKS as u32), "rien n'a brûlé");
+        assert!(alone.buildings().at(tile).and_then(|id| alone.buildings().get(id)).is_none_or(|b| !b.complete));
+        assert!(alone.fire().unwrap().destroyed_today >= 1);
+        assert!(alone.census().population < people);
+        assert_eq!(alone.zoning().get(tile), Some(ZoneType::Residential), "la parcelle reste zonée");
+
+        // Une caserne au bout de la rue : le camion part, arrive, éteint.
+        let tile = far_home(&covered);
+        let slot = tile.index();
+        let f = covered.fire().unwrap();
+        assert_eq!(f.station_of(slot), Some(0));
+        assert!(f.response_ms(slot).is_some_and(|ms| ms <= crate::fire::RESPONSE_RANGE_MS));
+        assert!(covered.overlay_cell(Overlay::Fire, tile).unwrap() < Fixed::ONE);
+        covered.ignite_for_tour(tile);
+        live(&mut covered, crate::fire::ROUND_TICKS as u32 + 1);
+        let f = covered.fire().unwrap();
+        assert!(f.blaze(slot).is_some_and(|b| b.truck.is_some_and(|(station, _)| station == 0)));
+        assert_eq!(f.out_of(0, covered.current_tick()), 1);
+        assert!(!live_burning(&mut covered, crate::fire::BURN_TICKS as u32), "brûlé malgré la caserne");
+        let f = covered.fire().unwrap();
+        assert!(f.blaze(slot).is_none() && f.put_out_today(0) >= 1);
+        assert!(covered.buildings().at(tile).and_then(|id| covered.buildings().get(id)).is_some_and(|b| b.complete));
+        assert!(covered.nature_budget().service_upkeep_cents >= ServiceKind::FireStation.fire_upkeep_cents());
+        // Le camion est rentré.
+        live(&mut covered, 2 * crate::fire::EXTINGUISH_TICKS as u32);
+        assert_eq!(covered.fire().unwrap().out_of(0, covered.current_tick()), 0);
+    }
+
+    #[test]
+    fn a_fire_house_sends_its_two_trucks_and_the_next_fires_wait() {
+        let mut town = grown_town(&[(ServiceKind::FireHouse, 45)]);
+        let homes: Vec<TileId> = homes(&town).into_iter().step_by(2).take(4).collect();
+        assert_eq!(homes.len(), 4);
+        for tile in &homes {
+            town.ignite_for_tour(*tile);
+        }
+        live(&mut town, crate::fire::ROUND_TICKS as u32 + 1);
+        let f = town.fire().unwrap();
+        let sent = homes.iter().filter(|t| f.blaze(t.index()).is_some_and(|b| b.truck.is_some())).count();
+        let waiting = homes.iter().filter(|t| f.blaze(t.index()).is_some_and(|b| b.truck.is_none())).count();
+        assert_eq!((sent, waiting), (2, 2));
+        assert_eq!((f.trucks, f.trucks_out), (2, 2));
+    }
+
+    #[test]
+    fn an_advanced_fire_spreads_to_the_neighbours() {
+        let mut town = grown_town(&[]);
+        // Une maison sur deux en feu : la propagation est un tirage.
+        let homes: Vec<TileId> = homes(&town).into_iter().step_by(2).collect();
+        for tile in &homes {
+            town.ignite_for_tour(*tile);
+        }
+        let mut caught = 0;
+        for _ in 0..crate::fire::BURN_TICKS {
+            caught += town.tick().events.iter().filter(|e| matches!(e, SimEvent::FireStarted { id } if !homes.iter().any(|t| t.index() == id.index()))).count();
+        }
+        assert!(caught > 0, "aucun voisin n'a pris feu");
+    }
+
+    #[test]
+    fn rain_halves_the_fire_risk_and_dry_heat_raises_it() {
+        let mut world = smog_town(RULES, &[]);
+        assert_eq!(world.fire_weather_permille(), 1_000, "sans climat : risque normal");
+        // Pluie tous les jours.
+        world.climate = Some(Climate::new(crate::ClimateParams { mean_dc: 120, amplitude_dc: 0, wet_percent: 100 }, 1));
+        live(&mut world, 2);
+        assert_eq!(world.fire_weather_permille(), 500);
+        // Jamais de pluie, 35 °C.
+        world.climate = Some(Climate::new(crate::ClimateParams { mean_dc: 350, amplitude_dc: 0, wet_percent: 0 }, 1));
+        live(&mut world, 2);
+        assert_eq!(world.fire_weather_permille(), 1_500);
+    }
+
+    #[test]
+    fn old_saves_ignore_fire() {
+        let mut world = smog_town(FIRE_RULES - 1, &[]);
+        world.config.fire_required = true;
+        let four_days = 4 * world.config().ticks_per_day as u32;
+        live(&mut world, four_days);
+        assert!(world.fire().is_none() && !world.has_overlay(Overlay::Fire));
+        world.ignite_for_tour(far_home_any(&world));
+        assert!(world.fire.blazes().next().is_none());
+    }
+
+    fn far_home_any(world: &World) -> TileId {
+        world.buildings().iter().find(|(_, b)| b.complete).map(|(_, b)| b.tile).expect("aucun bâtiment")
+    }
+
     #[test]
     fn old_saves_ignore_police() {
         let mut world = smog_town(POLICE_RULES - 1, &[]);
@@ -3036,8 +3266,10 @@ mod tests {
         let mut config =
             SimConfig { road_construction: false, building_construction: false, power_required: false, water_required: false, ..SimConfig::default() };
         config.budget.start_funds_cents = 100_000_000;
-        // La police a ses propres tests (`health_town` la rallume).
+        // La police a ses propres tests (`health_town` la rallume) ; le feu
+        // aussi (il détruirait des bâtiments au hasard des tirages).
         config.police_required = false;
+        config.fire_required = false;
         let mut world = World::new(config, 9, Terrain::flat(64, 48));
         world.set_rules(rules);
         world.queue(Command::BuildRoad { from: tile_point(1, 20), to: tile_point(62, 20), spec: crate::road::RoadSpec::TWO_WAY });

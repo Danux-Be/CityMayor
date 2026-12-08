@@ -18,6 +18,8 @@ pub const HEAVY_EXPOSURE_PERMILLE: u16 = 500;
 /// Problème d'un bâtiment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Problem {
+    /// Le bâtiment brûle.
+    Burning,
     NoPower,
     NoWater,
     PollutedWater,
@@ -37,8 +39,18 @@ pub enum Problem {
 }
 
 impl Problem {
-    pub const ALL: [Self; 9] =
-        [Self::NoPower, Self::NoWater, Self::PollutedWater, Self::NoSewage, Self::Sick, Self::Mourning, Self::Garbage, Self::Crime, Self::Pollution];
+    pub const ALL: [Self; 10] = [
+        Self::Burning,
+        Self::NoPower,
+        Self::NoWater,
+        Self::PollutedWater,
+        Self::NoSewage,
+        Self::Sick,
+        Self::Mourning,
+        Self::Garbage,
+        Self::Crime,
+        Self::Pollution,
+    ];
 
     const fn bit(self) -> u16 {
         1 << self as u16
@@ -47,6 +59,7 @@ impl Problem {
     #[must_use]
     pub const fn message_key(self) -> &'static str {
         match self {
+            Self::Burning => "problem-burning",
             Self::NoPower => "problem-no-power",
             Self::NoWater => "problem-no-water",
             Self::PollutedWater => "problem-polluted-water",
@@ -182,6 +195,9 @@ impl World {
         }
         if self.garbage().is_some_and(|g| g.is_piled(tile.index(), b)) {
             problems.insert(Problem::Garbage);
+        }
+        if self.fire().is_some_and(|f| f.blaze(tile.index()).is_some()) {
+            problems.insert(Problem::Burning);
         }
         if self.police().is_some_and(|p| p.is_unsafe(tile.index())) {
             problems.insert(Problem::Crime);

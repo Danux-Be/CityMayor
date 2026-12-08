@@ -31,6 +31,7 @@ overlay-sewage = Sewage
 overlay-garbage = Garbage
 overlay-health = Health
 overlay-crime = Crime
+overlay-fire = Fire
 surface-meadow = Meadow
 surface-dry-grass = Dry grass
 surface-forest-floor = Forest floor

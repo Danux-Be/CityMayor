@@ -159,6 +159,8 @@ pub const GARBAGE_TRUCK: usize = 16;
 pub const AMBULANCE: usize = 13;
 /// Voiture de police.
 pub const POLICE_CAR: usize = 14;
+/// Camion de pompiers.
+pub const FIRE_TRUCK: usize = 15;
 /// Teinte des corbillards (fourgon noir).
 const HEARSE_PAINT: [f32; 3] = [0.04, 0.04, 0.05];
 
@@ -169,6 +171,7 @@ pub enum Duty {
     Ambulance,
     Hearse,
     Police,
+    Fire,
 }
 
 /// Tournée d'une installation : où vont ses véhicules.
@@ -1351,7 +1354,10 @@ impl TrafficView {
         let n = world.services().len();
         let police = world.police();
         let rate = |i: usize| garbage.map_or(0, |g| g.rate_kg_day(i)) + health.map_or(0, |h| h.rate_per_day(i)) + police.map_or(0, |p| p.rate_per_day(i));
-        let key = (n, (0..n).map(rate).sum());
+        // Feux : la moindre intervention doit se voir tout de suite.
+        let fire = world.fire();
+        let blazes = fire.map_or(0, |f| f.blazes().map(|(slot, b)| (slot as u64 + 1) * (1 + u64::from(b.truck.is_some()))).sum::<u64>());
+        let key = (n, (0..n).map(rate).sum::<u64>() ^ (blazes << 32));
         if key == self.rounds_key {
             return;
         }
@@ -1394,18 +1400,39 @@ impl TrafficView {
                 let busy = busy(p.rate_per_day(i), per_vehicle, fleet).max(2.min(fleet as usize));
                 self.rounds.push(ServiceRound { service: i, duty: Duty::Police, served, busy });
             }
+            // Pompiers : vers les feux où cette caserne a envoyé un camion,
+            // autant que de camions dehors.
+            if let Some(f) = fire.filter(|_| kind.fire_trucks() > 0) {
+                let served: Vec<BuildingId> =
+                    f.blazes().filter(|(_, b)| b.truck.is_some_and(|(station, _)| station == i)).map(|(slot, _)| BuildingId::new(slot as u32)).collect();
+                if !served.is_empty() {
+                    let busy = served.len().min(kind.fire_trucks() as usize);
+                    self.rounds.push(ServiceRound { service: i, duty: Duty::Fire, served, busy });
+                }
+            }
         }
     }
 
     /// Une tournée de service au hasard : installation, bâtiment, aller ?,
-    /// rôle. Bennes et corbillards roulent de jour, les ambulances toujours.
+    /// rôle. Bennes et corbillards roulent de jour ; ambulances, police et
+    /// pompiers toujours. Un feu qui attend son camion passe d'abord, et
+    /// le camion va vers le feu.
     fn service_trip(&mut self, hour: f32) -> Option<(usize, BuildingId, bool, Duty)> {
+        let fire_rolling = self.vehicles.iter().filter(|v| v.duty == Some(Duty::Fire)).count();
+        let fire_wanted: usize = self.rounds.iter().filter(|r| r.duty == Duty::Fire).map(|r| r.busy).sum();
+        if fire_rolling < fire_wanted {
+            let rounds: Vec<usize> = (0..self.rounds.len()).filter(|k| self.rounds[*k].duty == Duty::Fire).collect();
+            let k = rounds[(self.random() % rounds.len() as u64) as usize];
+            let pick = (self.random() % self.rounds[k].served.len() as u64) as usize;
+            let round = &self.rounds[k];
+            return Some((round.service, round.served[pick], true, Duty::Fire));
+        }
         if self.rounds.is_empty() || self.unit() > 0.2 {
             return None;
         }
         let k = (self.random() % self.rounds.len() as u64) as usize;
         let duty = self.rounds[k].duty;
-        if !matches!(duty, Duty::Ambulance | Duty::Police) && !(6.0..19.0).contains(&hour) {
+        if !matches!(duty, Duty::Ambulance | Duty::Police | Duty::Fire) && !(6.0..19.0).contains(&hour) {
             return None;
         }
         let wanted: usize = self.rounds.iter().filter(|r| r.duty == duty).map(|r| r.busy).sum();
@@ -1588,6 +1615,7 @@ impl TrafficView {
             Duty::Ambulance => AMBULANCE,
             Duty::Hearse => VAN,
             Duty::Police => POLICE_CAR,
+            Duty::Fire => FIRE_TRUCK,
         });
         let length = if let Some(m) = duty_model { fleet()[m].length() } else { fleet()[..=TRUCK].iter().map(VehicleModel::length).fold(4.5, f32::max) };
         // On se gare avant le bout de la rue : l'avant ne déborde jamais
@@ -2593,6 +2621,39 @@ mod tests {
         assert!(ambulances > 0 && ambulances <= wanted(Duty::Ambulance));
         assert!(hearses <= wanted(Duty::Hearse));
         assert!(view.vehicles().iter().filter(|v| v.duty == Some(Duty::Hearse)).all(|v| v.model == VAN && v.paint == HEARSE_PAINT));
+    }
+
+    #[test]
+    fn a_fire_truck_drives_to_a_burning_building() {
+        let mut world = crate::scene::demo_city();
+        for _ in 0..crate::session::NEW_GAME_TICKS {
+            world.tick();
+        }
+        let fire = world.fire().expect("feu actif dans la démo");
+        let station = world.services().iter().position(|s| s.kind.fire_trucks() > 0).expect("caserne");
+        let complete: Vec<usize> = world.buildings().iter().filter(|(_, b)| b.complete).map(|(id, _)| id.index()).collect();
+        let covered = complete.iter().filter(|slot| fire.response_ms(**slot).is_some()).count();
+        eprintln!("{covered} bâtiments couverts sur {}", complete.len());
+        assert!(covered * 2 > complete.len(), "la caserne couvre moins de la moitié de la démo");
+        // Un feu à portée : un camion part, et roule vers lui.
+        let slot = *fire.round_of(station).get(fire.round_of(station).len() / 2).expect("rien à portée") as usize;
+        let tile = world.buildings().get(BuildingId::new(slot as u32)).unwrap().tile;
+        world.ignite_for_tour(tile);
+        for _ in 0..(sim_core::fire::ROUND_TICKS + 1) {
+            world.tick();
+        }
+        assert!(world.fire().unwrap().blaze(slot).is_some_and(|b| b.truck.is_some()));
+        let strips = crate::scene::roads(&world);
+        let (_, network, _) = LaneNetwork::with_mesh(&world, &strips);
+        let mut view = TrafficView::default();
+        view.set_network(network);
+        let mut trucks = 0;
+        for _ in 0..200 {
+            view.step(&world, 12.0, 0.05);
+            trucks = trucks.max(view.vehicles().iter().filter(|v| v.duty == Some(Duty::Fire)).count());
+        }
+        assert!(trucks >= 1, "aucun camion de pompiers");
+        assert!(view.vehicles().iter().filter(|v| v.duty == Some(Duty::Fire)).all(|v| v.model == FIRE_TRUCK));
     }
 
     #[test]
