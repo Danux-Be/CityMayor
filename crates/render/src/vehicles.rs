@@ -128,7 +128,7 @@ impl VehicleModel {
 }
 
 /// Couches de texture, dans l'ordre des modèles (`fleet`).
-pub const VEHICLE_NAMES: [&str; 20] = [
+pub const VEHICLE_NAMES: [&str; 21] = [
     "citadine",
     "compacte",
     "berline",
@@ -149,7 +149,10 @@ pub const VEHICLE_NAMES: [&str; 20] = [
     "bus_scolaire",
     "bus",
     "voirie",
+    "autocar",
 ];
+/// Taxi (règles 16 et plus : seulement les courses de la simulation).
+pub const TAXI: usize = 10;
 const VAN: usize = 11;
 const TRUCK: usize = 12;
 /// Benne à ordures (les véhicules de service suivent `TRUCK` et ne roulent
@@ -165,6 +168,16 @@ pub const FIRE_TRUCK: usize = 15;
 pub const SCHOOL_BUS: usize = 17;
 /// Bus urbain (lignes de bus).
 pub const CITY_BUS: usize = 18;
+/// Autocar (cars interurbains, règles 16 et plus).
+pub const COACH: usize = 20;
+/// Livrée des autocars (sRGB).
+const COACH_PAINT: [f32; 3] = [0.12, 0.33, 0.52];
+/// Portière ouverte d'un taxi à sa station (s).
+const HAIL_S: f32 = 5.0;
+/// Un taxi attend au plus ceci une place au bord de sa station (s).
+const HAIL_RETRY_S: f32 = 30.0;
+/// Portes des taxis pour la foule : identifiant de station marqué.
+pub const TAXI_DOOR: u32 = 0x8000_0000;
 /// Attente d'un bus de ligne à un arrêt (s affichées).
 const DWELL_S: f32 = 12.0;
 /// Élèves par bus scolaire.
@@ -183,6 +196,10 @@ pub enum Duty {
     SchoolBus,
     /// Bus d'une ligne (règles 15 et plus) : il tourne sur son tracé.
     Line,
+    /// Taxi d'une course de la simulation (règles 16 et plus).
+    Taxi,
+    /// Car interurbain, de la gare routière à la sortie de la carte.
+    Coach,
 }
 
 /// Bus de ligne : ses arrêts sur son tracé, le prochain, l'attente.
@@ -195,6 +212,39 @@ struct LineRun {
     next: usize,
     /// Attente restante à l'arrêt (s) ; 0 : en route.
     dwell: f32,
+}
+
+/// Ce qu'on met en route.
+#[derive(Clone, Copy, Debug)]
+struct Launch {
+    duty: Option<Duty>,
+    freight: bool,
+    /// Taxi pris à cette station (portière ouverte au départ).
+    hail: Option<u32>,
+}
+
+/// Un taxi qui attend une place au bord de sa station.
+#[derive(Clone, Debug)]
+struct Hail {
+    route: Vec<(SegmentId, bool)>,
+    a: [f32; 2],
+    b: [f32; 2],
+    stand: u32,
+    /// Temps encore accordé (s).
+    wait: f32,
+}
+
+/// Cars d'une gare routière, vus dans la ville.
+#[derive(Clone, Debug)]
+struct CoachPlan {
+    /// Route de la gare à la sortie, et le retour.
+    out: Vec<(SegmentId, bool)>,
+    back: Option<Vec<(SegmentId, bool)>>,
+    /// Gare (devant), sortie.
+    station: [f32; 2],
+    exit: [f32; 2],
+    /// Cars sur la carte en même temps.
+    visible: usize,
 }
 
 /// Ce que montrent les bus d'une ligne qui roule.
@@ -246,7 +296,7 @@ pub fn fleet() -> &'static [VehicleModel] {
         models!(
             "citadine" => 14, "compacte" => 18, "berline" => 18, "break" => 10, "coupe" => 5, "monospace" => 8,
             "suv" => 12, "tout_terrain" => 3, "pickup" => 5, "sportive" => 1, "taxi" => 4, "fourgon" => 5, "camion" => 2,
-            "ambulance" => 0, "police" => 0, "pompiers" => 0, "benne" => 0, "bus_scolaire" => 0, "bus" => 0, "voirie" => 0,
+            "ambulance" => 0, "police" => 0, "pompiers" => 0, "benne" => 0, "bus_scolaire" => 0, "bus" => 0, "voirie" => 0, "autocar" => 0,
         )
         .into_iter()
         .map(|(name, bytes, weight): (&'static str, &[u8], u32)| VehicleModel::from_glb(name, bytes, weight).unwrap_or_else(|e| panic!("{name} : {e}")))
@@ -603,6 +653,9 @@ pub struct Vehicle {
     held: f32,
     /// Bus de ligne : sa tournée.
     run: Option<Box<LineRun>>,
+    /// Taxi pris à sa station : portière ouverte encore (s), station.
+    hail: f32,
+    stand: u32,
     /// Numéro unique (suivi d'une image à l'autre, dans les tests).
     #[cfg_attr(not(test), allow(dead_code))]
     serial: u32,
@@ -1273,6 +1326,14 @@ pub struct TrafficView {
     /// quelle voirie.
     lines: Vec<LinePlan>,
     lines_key: (u32, u32),
+    /// Taxis et cars (règles 16 et plus) : courses comptées dans les
+    /// trajets, cars des gares (départ, route, sortie, cars visibles).
+    taxis_on: bool,
+    coaches: Vec<CoachPlan>,
+    coaches_key: (u32, u32),
+    coach_credit: f32,
+    /// Taxis qui attendent une place au bord de leur station.
+    hails: Vec<Hail>,
     network_serial: u32,
     /// Passages piétons de chaque ruban (abscisses) : on n'y naît ni ne s'y gare.
     zebras: HashMap<u32, Vec<[f32; 2]>>,
@@ -1310,11 +1371,15 @@ impl Vehicle {
         [self.front[0], self.front[2]]
     }
 
-    /// Bus de ligne aux portes ouvertes, pour la foule.
+    /// Bus de ligne aux portes ouvertes (ou taxi à sa station), pour la
+    /// foule.
     #[must_use]
     pub fn open_door(&self) -> Option<crate::pedestrians::OpenDoor> {
+        if self.hail > 0.0 {
+            return Some(crate::pedestrians::OpenDoor { at: self.nose(), line: TAXI_DOOR | self.stand, seats: 1 });
+        }
         let run = self.run.as_ref().filter(|r| r.dwell > 0.0)?;
-        Some(crate::pedestrians::OpenDoor { at: self.nose(), line: run.line })
+        Some(crate::pedestrians::OpenDoor { at: self.nose(), line: run.line, seats: u8::MAX })
     }
 }
 
@@ -1335,6 +1400,11 @@ impl Default for TrafficView {
             rounds_key: (0, 0),
             lines: Vec::new(),
             lines_key: (u32::MAX, 0),
+            taxis_on: false,
+            coaches: Vec::new(),
+            coaches_key: (u32::MAX, 0),
+            coach_credit: 0.0,
+            hails: Vec::new(),
             network_serial: 0,
             zebras: HashMap::new(),
             clock: 0.0,
@@ -1425,9 +1495,11 @@ impl TrafficView {
         }
         self.generation = traffic.generation();
         self.cumulative.clear();
+        // Règles 16 et plus : les taxis du trajet roulent aussi.
+        self.taxis_on = world.taxis_on();
         let mut sum = 0;
         for trip in traffic.trips() {
-            sum += u64::from(trip.vehicles);
+            sum += u64::from(trip.vehicles) + u64::from(trip.taxis);
             self.cumulative.push(sum);
         }
         let of = |kind| world.buildings().iter().filter(|(_, b)| b.kind == kind && b.complete).map(|(id, _)| id).collect();
@@ -1560,6 +1632,49 @@ impl TrafficView {
         }
     }
 
+    /// Cars des gares routières : un plan par gare dont les cars roulent.
+    fn refresh_coaches(&mut self, world: &World) {
+        let key = world.transit().map_or((u32::MAX, self.network_serial), |t| (t.revision(), self.network_serial));
+        if key == self.coaches_key {
+            return;
+        }
+        self.coaches_key = key;
+        self.coaches.clear();
+        let Some(transit) = world.transit().filter(|t| t.taxis_on()) else { return };
+        let flat = |p: sim_core::Point| [p.x.to_f32(), p.y.to_f32()];
+        for status in transit.coaches().status().iter().filter(|s| s.state == sim_core::coach::CoachState::Running) {
+            let Some(index) = world.services().iter().position(|s| s.id == status.station) else { continue };
+            let Some((segment, face)) = world.service_road(index) else { continue };
+            let Some(exit) = status.exit.and_then(|n| sim_core::coach::exit_point(world.roads(), n)) else { continue };
+            let Some(&(last, _)) = status.route.last() else { continue };
+            let back = sim_core::traffic::route_between(world.roads(), last, (segment, face), world.current_tick());
+            // Sur la carte, un car passe 2 × l'aller par rotation.
+            let shown = (u64::from(status.departures) * 2 * status.one_way_ms).div_ceil(3_600_000) as usize;
+            self.coaches.push(CoachPlan {
+                out: status.route.clone(),
+                back,
+                station: flat(face),
+                exit: flat(exit),
+                visible: shown.clamp(1, status.coaches.max(1) as usize),
+            });
+        }
+    }
+
+    /// Un car au hasard : de la gare vers la sortie, ou retour.
+    fn spawn_coach(&mut self, anywhere: bool) {
+        if self.coaches.is_empty() {
+            return;
+        }
+        let k = (self.random() % self.coaches.len() as u64) as usize;
+        let outbound = self.unit() < 0.5;
+        let plan = &self.coaches[k];
+        let (route, a, b) = match (&plan.back, outbound) {
+            (Some(back), false) => (back.clone(), plan.exit, plan.station),
+            _ => (plan.out.clone(), plan.station, plan.exit),
+        };
+        self.launch(route, a, b, Launch { duty: Some(Duty::Coach), freight: false, hail: None }, anywhere);
+    }
+
     /// Tracé et arrêts d'une ligne qui roule, sur la voirie dessinée.
     fn line_plan(&self, transit: &sim_core::Transit, index: usize) -> Option<LinePlan> {
         let status = transit.status(index)?;
@@ -1616,7 +1731,12 @@ impl TrafficView {
             let gap = d - o.d;
             let here = o.connector.is_none() && o.legs.get(o.leg) == Some(&leg) && (-model.length() - 4.0..40.0).contains(&gap);
             let near = (o.front[0] - front[0]).powi(2) + (o.front[2] - front[2]).powi(2) < 20.0 * 20.0;
-            here || (o.connector.is_some() && near)
+            // Qui va entrer dans ce tronçon par un raccord, si l'arrêt est
+            // près de son entrée (il n'aurait pas la place de freiner).
+            let entering = o.connector.is_some()
+                && o.legs.get(o.leg + 1) == Some(&leg)
+                && d - self.network.range(leg).0 < model.length() + o.speed * o.speed / (2.0 * BRAKE) + fleet()[o.model].front + 8.0;
+            here || (o.connector.is_some() && near) || entering
         });
         if crowded {
             return;
@@ -1651,6 +1771,8 @@ impl TrafficView {
             halted: false,
             held: 0.0,
             run: Some(Box::new(run)),
+            hail: 0.0,
+            stand: 0,
             serial: self.serials,
         });
     }
@@ -1730,18 +1852,33 @@ impl TrafficView {
         }
         self.refresh_trips(world);
         self.refresh_lines(world);
+        self.refresh_coaches(world);
         let target = self.target(hour);
         if !self.populated && target > 0 {
             self.populated = true;
             for _ in 0..target {
                 self.spawn(world, hour, true);
             }
+            for _ in 0..self.coaches.iter().map(|c| c.visible).sum::<usize>() {
+                self.spawn_coach(true);
+            }
         }
         if dt <= 0.0 {
             return;
         }
-        // Les bus de ligne ne comptent pas : ils suivent la simulation.
-        let cars = self.vehicles.iter().filter(|v| v.run.is_none()).count();
+        self.retry_hails(dt);
+        // Cars : autant que de cars sur la carte, d'heure en heure.
+        let coaches = self.vehicles.iter().filter(|v| v.duty == Some(Duty::Coach) && !v.leaving).count();
+        if coaches < self.coaches.iter().map(|c| c.visible).sum::<usize>() {
+            self.coach_credit += dt / 20.0;
+            if self.coach_credit >= 1.0 {
+                self.coach_credit = 0.0;
+                self.spawn_coach(false);
+            }
+        }
+        // Les bus de ligne et les cars ne comptent pas : ils suivent la
+        // simulation.
+        let cars = self.vehicles.iter().filter(|v| v.run.is_none() && v.duty != Some(Duty::Coach)).count();
         if cars < target {
             // La circulation rejoint sa cible en une dizaine de secondes.
             self.spawn_credit = (self.spawn_credit + dt * ((target - cars) as f32 * 0.12).max(0.5)).min(8.0);
@@ -1811,6 +1948,7 @@ impl TrafficView {
         // Véhicule de service : de l'installation à un bâtiment qu'elle
         // dessert, ou retour.
         let duty = self.service_trip(hour);
+        let (mut taxi, mut stand) = (false, None);
         let errand = duty.and_then(|(service, building, outbound, _)| {
             let (seg, face) = world.service_road(service)?;
             let (lot_seg, lot_point) = lot(building)?;
@@ -1832,6 +1970,10 @@ impl TrafficView {
             let roll = self.random() % total;
             let index = self.cumulative.partition_point(|c| *c <= roll);
             let Some(trip) = world.traffic().trips().get(index) else { return };
+            // Au-delà des voitures du trajet : un de ses taxis.
+            let before = index.checked_sub(1).map_or(0, |i| self.cumulative[i]);
+            taxi = roll - before >= u64::from(trip.vehicles);
+            stand = trip.taxi.flatten();
             // Matin : surtout vers le travail ; soir : surtout le retour.
             let home_bound = if hour < 11.0 {
                 0.15
@@ -1840,27 +1982,77 @@ impl TrafficView {
             } else {
                 0.85
             };
-            if self.unit() < home_bound { (trip.work, trip.home, None) } else { (trip.home, trip.work, Some(trip.route.clone())) }
+            if self.unit() < home_bound {
+                stand = None;
+                (trip.work, trip.home, None)
+            } else {
+                (trip.home, trip.work, Some(trip.route.clone()))
+            }
         };
+        // Taxi pris à sa station (à l'aller, en apparaissant) : de la
+        // station au travail.
+        if let Some(id) = stand.filter(|_| taxi && !anywhere) {
+            let place = world.transit().and_then(|t| t.place(t.stop_index(id)?));
+            let hailed = place.and_then(|place| {
+                let (lot_seg, lot_point) = lot(to)?;
+                // Du côté de la station : on part dans son sens de marche.
+                let mut route = sim_core::traffic::route_between(world.roads(), place.segment, (lot_seg, lot_point), world.current_tick())?;
+                if route.len() == 1 {
+                    route[0].1 = place.forward;
+                }
+                let route = Some(route).filter(|r| r[0].1 == place.forward)?;
+                Some((route, flat(place.point), flat(lot_point)))
+            });
+            if let Some((route, a, b)) = hailed {
+                // Pas la place au bord de la station : il réessaie un moment.
+                let how = Launch { duty: Some(Duty::Taxi), freight: false, hail: Some(id) };
+                if !self.launch(route.clone(), a, b, how, anywhere) && self.hails.len() < 8 {
+                    self.hails.push(Hail { route, a, b, stand: id, wait: HAIL_RETRY_S });
+                }
+                return;
+            }
+        }
         let route = route.or_else(|| sim_core::traffic::route(world.roads(), world.lots(), world.buildings(), from, to, world.current_tick()));
-        let Some(mut route) = route else { return };
+        let Some(route) = route else { return };
         let ends = errand.as_ref().map(|g| (g.0, g.1)).or_else(|| Some((flat(lot(from)?.1), flat(lot(to)?.1))));
         let Some((a, b)) = ends else { return };
+        let duty = if taxi { Some(Duty::Taxi) } else { duty.map(|d| d.3).filter(|_| errand.is_some()) };
+        self.launch(route, a, b, Launch { duty, freight, hail: None }, anywhere);
+    }
+
+    /// Taxis en attente d'une place à leur station : un nouvel essai.
+    fn retry_hails(&mut self, dt: f32) {
+        let hails = std::mem::take(&mut self.hails);
+        for mut h in hails {
+            h.wait -= dt;
+            let how = Launch { duty: Some(Duty::Taxi), freight: false, hail: Some(h.stand) };
+            if !self.launch(h.route.clone(), h.a, h.b, how, false) && h.wait > 0.0 {
+                self.hails.push(h);
+            }
+        }
+    }
+
+    /// Met en route un véhicule de `a` à `b` par `route`, s'il y a la place.
+    fn launch(&mut self, mut route: Vec<(SegmentId, bool)>, a: [f32; 2], b: [f32; 2], how: Launch, anywhere: bool) -> bool {
+        let Launch { duty, freight, hail } = how;
         if let [(segment, along)] = route.as_mut_slice() {
-            // Même rue : le sens dépend des positions.
-            let Some(&(strip, same, _, _)) = self.network.pieces.get(&segment.raw()) else { return };
+            // Même rue : le sens dépend des positions (un taxi pris à sa
+            // station garde le sien, ou ne part pas).
+            let Some(&(strip, same, _, _)) = self.network.pieces.get(&segment.raw()) else { return false };
             let leg = Leg { strip, forward: *along == same };
             if self.network.project(*segment, leg, a) > self.network.project(*segment, leg, b) {
+                if hail.is_some() {
+                    return false;
+                }
                 *along = !*along;
             }
         }
-        let Some(legs) = self.network.legs(&route) else { return };
-        let (Some(first), Some(last)) = (legs.first().copied(), legs.last().copied()) else { return };
+        let Some(legs) = self.network.legs(&route) else { return false };
+        let (Some(first), Some(last)) = (legs.first().copied(), legs.last().copied()) else { return false };
         let start = self.network.project(route[0].0, first, a);
         let end = self.network.project(route[route.len() - 1].0, last, b);
         let (r0, r1) = self.network.range(first);
         let (e0, e1) = self.network.range(last);
-        let duty = duty.map(|d| d.3).filter(|_| errand.is_some());
         let duty_model = duty.map(|d| match d {
             Duty::Garbage => GARBAGE_TRUCK,
             Duty::Ambulance => AMBULANCE,
@@ -1869,21 +2061,23 @@ impl TrafficView {
             Duty::Fire => FIRE_TRUCK,
             Duty::SchoolBus => SCHOOL_BUS,
             Duty::Line => CITY_BUS,
+            Duty::Taxi => TAXI,
+            Duty::Coach => COACH,
         });
         let length = if let Some(m) = duty_model { fleet()[m].length() } else { fleet()[..=TRUCK].iter().map(VehicleModel::length).fold(4.5, f32::max) };
         // On se gare avant le bout de la rue : l'avant ne déborde jamais
         // dans le carrefour (ni sur la rue d'après).
         let (e0, e1) = (e0.min(e1), (e1.max(e0) - PARK_MARGIN_M).max(e0.min(e1)));
-        let Some(end) = self.off_zebra(last, end.clamp(e0, e1), length, e0, e1) else { return };
+        let Some(end) = self.off_zebra(last, end.clamp(e0, e1), length, e0, e1) else { return false };
         // Un bus arrêté tient tout entier dans sa dernière rue : son arrière
         // ne déborde pas dans le carrefour.
         if length >= LONG_M && end - e0 < length + 2.0 {
-            return;
+            return false;
         }
         let r1 = (r1 - 1.0).max(r0);
-        let Some(mut d) = self.off_zebra(first, start.clamp(r0, r1), length, r0, r1) else { return };
+        let Some(mut d) = self.off_zebra(first, start.clamp(r0, r1), length, r0, r1) else { return false };
         if legs.len() == 1 && end - d < 12.0 {
-            return;
+            return false;
         }
         let mut leg = 0;
         if anywhere {
@@ -1893,10 +2087,10 @@ impl TrafficView {
             let lo = if leg == 0 { d } else { a };
             let hi = if leg + 1 == legs.len() { end } else { b };
             if hi - lo < 6.0 {
-                return;
+                return false;
             }
             let at = lo + (hi - lo) * self.unit() * 0.9;
-            let Some(at) = self.off_zebra(legs[leg], at, length, lo, hi) else { return };
+            let Some(at) = self.off_zebra(legs[leg], at, length, lo, hi) else { return false };
             d = at;
         }
         let model = if let Some(m) = duty_model {
@@ -1904,11 +2098,14 @@ impl TrafficView {
         } else if freight {
             if self.unit() < 0.6 { TRUCK } else { VAN }
         } else {
-            let weights: Vec<u32> = fleet().iter().enumerate().map(|(i, m)| if i == TRUCK { 0 } else { m.weight }).collect();
+            // Règles 16 et plus : les taxis sont ceux des courses.
+            let weights: Vec<u32> = fleet().iter().enumerate().map(|(i, m)| if i == TRUCK || (i == TAXI && self.taxis_on) { 0 } else { m.weight }).collect();
             self.weighted(&weights)
         };
         let paint = if duty == Some(Duty::Hearse) {
             HEARSE_PAINT
+        } else if duty == Some(Duty::Coach) {
+            COACH_PAINT
         } else if model == TRUCK || (model == VAN && self.unit() < 0.7) {
             PAINTS[0].0
         } else {
@@ -1926,7 +2123,10 @@ impl TrafficView {
         if self.vehicles.iter().any(|v| {
             let behind = v.speed * v.speed / (2.0 * BRAKE) + models[v.model].front + 4.0;
             if v.track() == key {
-                v.d - d < length + 6.0 && d - v.d < length + behind
+                // Devant : sa longueur à lui (un bus est long) et, lancé,
+                // de quoi freiner.
+                let ahead = length.max(models[v.model].length()) + 6.0 + if anywhere { 8.0 } else { 0.0 };
+                v.d - d < ahead && d - v.d < length + behind
             } else {
                 v.connector.is_some()
                     && v.legs.get(v.leg + 1) == Some(&legs[leg])
@@ -1934,7 +2134,7 @@ impl TrafficView {
                     && d - self.network.range(legs[leg]).0 < length + behind
             }
         }) {
-            return;
+            return false;
         }
         let strip = &self.network.strips[legs[leg].strip as usize];
         let side = if legs[leg].forward { 1.0 } else { -1.0 };
@@ -1954,7 +2154,7 @@ impl TrafficView {
         // Personne à cet endroit, à un mètre près.
         let shape = Shape::of(&fleet()[model], front, back, 1.0);
         if self.vehicles.iter().any(|o| shape.touches(&Shape::vehicle(o))) {
-            return;
+            return false;
         }
         let pace = 0.88 + 0.2 * self.unit();
         self.serials = self.serials.wrapping_add(1);
@@ -1984,8 +2184,11 @@ impl TrafficView {
             halted: false,
             held: 0.0,
             run: None,
+            hail: if hail.is_some() { HAIL_S } else { 0.0 },
+            stand: hail.unwrap_or(0),
             serial: self.serials,
         });
+        true
     }
 
     /// Véhicules autour de chaque carrefour : dedans, ou qui arrivent par un
@@ -2417,6 +2620,10 @@ impl TrafficView {
             }
             // Arrêt de bus devant : comme un véhicule arrêté, l'essieu avant
             // vient à l'arrêt.
+            // Taxi à sa station : portière ouverte, il attend son client.
+            if v.hail > 0.0 {
+                limit = 0.0;
+            }
             if let Some(at) = line_stop.filter(|at| *at - v.d > -1.5 && *at - v.d < LOOK_AHEAD_M + 20.0) {
                 let stop = at - v.d + MIN_GAP_M;
                 if leader.is_none_or(|(g, _)| stop < g) {
@@ -2700,6 +2907,11 @@ impl TrafficView {
                 shapes[k] = shape;
             }
 
+            if v.hail > 0.0 {
+                v.hail = (v.hail - dt).max(0.0);
+                v.stuck = 0.0;
+            }
+
             // --- bus de ligne : attente à l'arrêt, puis le suivant
             if let Some(run) = v.run.as_mut() {
                 let here = run.stops.get(run.next).copied();
@@ -2779,7 +2991,7 @@ mod tests {
             assert!(tris[0] > tris[1] && tris[1] > tris[2]);
             // Véhicules de service (après le camion) : bus et poids lourds.
             let heavy = VEHICLE_NAMES.iter().position(|n| *n == name).is_some_and(|i| i > TRUCK);
-            let (wheelbase, radius, length, half) = if heavy { (2.5..8.0, 0.3..0.7, 4.5..12.5, 0.9..1.8) } else { (2.0..4.5, 0.25..0.5, 3.5..7.6, 0.8..1.3) };
+            let (wheelbase, radius, length, half) = if heavy { (2.5..8.0, 0.3..0.7, 4.5..13.0, 0.9..1.8) } else { (2.0..4.5, 0.25..0.5, 3.5..7.6, 0.8..1.3) };
             assert!(wheelbase.contains(&m.wheelbase) && radius.contains(&m.wheel_radius), "{name} : {} {}", m.wheelbase, m.wheel_radius);
             assert!(length.contains(&m.length()) && half.contains(&m.half_width), "{name} : {} {}", m.length(), m.half_width);
             assert_eq!(m.weight == 0, heavy, "{name} : seuls les véhicules de service restent hors de la circulation");
@@ -2872,9 +3084,9 @@ mod tests {
         );
         assert_eq!(reds, 0, "{reds} passages au rouge");
         assert!(red_stops > 1_000, "personne ne s'arrête au rouge ({red_stops})");
-        // (À 8 h, les bus scolaires ralentissent un peu la ville : 5 stops
-        // franchis au lieu de 7 ; on vérifie surtout qu'il y en a.)
-        assert!(entered > 30 && stops >= 4, "{entered} entrées, {stops} stops");
+        // (À 8 h, bus scolaires, de ligne, taxis et cars ralentissent la
+        // ville : peu de stops franchis ; on vérifie surtout qu'il y en a.)
+        assert!(entered > 30 && stops >= 2, "{entered} entrées, {stops} stops");
         assert_eq!(unhalted, 0);
         assert!(cut_in * 50 <= entered, "{cut_in} entrées sans créneau sur {entered}");
         assert!(moved > 100_000.0, "{moved} m");
@@ -2959,6 +3171,25 @@ mod tests {
             let plan = view.lines.iter().find(|p| Some(p.line) == v.line()).unwrap();
             assert_eq!(v.paint, plan.paint);
         }
+    }
+
+    #[test]
+    fn taxis_come_from_the_trips_and_coaches_head_out_of_town() {
+        let (mut taxis, mut hailed, mut coaches) = (0, 0, 0);
+        let view = drive_demo(300.0, |view, _| {
+            let of = |d| view.vehicles().iter().filter(|v| v.duty == Some(d)).count();
+            taxis = taxis.max(of(Duty::Taxi));
+            coaches = coaches.max(of(Duty::Coach));
+            hailed += view.vehicles().iter().filter(|v| v.open_door().is_some_and(|d| d.line & TAXI_DOOR != 0)).count();
+        });
+        eprintln!("{taxis} taxis au plus, {hailed} pas de portière ouverte à une station, {coaches} cars au plus");
+        // Règles 16 : un taxi est une course de la simulation, rien d'autre.
+        assert!(taxis > 0, "aucun taxi");
+        assert!(view.vehicles().iter().all(|v| (v.model == TAXI) == (v.duty == Some(Duty::Taxi))));
+        assert!(hailed > 0, "aucun taxi pris à sa station");
+        // Les cars, à la livrée de la compagnie.
+        assert!(coaches > 0 && coaches <= view.coaches.iter().map(|c| c.visible).sum::<usize>() + 1);
+        assert!(view.vehicles().iter().filter(|v| v.duty == Some(Duty::Coach)).all(|v| v.model == COACH && v.paint == COACH_PAINT));
     }
 
     #[test]

@@ -1675,6 +1675,7 @@ fn vehicle_layers() -> (Image, Image) {
         "bus_scolaire",
         "bus",
         "voirie",
+        "autocar",
     );
     const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
         "_masque.jpg",
@@ -1698,6 +1699,7 @@ fn vehicle_layers() -> (Image, Image) {
         "bus_scolaire",
         "bus",
         "voirie",
+        "autocar",
     );
     (
         texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
@@ -2892,6 +2894,16 @@ impl Tour {
                 views.push(("bus-ligne".to_owned(), at, 0.6, 0.55, 30.0));
                 views.push(("lignes-de-haut".to_owned(), at, 0.4, 1.2, 520.0));
             }
+            // Taxis et cars (règles 16) : une station, la gare routière.
+            let stand = (0..transit.stops().len()).rfind(|i| transit.stops()[*i].kind == sim_core::transit::StopKind::Taxi);
+            if let Some(place) = stand.and_then(|i| transit.place(i)) {
+                views.push(("station-taxis".to_owned(), ground(place.curb.x.to_f32(), place.curb.y.to_f32()), 2.6, 0.75, 24.0));
+            }
+            if let Some(i) = world.services().iter().position(|s| s.kind == sim_core::ServiceKind::BusStation) {
+                if let Some((_, face)) = world.service_road(i) {
+                    views.push(("gare-routiere".to_owned(), ground(face.x.to_f32(), face.y.to_f32()), 2.6, 0.5, 70.0));
+                }
+            }
         }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
@@ -2967,6 +2979,11 @@ impl Tour {
         // Test graphique : une vue sur deux (une minute environ).
         if bench_mode() {
             views = views.into_iter().step_by(2).collect();
+        }
+        // `CITYMAYOR_VIEWS=a,b` : seulement ces vues (vérifications ciblées).
+        if let Some(only) = std::env::var_os("CITYMAYOR_VIEWS") {
+            let only = only.to_string_lossy().into_owned();
+            views.retain(|v| only.split(',').any(|n| n == v.0));
         }
         Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views, times: Vec::new() }
     }

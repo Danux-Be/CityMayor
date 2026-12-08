@@ -210,6 +210,9 @@ feature-power-lines = Power lines
 feature-dams = Dams
 feature-bus-lines = Bus stops and lines
 upgrade-articulated-buses = Articulated buses
+feature-taxi-stands = Taxi stands
+feature-coach-lines = Intercity coaches
+upgrade-taxi-dispatch = Taxi dispatch: pick-up anywhere
 
 overlay-transit = Public transport
 
@@ -217,6 +220,10 @@ line-state-running = Running
 line-state-no-buses = No bus available: build a bus depot
 line-state-stop-off-road = A stop has lost its street
 line-state-unreachable = No route between two stops
+coach-state-running = Running
+coach-state-off = No departure
+coach-state-no-road = The station has lost its street
+coach-state-no-exit = No road to the outside: link it to a highway or the map edge
 
 event-upgrade-developed = { $name } unlocked ({ $points } development points)
 event-bus-stop-built = Bus stop built ({ $cost })
@@ -228,3 +235,6 @@ event-bus-stop-removed = { $lines ->
 event-line-created = New bus line opened
 event-line-changed = Bus line updated
 event-line-removed = Bus line removed
+event-taxi-stand-built = Taxi stand built ({ $cost })
+event-taxi-fare-changed = Taxi fare set to { $fare } / km
+event-coaches-changed = Coach timetable updated

@@ -108,10 +108,14 @@ pub enum Feature {
     Dams,
     /// Arrêts et lignes de bus (règles 15 et plus), avec le dépôt.
     BusLines,
+    /// Stations de taxis (règles 16 et plus), avec le dépôt de taxis.
+    TaxiStands,
+    /// Cars interurbains des gares routières (règles 16 et plus).
+    CoachLines,
 }
 
 impl Feature {
-    pub const ALL: [Self; 6] = [Self::Land, Self::Taxes, Self::Roundabouts, Self::PowerLines, Self::Dams, Self::BusLines];
+    pub const ALL: [Self; 8] = [Self::Land, Self::Taxes, Self::Roundabouts, Self::PowerLines, Self::Dams, Self::BusLines, Self::TaxiStands, Self::CoachLines];
 
     /// Palier qui la débloque.
     #[must_use]
@@ -121,6 +125,8 @@ impl Feature {
             Self::Taxes | Self::Roundabouts => 2,
             Self::PowerLines => 3,
             Self::BusLines => ServiceKind::BusDepot.milestone(),
+            Self::TaxiStands => ServiceKind::TaxiDepot.milestone(),
+            Self::CoachLines => ServiceKind::BusStation.milestone(),
             Self::Dams => 6,
         }
     }
@@ -134,6 +140,8 @@ impl Feature {
             Self::PowerLines => "feature-power-lines",
             Self::Dams => "feature-dams",
             Self::BusLines => "feature-bus-lines",
+            Self::TaxiStands => "feature-taxi-stands",
+            Self::CoachLines => "feature-coach-lines",
         }
     }
 }
@@ -280,16 +288,20 @@ impl ServiceKind {
 pub enum Upgrade {
     /// Bus articulés : plus de places par bus, un peu plus d'entretien.
     ArticulatedBuses,
+    /// Centrale des taxis (règles 16 et plus) : prise en charge partout près
+    /// d'un dépôt, sans station.
+    TaxiDispatch,
 }
 
 impl Upgrade {
-    pub const ALL: [Self; 1] = [Self::ArticulatedBuses];
+    pub const ALL: [Self; 2] = [Self::ArticulatedBuses, Self::TaxiDispatch];
 
     /// Nom stable (sauvegardes).
     #[must_use]
     pub const fn slug(self) -> &'static str {
         match self {
             Self::ArticulatedBuses => "articulated_buses",
+            Self::TaxiDispatch => "taxi_dispatch",
         }
     }
 
@@ -302,6 +314,7 @@ impl Upgrade {
     pub const fn message_key(self) -> &'static str {
         match self {
             Self::ArticulatedBuses => "upgrade-articulated-buses",
+            Self::TaxiDispatch => "upgrade-taxi-dispatch",
         }
     }
 
@@ -310,6 +323,7 @@ impl Upgrade {
     pub const fn service(self) -> ServiceKind {
         match self {
             Self::ArticulatedBuses => ServiceKind::BusDepot,
+            Self::TaxiDispatch => ServiceKind::TaxiDepot,
         }
     }
 
@@ -318,6 +332,7 @@ impl Upgrade {
     pub const fn milestone(self) -> u8 {
         match self {
             Self::ArticulatedBuses => 6,
+            Self::TaxiDispatch => 7,
         }
     }
 
@@ -325,7 +340,7 @@ impl Upgrade {
     #[must_use]
     pub const fn cost(self) -> u32 {
         match self {
-            Self::ArticulatedBuses => 2,
+            Self::ArticulatedBuses | Self::TaxiDispatch => 2,
         }
     }
 
@@ -392,6 +407,10 @@ pub fn unlocks_under(milestone: u8, rules: u32) -> Unlocks {
     if rules < crate::TRANSIT_RULES {
         u.features.retain(|f| *f != Feature::BusLines);
         u.upgrades.clear();
+    }
+    if rules < crate::TAXI_RULES {
+        u.features.retain(|f| !matches!(f, Feature::TaxiStands | Feature::CoachLines));
+        u.upgrades.retain(|g| *g != Upgrade::TaxiDispatch);
     }
     u
 }

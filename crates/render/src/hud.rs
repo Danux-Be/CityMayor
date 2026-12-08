@@ -103,6 +103,7 @@ impl Plugin for HudPlugin {
         match std::env::var("CITYMAYOR_TOOL").as_deref() {
             Ok("bus-line") => tools.controller.set_tool(Tool::BusLine),
             Ok("bus-stop") => tools.controller.set_tool(Tool::BusStop),
+            Ok("taxi-stand") => tools.controller.set_tool(Tool::TaxiStand),
             _ => {}
         }
         // `CITYMAYOR_PANEL=progression` : panneau des paliers ouvert.
@@ -251,6 +252,21 @@ enum LineChange {
 /// Boutons de réglage d'une ligne, dans sa fiche.
 #[derive(Component)]
 struct LineControls;
+
+/// Réglages des taxis (fiche d'un dépôt de taxis) et des cars (fiche d'une
+/// gare routière).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaxiChange {
+    Fare(i8),
+    Departures(i8),
+    CoachFare(i8),
+}
+
+#[derive(Component)]
+struct TaxiControls;
+
+#[derive(Component)]
+struct CoachControls;
 
 /// Bloc des paliers dans la barre du haut (caché sans paliers).
 #[derive(Component)]
@@ -446,6 +462,8 @@ enum Action {
     /// Ligne suivante (+1) ou précédente (−1) du panneau.
     LineStep(i8),
     Line(LineChange),
+    TaxiStandTool,
+    Taxi(TaxiChange),
 }
 
 #[derive(Component)]
@@ -793,6 +811,10 @@ fn setup_hud(
         let cost = text::money(&texts, sim_core::transit::STOP_COST_CENTS);
         spawn_button(p, &hud_font, texts.format("tool-bus-stop", &[("cost", Arg::from(cost))]), Action::BusStopTool, 0.0);
         spawn_button(p, &hud_font, t("tool-bus-line"), Action::BusLineTool, 0.0);
+        if sim.world.taxis_on() {
+            let cost = text::money(&texts, sim_core::transit::STAND_COST_CENTS);
+            spawn_button(p, &hud_font, texts.format("tool-taxi-stand", &[("cost", Arg::from(cost))]), Action::TaxiStandTool, 0.0);
+        }
         spawn_button(p, &hud_font, t("tool-lines"), Action::ToggleLines, 0.0);
     });
     sub(&mut commands, Category::Zoning, &|p| {
@@ -964,6 +986,35 @@ fn setup_hud(
                     spawn_button(row, &hud_font, t(key), Action::Line(change), 0.0);
                 }
             });
+        for (taxi, buttons) in [
+            (true, [("taxi-fare-less", TaxiChange::Fare(-1)), ("taxi-fare-more", TaxiChange::Fare(1))].as_slice()),
+            (
+                false,
+                [
+                    ("coach-departures-less", TaxiChange::Departures(-1)),
+                    ("coach-departures-more", TaxiChange::Departures(1)),
+                    ("coach-fare-less", TaxiChange::CoachFare(-1)),
+                    ("coach-fare-more", TaxiChange::CoachFare(1)),
+                ]
+                .as_slice(),
+            ),
+        ] {
+            let node = Node {
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(6.0),
+                row_gap: Val::Px(6.0),
+                margin: UiRect::top(Val::Px(8.0)),
+                display: Display::None,
+                ..default()
+            };
+            let mut row = if taxi { panel.spawn((TaxiControls, node)) } else { panel.spawn((CoachControls, node)) };
+            row.with_children(|row| {
+                for (key, change) in buttons {
+                    spawn_button(row, &hud_font, t(key), Action::Taxi(*change), 0.0);
+                }
+            });
+        }
     });
     spawn_panel(&mut commands, &hud_font, PanelKind::Lines, |panel| {
         panel.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), margin: UiRect::top(Val::Px(8.0)), ..default() }).with_children(
@@ -1029,8 +1080,14 @@ fn setup_hud(
                 for group in ServiceGroup::ALL {
                     let nodes: Vec<ServiceKind> = ServiceKind::ALL.iter().copied().filter(|k| k.group() == group && k.node().is_some()).collect();
                     // Améliorations (règles 15 et plus) : dans la ligne de leur service.
-                    let upgrades: Vec<sim_core::progression::Upgrade> =
-                        sim_core::progression::Upgrade::ALL.into_iter().filter(|u| u.service().group() == group && sim.world.transit_on()).collect();
+                    let upgrades: Vec<sim_core::progression::Upgrade> = sim_core::progression::Upgrade::ALL
+                        .into_iter()
+                        .filter(|u| {
+                            u.service().group() == group
+                                && sim.world.transit_on()
+                                && (*u != sim_core::progression::Upgrade::TaxiDispatch || sim.world.taxis_on())
+                        })
+                        .collect();
                     if nodes.is_empty() && upgrades.is_empty() {
                         continue;
                     }
@@ -1319,9 +1376,10 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Upgrade(upgrade) => sim.world.progression().is_some_and(|p| p.upgraded(upgrade)),
         Action::BusStopTool => tools.controller.tool == Tool::BusStop,
         Action::BusLineTool => tools.controller.tool == Tool::BusLine,
+        Action::TaxiStandTool => tools.controller.tool == Tool::TaxiStand,
         Action::ToggleLines => tools.lines_open,
         Action::Line(LineChange::Articulated) => transit::articulated(tools, &sim.world),
-        Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert | Action::LineStep(_) | Action::Line(_) => false,
+        Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert | Action::LineStep(_) | Action::Line(_) | Action::Taxi(_) => false,
     }
 }
 
@@ -1432,6 +1490,12 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         }
         Action::BusStopTool => tools.controller.set_tool(Tool::BusStop),
         Action::BusLineTool => tools.controller.set_tool(Tool::BusLine),
+        Action::TaxiStandTool => tools.controller.set_tool(Tool::TaxiStand),
+        Action::Taxi(change) => {
+            if let Some(command) = transit::taxi_command(tools, &sim.world, change) {
+                sim.world.queue(command);
+            }
+        }
         Action::LineStep(delta) => transit::step_line(tools, &sim.world, delta),
         Action::Line(change) => {
             if let Some(command) = transit::line_command(tools, &sim.world, change) {
@@ -1486,6 +1550,8 @@ fn action_milestone(action: Action) -> Option<u8> {
         Action::Category(Category::Dam) => Feature::Dams.milestone(),
         Action::Category(Category::PowerLine) => Feature::PowerLines.milestone(),
         Action::Category(Category::Transport) | Action::BusStopTool | Action::BusLineTool => Feature::BusLines.milestone(),
+        Action::TaxiStandTool | Action::Taxi(TaxiChange::Fare(_)) => Feature::TaxiStands.milestone(),
+        Action::Taxi(_) => Feature::CoachLines.milestone(),
         Action::Tax(..) => Feature::Taxes.milestone(),
         _ => return None,
     })
@@ -1858,6 +1924,18 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                         .into_iter()
                         .flatten(),
                 )
+                .chain(
+                    world
+                        .taxis_on()
+                        .then(|| {
+                            [
+                                (texts.text("budget-taxi-fares"), signed(estimate.taxi_fares_cents)),
+                                (texts.text("budget-coach-fares"), signed(estimate.coach_fares_cents)),
+                            ]
+                        })
+                        .into_iter()
+                        .flatten(),
+                )
                 .chain([
                     (texts.text("budget-works"), signed(-estimate.works_cents)),
                     (texts.text("budget-net"), signed(estimate.net_cents())),
@@ -2159,6 +2237,11 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
     if ground > 0 {
         rows.push((texts.text("info-ground-emission"), texts.format("info-ground-value", &[("percent", Arg::from(f64::from(ground) / 10.0))])));
     }
+    match kind {
+        ServiceKind::TaxiDepot => rows.extend(transit::taxi_rows(world, texts)),
+        ServiceKind::BusStation => rows.extend(transit::coach_rows(world, id, texts)),
+        _ => {}
+    }
     Some((texts.text(kind.message_key()), rows))
 }
 
@@ -2205,6 +2288,8 @@ fn alerts_content(tools: &Tools, board: &AlertBoard, world: &World, texts: &Text
                 AlertKind::Deficit { net_cents } => text::money(texts, net_cents),
                 AlertKind::LinesDown { count } => count.to_string(),
                 AlertKind::LinesFull { refused } => texts.format("alert-refused-value", &[("riders", Arg::from(text::number(texts, i64::from(refused))))]),
+                AlertKind::TaxisShort { refused } => texts.format("alert-taxis-value", &[("riders", Arg::from(text::number(texts, i64::from(refused))))]),
+                AlertKind::CoachesNoExit { count } => count.to_string(),
             };
             (texts.text(a.message_key()), value)
         })
@@ -2417,6 +2502,13 @@ fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMu
             match panel.as_str() {
                 "lines" => tools.selected = t.lines().first().map(|l| Selected::BusLine(l.id)),
                 "stop" => tools.selected = t.stops().first().map(|s| Selected::BusStop(s.id)),
+                "stand" => {
+                    tools.selected = t.stops().iter().find(|s| s.kind == sim_core::transit::StopKind::Taxi).map(|s| Selected::BusStop(s.id));
+                }
+                "taxis" | "coaches" => {
+                    let kind = if panel == "taxis" { ServiceKind::TaxiDepot } else { ServiceKind::BusStation };
+                    tools.selected = world.services().iter().find(|s| s.kind == kind).map(|s| Selected::Service(s.id));
+                }
                 _ => {}
             }
         }
@@ -3239,7 +3331,7 @@ fn update_ghost(
             fill_flat(&mut data);
             (data, materials.terrain.clone())
         }
-        Some(Ghost::BusStop { plan }) => {
+        Some(Ghost::BusStop { plan } | Ghost::TaxiStand { plan }) => {
             let mut data = urban::UrbanMesh::default();
             transit::all_stops(world, &mut data);
             if let Ok(place) = plan {
@@ -3431,6 +3523,19 @@ fn update_tooltip(
                     &[
                         ("cost", Arg::from(text::money(&texts, sim_core::transit::STOP_COST_CENTS))),
                         ("upkeep", Arg::from(text::money(&texts, sim_core::transit::STOP_UPKEEP_CENTS))),
+                    ],
+                );
+                (format!("{details}\n{hint}"), false)
+            }
+            Err(error) => (texts.text(error.message_key()), true),
+        },
+        Some(Ghost::TaxiStand { plan }) => match plan {
+            Ok(_) => {
+                let details = texts.format(
+                    "taxi-stand-details",
+                    &[
+                        ("cost", Arg::from(text::money(&texts, sim_core::transit::STAND_COST_CENTS))),
+                        ("upkeep", Arg::from(text::money(&texts, sim_core::transit::STAND_UPKEEP_CENTS))),
                     ],
                 );
                 (format!("{details}\n{hint}"), false)
@@ -3744,7 +3849,7 @@ fn update_line_ribbons(
     let shown = tools.open == Some(Category::Transport)
         || tools.lines_open
         || focus.is_some()
-        || matches!(tools.controller.tool, Tool::BusStop | Tool::BusLine)
+        || matches!(tools.controller.tool, Tool::BusStop | Tool::BusLine | Tool::TaxiStand)
         || tools.overlay == Some(Overlay::Transit);
     let wanted = if shown { Visibility::Visible } else { Visibility::Hidden };
     if *visibility != wanted {
@@ -3761,13 +3866,26 @@ fn update_line_ribbons(
 }
 
 /// Boutons de réglage : seulement dans la fiche d'une ligne de bus.
-fn update_line_controls(tools: Res<Tools>, mut controls: Query<&mut Node, With<LineControls>>) {
-    let display = if matches!(tools.selected, Some(Selected::BusLine(_))) { Display::Flex } else { Display::None };
-    for mut node in &mut controls {
+#[allow(clippy::type_complexity)]
+fn update_line_controls(
+    tools: Res<Tools>,
+    sim: Res<Sim>,
+    mut lines: Query<&mut Node, (With<LineControls>, Without<TaxiControls>, Without<CoachControls>)>,
+    mut taxis: Query<&mut Node, (With<TaxiControls>, Without<LineControls>, Without<CoachControls>)>,
+    mut coaches: Query<&mut Node, (With<CoachControls>, Without<LineControls>, Without<TaxiControls>)>,
+) {
+    let flex = |on: bool| if on { Display::Flex } else { Display::None };
+    let show = |node: &mut Node, display: Display| {
         if node.display != display {
             node.display = display;
         }
-    }
+    };
+    let line = flex(matches!(tools.selected, Some(Selected::BusLine(_))));
+    let taxi = flex(transit::taxi_depot_selected(&tools, &sim.world));
+    let coach = flex(transit::station_selected(&tools, &sim.world));
+    lines.iter_mut().for_each(|mut n| show(&mut n, line));
+    taxis.iter_mut().for_each(|mut n| show(&mut n, taxi));
+    coaches.iter_mut().for_each(|mut n| show(&mut n, coach));
 }
 
 /// Déblocages d'un palier, ou « plus de permis » s'il n'y a rien d'autre.

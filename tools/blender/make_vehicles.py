@@ -57,7 +57,12 @@ SPECS = [
     ("bus_scolaire", "school_bus", 11.0, False),
     ("bus", "citybus", 12.0, False),
     ("voirie", "rdservtruck", 7.6, False),
+    # Autocar (cars interurbains) : le bus urbain, caisse rehaussée (plancher
+    # haut, soutes) et toute la peinture reprise par le jeu.
+    ("autocar", "citybus", 12.6, None),
 ]
+# Autocar : au-dessus de cette hauteur (m), la caisse est étirée.
+COACH_SILL_M, COACH_RAISE = 0.75, 1.17
 # (triangles de la caisse, triangles d'une roue)
 LODS = [(4000, 300), (1700, 80), (620, 24)]
 # Étiquettes de sommets : 0 carrosserie, 1.. roues, et pour le camion la caisse
@@ -425,6 +430,11 @@ def build(name, root_name, length, paint):
         for v in vs:
             v[wheel_tag] = n + 1
     print(name, "roues:", [tuple(round(x, 2) for x in h) for h in hubs])
+    if name == "autocar":
+        # Plancher haut : la caisse monte, les roues restent au sol.
+        for v in bm.verts:
+            if not v[wheel_tag] and v.co.z > COACH_SILL_M:
+                v.co.z = COACH_SILL_M + (v.co.z - COACH_SILL_M) * COACH_RAISE
 
     if name not in ("camion", "fourgon"):
         # Verres de phares sombres : on les retire, l'optique est dessous.

@@ -3,7 +3,12 @@
 
 use city_ui::Arg;
 use city_ui::text;
-use sim_core::transit::{FARE_STEP_CENTS, LineState, MAX_FARE_CENTS, MAX_LINE_BUSES};
+use sim_core::ServiceKind;
+use sim_core::coach::{COACH_FARE_STEP_CENTS, CoachSettings, CoachState, MAX_COACH_DEPARTURES, MAX_COACH_FARE_CENTS};
+use sim_core::transit::{
+    DISPATCH_REACH_M, FARE_STEP_CENTS, LineState, MAX_FARE_CENTS, MAX_LINE_BUSES, MAX_TAXI_KM_CENTS, STAND_UPKEEP_CENTS, StopKind, TAXI_BASE_CENTS,
+    TAXI_KM_STEP_CENTS,
+};
 use sim_core::{Command, LineSettings, World};
 
 use super::{Selected, Tools};
@@ -39,7 +44,35 @@ pub(super) fn lines_content(tools: &Tools, world: &World, texts: &Texts) -> Card
     if transit.lines().is_empty() {
         rows.push((texts.text("lines-none"), String::new()));
     }
-    for (i, line) in transit.lines().iter().enumerate().take(super::PANEL_ROWS - rows.len()) {
+    if transit.taxis_on() {
+        // Taxis et cars (règles 16 et plus) : une ligne chacun.
+        let (rides, _) = traffic.taxi_trips();
+        let taxis = if transit.taxi_fleet() == 0 {
+            texts.text("lines-taxis-none")
+        } else {
+            texts.format(
+                "lines-taxis-row",
+                &[
+                    ("rides", Arg::from(text::number(texts, i64::from(rides)))),
+                    ("busy", Arg::from(traffic.busy_taxis())),
+                    ("fleet", Arg::from(transit.taxi_fleet())),
+                ],
+            )
+        };
+        rows.push((texts.text("lines-taxis"), taxis));
+        let flows = world.coach_flows();
+        if !transit.coaches().status().is_empty() {
+            let travellers: u32 = flows.iter().map(|f| f.outbound + f.visitors).sum();
+            rows.push((
+                texts.text("lines-coaches"),
+                texts.format(
+                    "lines-coaches-row",
+                    &[("travellers", Arg::from(text::number(texts, i64::from(travellers)))), ("stations", Arg::from(transit.coaches().status().len()))],
+                ),
+            ));
+        }
+    }
+    for (i, line) in transit.lines().iter().enumerate().take(super::PANEL_ROWS.saturating_sub(rows.len())) {
         let status = transit.status(i);
         let value = match status {
             Some(s) if s.state == LineState::Running => texts.format(
@@ -105,10 +138,22 @@ pub(super) fn line_card(world: &World, id: u32, texts: &Texts) -> Card {
     Some((line_name(texts, line.number), rows))
 }
 
-/// Fiche d'un arrêt de bus.
+/// Fiche d'un arrêt de bus ou d'une station de taxis.
 pub(super) fn stop_card(world: &World, id: u32, texts: &Texts) -> Card {
     let transit = world.transit()?;
     let index = transit.stop_index(id)?;
+    if transit.stops()[index].kind == StopKind::Taxi {
+        let state = if transit.place(index).is_some() { texts.text("stop-in-service") } else { texts.text(LineState::StopOffRoad.message_key()) };
+        let (rides, _) = world.traffic().stop_use(index);
+        return Some((
+            texts.text("info-taxi-stand"),
+            vec![
+                (texts.text("info-status"), state),
+                (texts.text("info-stand-boarding"), text::number(texts, i64::from(rides))),
+                (texts.text("info-upkeep"), texts.format("info-per-month", &[("value", Arg::from(text::money(texts, STAND_UPKEEP_CENTS)))])),
+            ],
+        ));
+    }
     let lines: Vec<String> = transit.lines_at(id).into_iter().map(|i| transit.lines()[i].number.to_string()).collect();
     let (boarding, alighting) = world.traffic().stop_use(index);
     let state = if transit.place(index).is_some() { texts.text("stop-in-service") } else { texts.text(LineState::StopOffRoad.message_key()) };
@@ -216,6 +261,102 @@ pub(super) fn all_stops(world: &World, data: &mut urban::UrbanMesh) {
     for stop in transit.stops() {
         if let Some(at) = stop_spot(world, stop.id) {
             disc(world, at, 2.6, [0.85, 0.88, 0.95, 0.55], data);
+        }
+    }
+}
+
+/// Lignes de la fiche d'un dépôt de taxis : flotte, courses, prix.
+pub(super) fn taxi_rows(world: &World, texts: &Texts) -> Vec<(String, String)> {
+    let Some(transit) = world.transit().filter(|t| t.taxis_on()) else { return Vec::new() };
+    let traffic = world.traffic();
+    let (rides, refused) = traffic.taxi_trips();
+    let mut rows = vec![
+        (
+            texts.text("info-taxi-fleet"),
+            texts.format(
+                "info-taxi-fleet-value",
+                &[("busy", Arg::from(traffic.busy_taxis().min(transit.taxi_fleet()))), ("fleet", Arg::from(transit.taxi_fleet()))],
+            ),
+        ),
+        (texts.text("info-taxi-rides"), text::number(texts, i64::from(rides))),
+    ];
+    if refused > 0 {
+        rows.push((texts.text("info-taxi-refused"), text::number(texts, i64::from(refused))));
+    }
+    let km = transit.taxi_km_cents();
+    rows.push((
+        texts.text("info-taxi-fare"),
+        texts.format("taxi-fare-value", &[("base", Arg::from(fare(texts, TAXI_BASE_CENTS as u16))), ("km", Arg::from(fare(texts, km)))]),
+    ));
+    let pickup =
+        if transit.dispatch() { texts.format("taxi-dispatch-on", &[("km", Arg::from(DISPATCH_REACH_M / 1000))]) } else { texts.text("taxi-dispatch-off") };
+    rows.push((texts.text("info-taxi-dispatch"), pickup));
+    rows
+}
+
+/// Lignes de la fiche d'une gare routière : cars vers l'extérieur.
+pub(super) fn coach_rows(world: &World, station: u32, texts: &Texts) -> Vec<(String, String)> {
+    let Some(transit) = world.transit().filter(|t| t.taxis_on()) else { return Vec::new() };
+    let coaches = transit.coaches();
+    let settings = coaches.settings(station);
+    let mut rows = Vec::new();
+    if let Some(status) = coaches.status_of(station) {
+        rows.push((texts.text("info-status"), texts.text(status.state.message_key())));
+        if status.state == CoachState::Running {
+            let km = format!("{:.1}", status.length_m.to_f32() / 1000.0);
+            rows.push((
+                texts.text("info-coach-route"),
+                format!(
+                    "{} · {}",
+                    texts.format("unit-kilometers", &[("value", Arg::from(km))]),
+                    texts.format("unit-minutes", &[("value", Arg::from(minutes(status.one_way_ms)))])
+                ),
+            ));
+            rows.push((texts.text("info-coach-coaches"), status.coaches.to_string()));
+            rows.push((texts.text("info-coach-seats"), text::number(texts, i64::from(status.seats_per_day))));
+        }
+    }
+    rows.push((texts.text("info-coach-departures"), texts.format("coach-departures-value", &[("departures", Arg::from(settings.departures))])));
+    if let Some(flow) = world.coach_flows().into_iter().find(|f| f.station == station) {
+        rows.push((texts.text("info-coach-outbound"), text::number(texts, i64::from(flow.outbound))));
+        rows.push((texts.text("info-coach-visitors"), text::number(texts, i64::from(flow.visitors))));
+    }
+    rows.push((texts.text("info-coach-fare"), fare(texts, settings.fare_cents)));
+    rows
+}
+
+/// Service inspecté, s'il est de cette sorte.
+fn selected_service(tools: &Tools, world: &World, kind: ServiceKind) -> Option<u32> {
+    let Some(Selected::Service(id)) = tools.selected else { return None };
+    world.services().iter().any(|s| s.id == id && s.kind == kind).then_some(id)
+}
+
+/// Le service inspecté est-il un dépôt de taxis (ou une gare routière) dont
+/// les réglages comptent ?
+pub(super) fn taxi_depot_selected(tools: &Tools, world: &World) -> bool {
+    world.taxis_on() && selected_service(tools, world, ServiceKind::TaxiDepot).is_some()
+}
+
+pub(super) fn station_selected(tools: &Tools, world: &World) -> bool {
+    world.taxis_on() && selected_service(tools, world, ServiceKind::BusStation).is_some()
+}
+
+/// Bouton de réglage des taxis ou des cars : la commande à envoyer.
+pub(super) fn taxi_command(tools: &Tools, world: &World, change: super::TaxiChange) -> Option<Command> {
+    use super::TaxiChange;
+    let transit = world.transit().filter(|t| t.taxis_on())?;
+    let step = |value: u16, delta: i8, by: u16, max: u16| (i32::from(value) + i32::from(delta) * i32::from(by)).clamp(0, i32::from(max)) as u16;
+    match change {
+        TaxiChange::Fare(d) => Some(Command::SetTaxiFare { km_cents: step(transit.taxi_km_cents(), d, TAXI_KM_STEP_CENTS, MAX_TAXI_KM_CENTS) }),
+        TaxiChange::Departures(d) | TaxiChange::CoachFare(d) => {
+            let station = selected_service(tools, world, ServiceKind::BusStation)?;
+            let mut s: CoachSettings = transit.coaches().settings(station);
+            if matches!(change, TaxiChange::Departures(_)) {
+                s.departures = step(u16::from(s.departures), d, 1, u16::from(MAX_COACH_DEPARTURES)) as u8;
+            } else {
+                s.fare_cents = step(s.fare_cents, d, COACH_FARE_STEP_CENTS, MAX_COACH_FARE_CENTS);
+            }
+            Some(Command::SetCoaches { station, departures: s.departures, fare_cents: s.fare_cents })
         }
     }
 }

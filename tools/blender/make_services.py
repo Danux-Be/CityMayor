@@ -998,13 +998,14 @@ def power_pylon():
     m.pipe((0, -2.5, 31), (0, 2.5, 31), 0.07, tint=STEEL, n=3, far=True)
 
 
-def bus_flag(m, x, y, z, size=0.62):
+def bus_flag(m, x, y, z, size=0.62, icon=None, frame=NAVY):
     """Plaque « bus » en drapeau au sommet d'un poteau, lisible des deux sens
     de la rue (faces selon ±X), pictogramme de la planche des services."""
-    u, v = (BUS % 4) / 4, (BUS // 4) / 4
+    icon = BUS if icon is None else icon
+    u, v = (icon % 4) / 4, (icon // 4) / 4
     e = 0.004
     y0, y1 = y + 0.08, y + 0.08 + size
-    m.box((x - 0.04, x + 0.04, y0 - 0.04, y1 + 0.04), z - 0.04, z + size + 0.04, PAINT, NAVY, far=False, bottom=True)
+    m.box((x - 0.04, x + 0.04, y0 - 0.04, y1 + 0.04), z - 0.04, z + size + 0.04, PAINT, frame, far=False, bottom=True)
     for s in (-1, 1):
         a, b = (y0, y1) if s > 0 else (y1, y0)
         m.face([(x + s * 0.045, a, z), (x + s * 0.045, b, z), (x + s * 0.045, b, z + size), (x + s * 0.045, a, z + size)],
@@ -1064,6 +1065,32 @@ def bus_stop_props():
     m.box((x0 + 0.3, x0 + 1.9, y0 - 0.33, y0 - 0.27), h - 0.25, h - 0.02, PAINT, NAVY, far=False, bottom=True)
     m.cyl(x1 + 0.9, 0.45, 0.05, -0.3, 3.0, PAINT, (0.32, 0.34, 0.37), 8, far=False)
     bus_flag(m, x1 + 0.9, 0.45, 2.3)
+
+    # Station de taxis : mât à plaque « voiture » jaune et lanterne TAXI,
+    # banc, et l'emplacement des taxis peint en jaune sur la chaussée
+    # (Y < 0 ; la chaussée est 0,15 m sous le trottoir, sa peinture 3 cm
+    # au-dessus : le marquage la dépasse), en amont du mât.
+    m = Service("stop.taxi_stand")
+    cat.MODELS.append(m)
+    yellow, dark = (0.98, 0.78, 0.1), (0.12, 0.12, 0.13)
+    m.cyl(0, 0.45, 0.05, -0.3, 3.2, PAINT, (0.32, 0.34, 0.37), 8, far=False)
+    bus_flag(m, 0, 0.45, 2.2, icon=CAR, frame=yellow)
+    # Lanterne « TAXI » au sommet : boîte jaune, bandeau sombre.
+    m.box((-0.28, 0.28, 0.35, 0.55), 3.2, 3.42, SIGNS, yellow, far=False, bottom=True)
+    m.box((-0.29, 0.29, 0.34, 0.56), 3.26, 3.32, PAINT, dark, far=False)
+    # Banc et poubelle.
+    m.box((-2.6, -1.0, 1.05, 1.45), 0.42, 0.48, CEDAR, (0.8, 0.62, 0.45), far=False)
+    for px in (-2.4, -1.2):
+        m.box((px - 0.04, px + 0.04, 1.1, 1.4), 0.0, 0.42, PAINT, (0.22, 0.24, 0.27), far=False)
+    m.cyl(0.6, 0.7, 0.2, 0.0, 0.85, PAINT, (0.18, 0.36, 0.26), 10, far=False)
+    # Emplacement : cadre jaune, croix de Saint-André en pointillé.
+    road, mark = -0.12, -0.095
+    x0, x1, y0, y1, w = -9.5, 1.5, -2.45, -0.25, 0.12
+    for a, b, c, d in ((x0, x1, y0, y0 + w), (x0, x1, y1 - w, y1), (x0, x0 + w, y0, y1), (x1 - w, x1, y0, y1)):
+        m.box((a, b, c, d), road, mark, PAINT, yellow, far=False)
+    for k in range(7):
+        xa = x0 + 0.6 + k * 1.5
+        m.box((xa, xa + 0.7, y0 + 0.9, y0 + 0.9 + w), road, mark, PAINT, yellow, far=False)
 
 
 # --------------------------------------------------------------- eau

@@ -175,6 +175,11 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         SimEvent::LineCreated { .. } => loc.text("event-line-created"),
         SimEvent::LineChanged { .. } => loc.text("event-line-changed"),
         SimEvent::LineRemoved => loc.text("event-line-removed"),
+        SimEvent::TaxiStandBuilt { cost_cents, .. } => loc.format("event-taxi-stand-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::TaxiFareChanged { km_cents } => {
+            loc.format("event-taxi-fare-changed", &[("fare", Arg::from(format!("${}.{:02}", km_cents / 100, km_cents % 100)))])
+        }
+        SimEvent::CoachesChanged { .. } => loc.text("event-coaches-changed"),
         #[allow(unreachable_patterns)]
         _ => return None,
     })
@@ -215,7 +220,9 @@ mod tests {
         keys.extend(sim_core::progression::Upgrade::ALL.iter().map(|u| u.message_key()));
         keys.extend(sim_core::TransitError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::LineState::ALL.iter().map(|s| s.message_key()));
-        keys.extend(["alert-lines-down", "alert-lines-full"]);
+        keys.extend(["alert-lines-down", "alert-lines-full", "alert-taxis-short", "alert-coaches-no-exit"]);
+        keys.extend(sim_core::coach::CoachState::ALL.iter().map(|s| s.message_key()));
+        keys.extend(["event-taxi-stand-built", "event-taxi-fare-changed", "event-coaches-changed"]);
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));
@@ -235,6 +242,7 @@ mod tests {
             Tool::Service(sim_core::ServiceKind::Hospital),
             Tool::BusStop,
             Tool::BusLine,
+            Tool::TaxiStand,
             Tool::Paint { surface: None, radius_m: 16 },
             Tool::Terrain { kind: sim_core::BrushKind::Raise, radius_m: 32, strength: 1 },
             Tool::Terrain { kind: sim_core::BrushKind::Level, radius_m: 32, strength: 1 },

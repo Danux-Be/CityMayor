@@ -131,6 +131,10 @@ pub enum AlertKind {
     LinesDown { count: u32 },
     /// Lignes pleines : des voyageurs restent sur le quai (par heure).
     LinesFull { refused: u32 },
+    /// Courses de taxi refusées faute de taxis libres (règles 16 et plus).
+    TaxisShort { refused: u32 },
+    /// Gares routières dont les cars ne trouvent pas de sortie.
+    CoachesNoExit { count: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +162,8 @@ impl Alert {
             AlertKind::Deficit { .. } => "alert-deficit",
             AlertKind::LinesDown { .. } => "alert-lines-down",
             AlertKind::LinesFull { .. } => "alert-lines-full",
+            AlertKind::TaxisShort { .. } => "alert-taxis-short",
+            AlertKind::CoachesNoExit { .. } => "alert-coaches-no-exit",
         }
     }
 }
@@ -304,6 +310,21 @@ impl World {
             let refused: u32 = (0..transit.lines().len()).map(|i| self.traffic().line_riders(i).1).sum();
             if refused > 0 {
                 alerts.push(general(AlertKind::LinesFull { refused }));
+            }
+            if transit.taxis_on() {
+                let (_, refused) = self.traffic().taxi_trips();
+                if refused > 0 {
+                    alerts.push(general(AlertKind::TaxisShort { refused }));
+                }
+                let lost = transit
+                    .coaches()
+                    .status()
+                    .iter()
+                    .filter(|s| matches!(s.state, crate::coach::CoachState::NoExit | crate::coach::CoachState::NoRoad))
+                    .count();
+                if lost > 0 {
+                    alerts.push(general(AlertKind::CoachesNoExit { count: lost as u32 }));
+                }
             }
         }
         for p in Problem::ALL {

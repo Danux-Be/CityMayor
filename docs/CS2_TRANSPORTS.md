@@ -228,6 +228,79 @@ rubans), `render/src/vehicles.rs` (bus), `render/src/pedestrians.rs`
   lignes de nuit ni d'horaires ; pas de correspondances (un voyageur prend
   une seule ligne) ; pas de voies réservées aux bus. Taxis et cars : T2.
 
+## Lot T2 : taxis et cars (fait, règles 16)
+
+Taxis en ville, cars vers l'extérieur. Code : `sim-core/src/transit.rs`
+(stations, flotte, tarif), `sim-core/src/coach.rs` (gares routières,
+sorties, voyageurs), `sim-core/src/traffic.rs` (choix du taxi),
+`render/src/vehicles.rs` (taxis hélés, cars), `render/src/hud/transit.rs`
+(fiches).
+
+- **Flotte de taxis** : chaque dépôt de taxis loge 25 taxis (entretien
+  1 500 $ par mois, plus 300 $ par taxi occupé à l'heure de pointe). Le
+  tarif est 3 $ de prise en charge plus un prix au km (1,50 $ par défaut,
+  0 à 6 $ par pas de 0,25 $, `Command::SetTaxiFare`, réglé depuis la
+  fiche du dépôt).
+- **Stations** (`Command::BuildTaxiStand`, 300 $, 10 $ par mois) : posées
+  comme un arrêt de bus (mêmes règles de place), elles n'acceptent pas les
+  lignes (« a taxi stand takes no bus line »). Un actif dont la parcelle de
+  départ est à 400 m d'une station la prend (1 min d'attente). Avec
+  l'amélioration **centrale de réservation** (`Upgrade::TaxiDispatch`,
+  palier 7, 2 points), un taxi vient le chercher partout à 3 km d'un dépôt
+  (4 min d'attente).
+- **Choix du taxi** : pour qui n'a pas pris le bus, le taxi est comparé à
+  la voiture (attente, trajet, course ramenée en temps : 0,3 s par
+  centime). La part va de 10 % (taxi 5 min plus rapide) à 0 (30 min plus
+  lent) : quelques pour cent des trajets. Chaque course occupe un taxi le
+  temps de l'aller, du retour et de 2 min de prise en charge ; la flotte
+  pleine renvoie les suivants dans leur voiture (alerte « taxis short »).
+  Les taxis chargent les routes. Les courses du mois (pointes du matin et
+  du soir) vont au budget.
+- **Gares routières** : chaque gare loge 6 cars de 50 places et relie la
+  ville à la **sortie** la plus proche (route qui touche le bord de la
+  carte ou bout d'autoroute en impasse), par le plus court chemin à
+  90 km/h au plus. Réglages (`Command::SetCoaches`, fiche de la gare) :
+  départs par heure (0 à 12, 2 par défaut, limités par les cars : aller,
+  retour et 15 min de pause) et billet (15 $ par défaut, 0 à 50 $ par pas
+  de 2,50 $). Sur 16 h de service, les places par jour bornent les
+  voyageurs : 6 ‰ des habitants partent, des **visiteurs** arrivent (3 ‰
+  des habitants et 20 ‰ des emplois de commerce), moins si le billet est
+  cher. Les visiteurs relèvent la demande commerciale (jusqu'à +12 %).
+  Entretien : 3 000 $ par car en service ; billets au budget. Sans sortie,
+  la gare est « no exit » (alerte). Les cars chargent les routes de leur
+  trajet.
+- **Progression** : stations et cars s'ouvrent avec le dépôt de taxis et
+  la gare routière (`Feature::TaxiStands`, `Feature::CoachLines`) ; la
+  centrale de réservation est un nœud de l'arbre.
+- **Règles 16** : tout ce qui précède. Sous les règles 15, ces commandes
+  sont refusées, les dépôts de taxis et gares routières ne font rien, et
+  les parties de bus se rejouent à l'identique (testé : démo et partie de
+  bus aux règles 15).
+- **Interface** : outil de station dans le menu Transports (fantôme, coût,
+  raison d'un refus) ; le panneau des lignes a une ligne Taxis (courses par
+  heure, taxis occupés) et une ligne Cars (voyageurs par jour, gares) ; la
+  fiche d'une station donne ses courses, celle du dépôt de taxis la flotte,
+  les courses, le tarif (boutons ±) et la prise en charge, celle de la
+  gare routière l'état, le trajet vers l'extérieur, les cars, les places,
+  les départs, partants et visiteurs, et le billet (boutons ±).
+- **Rendu** : station modélisée dans Blender (`stop.taxi_stand` : mât et
+  drapeau jaune à pictogramme, lanterne TAXI, banc, corbeille, marquage
+  jaune peint sur la chaussée) ; **autocar** de 12,6 m
+  (`tools/blender/make_vehicles.py`, caisse surélevée au-dessus des
+  soutes). Les taxis sont tirés des trajets : un voyageur qui attend à
+  une station monte dans le taxi qui s'y arrête ; les cars partent de la
+  gare vers la sortie et en reviennent, au rythme des départs.
+- **Démo** : un dépôt de taxis et une gare routière à l'est, deux stations
+  (avenue et rue ouest).
+- Captures : `CITYMAYOR_TRANSIT=1` (avec `station-taxis`,
+  `gare-routiere`), `CITYMAYOR_PANEL=stand|taxis|coaches`,
+  `CITYMAYOR_TOOL=taxi-stand`, et `CITYMAYOR_VIEWS=a,b` pour ne prendre que
+  certaines vues de la visite.
+- **Pas encore** : pas de taxis visibles en maraude sur appel (la
+  centrale compte les courses, les taxis dessinés partent des stations) ;
+  pas de vraie ligne de car vers une autre ville (les voyageurs sortent et
+  reviennent par la sortie) ; les arbres de rue n'évitent pas les arrêts.
+
 ## Points d'attention
 
 - **Coût par tick** : le choix du mode et la charge des lignes se calculent

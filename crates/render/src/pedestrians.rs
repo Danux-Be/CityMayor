@@ -1891,6 +1891,8 @@ pub struct Rider {
 pub struct OpenDoor {
     pub at: [f32; 2],
     pub line: u32,
+    /// Places : un bus prend tout le monde, un taxi un voyageur.
+    pub seats: u8,
 }
 
 /// Un arrêt vu par la foule : où se tenir, combien attendent, lignes.
@@ -1937,12 +1939,12 @@ impl CrowdView {
             let traffic = world.traffic();
             let mut stops = Vec::with_capacity(transit.stops().len());
             for (index, stop) in transit.stops().iter().enumerate() {
-                let lines: Vec<u32> = transit
-                    .lines_at(stop.id)
-                    .into_iter()
-                    .filter(|&i| transit.status(i).is_some_and(|s| s.running > 0))
-                    .map(|i| transit.lines()[i].id)
-                    .collect();
+                let lines: Vec<u32> = if stop.kind == sim_core::transit::StopKind::Taxi {
+                    // Station de taxis : ses taxis, s'il y en a.
+                    if transit.taxi_fleet() > 0 { vec![crate::vehicles::TAXI_DOOR | stop.id] } else { Vec::new() }
+                } else {
+                    transit.lines_at(stop.id).into_iter().filter(|&i| transit.status(i).is_some_and(|s| s.running > 0)).map(|i| transit.lines()[i].id).collect()
+                };
                 let Some(spot) = crate::transit::stop_spot(world, index) else { continue };
                 if lines.is_empty() {
                     continue;
@@ -1974,7 +1976,10 @@ impl CrowdView {
                 // La porte avant, au bord du trottoir.
                 let at = [e[0] + a[0] * (ahead - 1.5), e[1] + a[1] * (ahead - 1.5)];
                 let id = stop.id;
-                for (n, r) in self.riders.iter_mut().filter(|r| r.stop == id && r.door.is_none()).enumerate() {
+                // Un taxi : un seul voyageur (déjà en route vers la portière ?).
+                let going = self.riders.iter().filter(|r| r.stop == id && r.door.is_some()).count();
+                let seats = usize::from(door.seats).saturating_sub(if door.seats == u8::MAX { 0 } else { going });
+                for (n, r) in self.riders.iter_mut().filter(|r| r.stop == id && r.door.is_none()).take(seats).enumerate() {
                     r.door = Some(at);
                     r.delay = 0.3 + 0.9 * n as f32;
                 }
@@ -2188,11 +2193,16 @@ mod tests {
         let transit = world.transit().unwrap();
         let spots: Vec<_> = (0..transit.stops().len()).filter_map(|i| crate::transit::stop_spot(&world, i)).collect();
         let (dt, mut most) = (0.05, 0);
+        // Stations de taxis (règles 16) : on y attend aussi, un par taxi.
+        let stands: Vec<u32> = transit.stops().iter().filter(|s| s.kind == sim_core::transit::StopKind::Taxi).map(|s| s.id).collect();
+        let (mut at_stands, mut to_taxis) = (0, 0);
         for _ in 0..(420.0 / dt) as u32 {
             traffic.step(&world, 8.0, dt);
             let doors: Vec<OpenDoor> = traffic.vehicles().iter().filter_map(crate::vehicles::Vehicle::open_door).collect();
             crowd.step_riders(&world, 8.0, &doors, dt);
             most = most.max(crowd.riders().len());
+            at_stands = at_stands.max(crowd.riders().iter().filter(|r| stands.contains(&r.stop)).count());
+            to_taxis = to_taxis.max(crowd.riders().iter().filter(|r| stands.contains(&r.stop) && r.door.is_some()).count());
             for r in crowd.riders().iter().filter(|r| r.door.is_none()) {
                 // Sur le trottoir de son arrêt, à quelques pas du poteau.
                 let spot = spots.iter().zip(transit.stops()).find(|(_, s)| s.id == r.stop).unwrap().0;
@@ -2202,7 +2212,8 @@ mod tests {
                 assert!(out > 0.1 && out <= spot.sidewalk.max(1.0) + 0.3 && along.abs() < 4.0, "voyageur à {out} m du bord, {along} m le long");
             }
         }
-        eprintln!("{most} voyageurs au plus, {} montés", crowd.boarded);
+        eprintln!("{most} voyageurs au plus, {} montés ; {at_stands} aux stations de taxis, {to_taxis} vers un taxi", crowd.boarded);
+        assert!(!stands.is_empty() && at_stands > 0 && to_taxis > 0, "personne ne prend de taxi à sa station");
         assert!(most > 0 && most <= RIDERS_PER_STOP * transit.stops().len());
         assert!(crowd.boarded > 0, "personne n'est monté");
     }
@@ -2347,7 +2358,16 @@ mod tests {
             traffic.step_with(&world, hour, dt, crossings);
             crowd.step(&world, hour, dt);
             driven += traffic.vehicles().iter().map(crate::vehicles::Vehicle::speed).sum::<f32>() * dt;
-            let cars: Vec<_> = traffic.vehicles().iter().map(|v| (v.pose(traffic.network()), crate::vehicles::fleet()[v.model].length())).collect();
+            // Caisse autour du milieu des essieux : porte-à-faux avant et
+            // arrière (inégaux, un bus scolaire a l'arrière long).
+            let cars: Vec<_> = traffic
+                .vehicles()
+                .iter()
+                .map(|v| {
+                    let m = &crate::vehicles::fleet()[v.model];
+                    (v.pose(traffic.network()), m.wheelbase * 0.5 + m.front, m.wheelbase * 0.5 + m.rear)
+                })
+                .collect();
             for w in crowd.walkers() {
                 let Some(on) = &w.cross else { continue };
                 if on.waiting {
@@ -2367,13 +2387,13 @@ mod tests {
                     on_green += usize::from(green(traffic.clock()) && green(traffic.clock() - 2.0));
                 }
                 // Le piéton dans la caisse (élargie de 20 cm) d'une voiture.
-                for (pose, length) in &cars {
+                for (pose, ahead, behind) in &cars {
                     let d = pose.direction;
                     let rel = [p[0] - pose.position[0], p[2] - pose.position[2]];
                     let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-3);
                     let along = (rel[0] * d[0] + rel[1] * d[2]) / flat;
                     let side = (rel[0] * d[2] - rel[1] * d[0]).abs() / flat;
-                    hits += usize::from(along.abs() < length * 0.5 + 0.2 && side < 1.1 && pose.scale > 0.5);
+                    hits += usize::from(along < ahead + 0.2 && -along < behind + 0.2 && side < 1.1 && pose.scale > 0.5);
                 }
             }
         }
