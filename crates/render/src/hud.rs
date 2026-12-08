@@ -33,6 +33,8 @@ use crate::scene::RoadStrip;
 use crate::viewer::{OrbitCamera, Sim, Texts, urban_mesh_public};
 use crate::{contours, roads, urban};
 
+mod transit;
+
 /// Police de l'interface (Inter, OFL — `assets/fonts`).
 pub(crate) const FONT_TTF: &[u8] = include_bytes!("../assets/fonts/InterVariable.ttf");
 
@@ -78,6 +80,7 @@ impl Plugin for HudPlugin {
             "noise" => Some(Overlay::Noise),
             "pollution" | "air" => Some(Overlay::Pollution),
             "ground" => Some(Overlay::GroundPollution),
+            "transit" | "bus" => Some(Overlay::Transit),
             _ => None,
         });
         let mut tools = Tools { overlay, ..Tools::default() };
@@ -90,8 +93,18 @@ impl Plugin for HudPlugin {
         tools.open = match std::env::var("CITYMAYOR_MENU").as_deref() {
             Ok("services") => Some(Category::Services),
             Ok("roads") => Some(Category::Roads),
+            Ok("transport") => Some(Category::Transport),
             _ => None,
         };
+        // `CITYMAYOR_PANEL=lines` : panneau des lignes ouvert (et la fiche
+        // de la première ligne, voir `refresh_alerts`).
+        tools.lines_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "lines");
+        // `CITYMAYOR_TOOL=bus-line` (ou `bus-stop`) : outil en main.
+        match std::env::var("CITYMAYOR_TOOL").as_deref() {
+            Ok("bus-line") => tools.controller.set_tool(Tool::BusLine),
+            Ok("bus-stop") => tools.controller.set_tool(Tool::BusStop),
+            _ => {}
+        }
         // `CITYMAYOR_PANEL=progression` : panneau des paliers ouvert.
         tools.progression_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "progression");
         // `CITYMAYOR_PANEL=development` : arbre de développement ouvert.
@@ -120,6 +133,8 @@ impl Plugin for HudPlugin {
                 update_tooltip,
                 refresh_alerts,
                 update_panels,
+                update_line_controls,
+                update_line_ribbons,
                 update_progression,
                 update_development,
                 update_alert_badge,
@@ -161,6 +176,8 @@ pub struct Tools {
     alerts_open: bool,
     progression_open: bool,
     development_open: bool,
+    /// Panneau des lignes de bus.
+    lines_open: bool,
     /// Alerte montrée en dernier par « Show next ».
     alert_cursor: usize,
     /// Bâtiment ou route dont le panneau d'infos est ouvert.
@@ -191,6 +208,7 @@ impl Default for Tools {
             alerts_open: false,
             progression_open: false,
             development_open: false,
+            lines_open: false,
             alert_cursor: 0,
             selected: None,
             press_at: None,
@@ -205,6 +223,8 @@ enum Selected {
     Road(SegmentId),
     Service(u32),
     Line(u32),
+    BusStop(u32),
+    BusLine(u32),
 }
 
 /// Panneaux à lignes « libellé — valeur ».
@@ -214,7 +234,23 @@ enum PanelKind {
     Info,
     Alerts,
     Progression,
+    /// Lignes de bus (règles 15 et plus).
+    Lines,
 }
+
+/// Réglages de la ligne inspectée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineChange {
+    Buses(i8),
+    Fare(i8),
+    Color,
+    Articulated,
+    Remove,
+}
+
+/// Boutons de réglage d'une ligne, dans sa fiche.
+#[derive(Component)]
+struct LineControls;
 
 /// Bloc des paliers dans la barre du haut (caché sans paliers).
 #[derive(Component)]
@@ -282,7 +318,7 @@ const ALERT_REFRESH_TICKS: u64 = 20;
 struct AlertBadge;
 
 /// Lignes par panneau.
-const PANEL_ROWS: usize = 16;
+const PANEL_ROWS: usize = 20;
 
 #[derive(Component)]
 struct PanelRoot(PanelKind);
@@ -313,6 +349,10 @@ struct LegendSwatch(usize);
 
 #[derive(Component)]
 struct OverlayMesh;
+
+/// Rubans des lignes de bus (vue des transports).
+#[derive(Component)]
+struct LineRibbons;
 
 /// Limites du territoire et parcelles à vendre.
 #[derive(Component)]
@@ -352,6 +392,8 @@ enum Category {
     Services,
     Paint,
     InfoViews,
+    /// Arrêts et lignes de bus.
+    Transport,
 }
 
 impl Category {
@@ -395,7 +437,15 @@ enum Action {
     ToggleDevelopment,
     /// Achète un nœud de l'arbre de développement.
     Develop(ServiceKind),
+    /// Achète une amélioration de l'arbre.
+    Upgrade(sim_core::progression::Upgrade),
     CloseInfo,
+    BusStopTool,
+    BusLineTool,
+    ToggleLines,
+    /// Ligne suivante (+1) ou précédente (−1) du panneau.
+    LineStep(i8),
+    Line(LineChange),
 }
 
 #[derive(Component)]
@@ -739,6 +789,12 @@ fn setup_hud(
         }
         spawn_button(p, &hud_font, t("overlay-off"), Action::Overlay(None), 0.0);
     });
+    sub(&mut commands, Category::Transport, &|p| {
+        let cost = text::money(&texts, sim_core::transit::STOP_COST_CENTS);
+        spawn_button(p, &hud_font, texts.format("tool-bus-stop", &[("cost", Arg::from(cost))]), Action::BusStopTool, 0.0);
+        spawn_button(p, &hud_font, t("tool-bus-line"), Action::BusLineTool, 0.0);
+        spawn_button(p, &hud_font, t("tool-lines"), Action::ToggleLines, 0.0);
+    });
     sub(&mut commands, Category::Zoning, &|p| {
         for zone in [ZoneType::Residential, ZoneType::Commercial, ZoneType::Industrial, ZoneType::Unzoned] {
             spawn_button(p, &hud_font, t(zone.message_key()), Action::Zone(zone), 0.0);
@@ -779,8 +835,13 @@ fn setup_hud(
                     (Category::Land, "tool-land"),
                     (Category::Dam, "tool-dam"),
                     (Category::PowerLine, "tool-power-line"),
+                    (Category::Transport, "tool-transport"),
                     (Category::InfoViews, "tool-info-views"),
                 ] {
+                    // Les transports viennent avec les règles 15.
+                    if category == Category::Transport && !sim.world.transit_on() {
+                        continue;
+                    }
                     spawn_button(bar, &hud_font, t(key), Action::Category(category), 118.0);
                 }
             });
@@ -876,7 +937,42 @@ fn setup_hud(
             Node { margin: UiRect::top(Val::Px(8.0)), max_width: Val::Px(300.0), ..default() },
         ));
     });
-    spawn_panel(&mut commands, &hud_font, PanelKind::Info, |_| {});
+    spawn_panel(&mut commands, &hud_font, PanelKind::Info, |panel| {
+        panel
+            .spawn((
+                LineControls,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(6.0),
+                    row_gap: Val::Px(6.0),
+                    margin: UiRect::top(Val::Px(8.0)),
+                    display: Display::None,
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                for (key, change) in [
+                    ("line-buses-less", LineChange::Buses(-1)),
+                    ("line-buses-more", LineChange::Buses(1)),
+                    ("line-fare-less", LineChange::Fare(-1)),
+                    ("line-fare-more", LineChange::Fare(1)),
+                    ("line-color", LineChange::Color),
+                    ("line-articulated", LineChange::Articulated),
+                    ("line-delete", LineChange::Remove),
+                ] {
+                    spawn_button(row, &hud_font, t(key), Action::Line(change), 0.0);
+                }
+            });
+    });
+    spawn_panel(&mut commands, &hud_font, PanelKind::Lines, |panel| {
+        panel.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), margin: UiRect::top(Val::Px(8.0)), ..default() }).with_children(
+            |row| {
+                spawn_button(row, &hud_font, t("lines-previous"), Action::LineStep(-1), 0.0);
+                spawn_button(row, &hud_font, t("lines-next"), Action::LineStep(1), 0.0);
+            },
+        );
+    });
     spawn_panel(&mut commands, &hud_font, PanelKind::Progression, |panel| {
         panel.spawn((
             ProgressionUnlocks,
@@ -932,7 +1028,10 @@ fn setup_hud(
                 ));
                 for group in ServiceGroup::ALL {
                     let nodes: Vec<ServiceKind> = ServiceKind::ALL.iter().copied().filter(|k| k.group() == group && k.node().is_some()).collect();
-                    if nodes.is_empty() {
+                    // Améliorations (règles 15 et plus) : dans la ligne de leur service.
+                    let upgrades: Vec<sim_core::progression::Upgrade> =
+                        sim_core::progression::Upgrade::ALL.into_iter().filter(|u| u.service().group() == group && sim.world.transit_on()).collect();
+                    if nodes.is_empty() && upgrades.is_empty() {
                         continue;
                     }
                     panel
@@ -956,6 +1055,11 @@ fn setup_hud(
                                     let cost = kind.node().map_or(0, |n| n.cost);
                                     let label = texts.format("development-node", &[("name", Arg::from(t(kind.message_key()))), ("points", Arg::from(cost))]);
                                     spawn_button(buttons, &hud_font, label, Action::Develop(kind), 0.0);
+                                }
+                                for upgrade in &upgrades {
+                                    let label = texts
+                                        .format("development-node", &[("name", Arg::from(t(upgrade.message_key()))), ("points", Arg::from(upgrade.cost()))]);
+                                    spawn_button(buttons, &hud_font, label, Action::Upgrade(*upgrade), 0.0);
                                 }
                             });
                         });
@@ -1038,6 +1142,23 @@ fn setup_hud(
         NoFrustumCulling,
     ));
     commands.spawn((
+        LineRibbons,
+        Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            // Sur la chaussée, mais derrière les véhicules et les bâtiments.
+            depth_bias: 60.0,
+            ..default()
+        })),
+        Transform::default(),
+        Visibility::Hidden,
+        NoFrustumCulling,
+        bevy::light::NotShadowCaster,
+    ));
+    commands.spawn((
         LandMesh,
         Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
         MeshMaterial3d(materials.add(StandardMaterial {
@@ -1076,7 +1197,7 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
     let (side, top) = match kind {
         PanelKind::Budget => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 64.0),
         PanelKind::Info => (UiRect { left: Val::Auto, right: Val::Px(14.0), ..default() }, 230.0),
-        PanelKind::Alerts | PanelKind::Progression => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 64.0),
+        PanelKind::Alerts | PanelKind::Progression | PanelKind::Lines => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 64.0),
     };
     commands
         .spawn((
@@ -1113,6 +1234,7 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
                         PanelKind::Alerts => Action::ToggleAlerts,
                         PanelKind::Info => Action::CloseInfo,
                         PanelKind::Progression => Action::ToggleProgression,
+                        PanelKind::Lines => Action::ToggleLines,
                     };
                     spawn_button(head, hud_font, "×".into(), close, 30.0);
                 });
@@ -1194,7 +1316,12 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::ToggleProgression => tools.progression_open,
         Action::ToggleDevelopment => tools.development_open,
         Action::Develop(kind) => sim.world.progression().is_some_and(|p| p.developed(kind)),
-        Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert => false,
+        Action::Upgrade(upgrade) => sim.world.progression().is_some_and(|p| p.upgraded(upgrade)),
+        Action::BusStopTool => tools.controller.tool == Tool::BusStop,
+        Action::BusLineTool => tools.controller.tool == Tool::BusLine,
+        Action::ToggleLines => tools.lines_open,
+        Action::Line(LineChange::Articulated) => transit::articulated(tools, &sim.world),
+        Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert | Action::LineStep(_) | Action::Line(_) => false,
     }
 }
 
@@ -1224,6 +1351,8 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 Category::PowerLine => Tool::PowerLine,
                 // Le bâtiment se choisit dans le sous-menu.
                 Category::Services => Tool::Select,
+                // L'outil se choisit dans le sous-menu.
+                Category::Transport => Tool::Select,
                 Category::Paint => paint_tool(tools),
                 Category::Terrain => terrain_tool(tools),
             };
@@ -1281,16 +1410,41 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             tools.budget_open = !tools.budget_open;
             tools.alerts_open &= !tools.budget_open;
             tools.progression_open &= !tools.budget_open;
+            tools.lines_open &= !tools.budget_open;
         }
         Action::ToggleAlerts => {
             tools.alerts_open = !tools.alerts_open;
             tools.budget_open &= !tools.alerts_open;
             tools.progression_open &= !tools.alerts_open;
+            tools.lines_open &= !tools.alerts_open;
         }
         Action::ToggleProgression => {
             tools.progression_open = !tools.progression_open;
             tools.budget_open &= !tools.progression_open;
             tools.alerts_open &= !tools.progression_open;
+            tools.lines_open &= !tools.progression_open;
+        }
+        Action::ToggleLines => {
+            tools.lines_open = !tools.lines_open;
+            tools.budget_open &= !tools.lines_open;
+            tools.alerts_open &= !tools.lines_open;
+            tools.progression_open &= !tools.lines_open;
+        }
+        Action::BusStopTool => tools.controller.set_tool(Tool::BusStop),
+        Action::BusLineTool => tools.controller.set_tool(Tool::BusLine),
+        Action::LineStep(delta) => transit::step_line(tools, &sim.world, delta),
+        Action::Line(change) => {
+            if let Some(command) = transit::line_command(tools, &sim.world, change) {
+                sim.world.queue(command);
+            }
+            if change == LineChange::Remove {
+                tools.selected = None;
+            }
+        }
+        Action::Upgrade(upgrade) => {
+            if sim.world.progression().is_some_and(|p| p.check_upgrade(upgrade).is_ok()) {
+                sim.world.queue(Command::DevelopUpgrade { upgrade });
+            }
         }
         Action::ToggleDevelopment => tools.development_open = !tools.development_open,
         Action::Develop(kind) => {
@@ -1331,6 +1485,7 @@ fn action_milestone(action: Action) -> Option<u8> {
         Action::Category(Category::Land) => Feature::Land.milestone(),
         Action::Category(Category::Dam) => Feature::Dams.milestone(),
         Action::Category(Category::PowerLine) => Feature::PowerLines.milestone(),
+        Action::Category(Category::Transport) | Action::BusStopTool | Action::BusLineTool => Feature::BusLines.milestone(),
         Action::Tax(..) => Feature::Taxes.milestone(),
         _ => return None,
     })
@@ -1345,11 +1500,13 @@ enum Lock {
     Undeveloped(ServiceKind),
     /// Nœud de l'arbre pas encore achetable.
     Tree(sim_core::progression::TreeError),
+    /// Réglage d'une ligne pas encore permis (bus articulés).
+    Transit(sim_core::TransitError),
 }
 
 /// Le bouton dépend-il de la progression (libellé grisé s'il est verrouillé) ?
 fn lockable(action: Action) -> bool {
-    action_milestone(action).is_some() || matches!(action, Action::Develop(_))
+    action_milestone(action).is_some() || matches!(action, Action::Develop(_) | Action::Upgrade(_) | Action::Line(LineChange::Articulated))
 }
 
 /// Verrou d'un bouton, s'il y en a un.
@@ -1365,6 +1522,13 @@ fn lock(action: Action, world: &World) -> Option<Lock> {
             Ok(_) | Err(TreeError::AlreadyUnlocked) => None,
             Err(error) => Some(Lock::Tree(error)),
         },
+        Action::Upgrade(upgrade) => match progression.check_upgrade(upgrade) {
+            Ok(_) | Err(TreeError::AlreadyUnlocked) => None,
+            Err(error) => Some(Lock::Tree(error)),
+        },
+        Action::Line(LineChange::Articulated) if !world.upgraded(sim_core::progression::Upgrade::ArticulatedBuses) => {
+            Some(Lock::Transit(sim_core::TransitError::NotDeveloped))
+        }
         _ => None,
     }
 }
@@ -1375,6 +1539,7 @@ fn lock_text(texts: &Texts, lock: Lock) -> String {
         Lock::Milestone(milestone) => text::locked(texts, milestone),
         Lock::Undeveloped(kind) => text::undeveloped(texts, kind),
         Lock::Tree(error) => text::command_error(texts, &sim_core::CommandError::Tree(error)),
+        Lock::Transit(error) => text::command_error(texts, &sim_core::CommandError::Transit(error)),
     }
 }
 
@@ -1633,6 +1798,9 @@ fn tool_input(
 
 /// Bâtiment sur la tuile visée, sinon route sous le point.
 fn pick(world: &World, ground: [f32; 2]) -> Option<Selected> {
+    if let Some(id) = city_ui::tools::stop_under(world, ground) {
+        return Some(Selected::BusStop(id));
+    }
     let size = world.config().tile_size_m as f32;
     let tile = world.zoning().grid().tile_at((ground[0] / size) as u32, (ground[1] / size) as u32);
     if let Some(tile) = tile.filter(|t| world.buildings().at(*t).is_some()) {
@@ -1650,6 +1818,7 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
     match kind {
         PanelKind::Alerts => None,
         PanelKind::Progression => progression_content(tools, world, texts),
+        PanelKind::Lines => transit::lines_content(tools, world, texts),
         PanelKind::Budget => {
             if !tools.budget_open {
                 return None;
@@ -1675,10 +1844,26 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     (texts.text("budget-education"), signed(estimate.education_income_cents)),
                     (texts.text("budget-power-sales"), signed(estimate.power_sales_cents)),
                     (texts.text("budget-power-purchases"), signed(-estimate.power_purchases_cents)),
+                ]
+                .into_iter()
+                .chain(
+                    world
+                        .transit_on()
+                        .then(|| {
+                            [
+                                (texts.text("budget-transit-fares"), signed(estimate.transit_fares_cents)),
+                                (texts.text("budget-transit-upkeep"), signed(-estimate.transit_upkeep_cents)),
+                            ]
+                        })
+                        .into_iter()
+                        .flatten(),
+                )
+                .chain([
                     (texts.text("budget-works"), signed(-estimate.works_cents)),
                     (texts.text("budget-net"), signed(estimate.net_cents())),
                     (texts.text("budget-last-month"), signed(last.net_cents())),
-                ],
+                ])
+                .collect(),
             ))
         }
         PanelKind::Info => match tools.selected? {
@@ -1715,6 +1900,8 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
             }
             Selected::Service(id) => service_card(world, id, texts),
             Selected::Line(id) => line_card(world, id, texts),
+            Selected::BusLine(id) => transit::line_card(world, id, texts),
+            Selected::BusStop(id) => transit::stop_card(world, id, texts),
             Selected::Road(segment) => {
                 let seg = world.roads().segment(segment)?;
                 let now = world.current_tick();
@@ -2016,6 +2203,8 @@ fn alerts_content(tools: &Tools, board: &AlertBoard, world: &World, texts: &Text
                 AlertKind::SewageOverflow { untreated_l } => texts.format("info-m3-day", &[("value", Arg::from(m3(untreated_l)))]),
                 AlertKind::LandfillFull { count } | AlertKind::CemeteryFull { count } | AlertKind::JailsFull { count } => count.to_string(),
                 AlertKind::Deficit { net_cents } => text::money(texts, net_cents),
+                AlertKind::LinesDown { count } => count.to_string(),
+                AlertKind::LinesFull { refused } => texts.format("alert-refused-value", &[("riders", Arg::from(text::number(texts, i64::from(refused))))]),
             };
             (texts.text(a.message_key()), value)
         })
@@ -2222,6 +2411,15 @@ fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMu
         if let Some(s) = world.services().iter().find(wanted) {
             tools.selected = Some(Selected::Service(s.id));
         }
+        // `CITYMAYOR_PANEL=lines` : fiche de la première ligne ;
+        // `CITYMAYOR_PANEL=stop` : fiche du premier arrêt.
+        if let Some(t) = world.transit() {
+            match panel.as_str() {
+                "lines" => tools.selected = t.lines().first().map(|l| Selected::BusLine(l.id)),
+                "stop" => tools.selected = t.stops().first().map(|s| Selected::BusStop(s.id)),
+                _ => {}
+            }
+        }
     }
     let now = world.current_tick().raw();
     if board.at_tick.is_some_and(|t| now.saturating_sub(t) < ALERT_REFRESH_TICKS && now >= t) {
@@ -2276,6 +2474,8 @@ fn overlay_ramp(overlay: Overlay) -> [[f32; 4]; 5] {
         Overlay::Fire => [[0.95, 0.45, 0.15, 0.0], [1.0, 0.75, 0.3, 0.3], [1.0, 0.55, 0.2, 0.45], [0.95, 0.3, 0.1, 0.6], [0.8, 0.1, 0.05, 0.72]],
         // Éducation : tous inscrits (transparent) → sans école (orange).
         Overlay::Education => [[0.95, 0.7, 0.2, 0.0], [1.0, 0.85, 0.35, 0.3], [1.0, 0.7, 0.25, 0.45], [0.95, 0.55, 0.15, 0.6], [0.85, 0.35, 0.1, 0.72]],
+        // Transports : loin d'un arrêt (transparent) → arrêt tout près (turquoise).
+        Overlay::Transit => [[0.2, 0.8, 0.75, 0.0], [0.3, 0.85, 0.8, 0.3], [0.2, 0.8, 0.8, 0.45], [0.15, 0.7, 0.85, 0.58], [0.1, 0.55, 0.9, 0.7]],
         // Crue : sec (transparent) → profond.
         Overlay::FloodRisk => [[0.35, 0.75, 1.0, 0.0], [0.35, 0.75, 1.0, 0.45], [0.25, 0.55, 1.0, 0.55], [0.25, 0.35, 0.95, 0.62], [0.35, 0.15, 0.8, 0.7]],
         // Ressources : rien (transparent) → riche.
@@ -2334,7 +2534,7 @@ fn update_panels(
     mut swatches: Query<(&LegendSwatch, &mut BackgroundColor)>,
 ) {
     let world = &sim.world;
-    for kind in [PanelKind::Budget, PanelKind::Info, PanelKind::Alerts, PanelKind::Progression] {
+    for kind in [PanelKind::Budget, PanelKind::Info, PanelKind::Alerts, PanelKind::Progression, PanelKind::Lines] {
         let content = if kind == PanelKind::Alerts { alerts_content(&tools, &board, world, &texts) } else { panel_content(kind, &tools, world, &texts) };
         for (root, mut node) in &mut roots {
             if root.0 == kind {
@@ -2408,6 +2608,7 @@ fn update_panels(
         Overlay::Education => ("legend-education-schooled", "legend-education-missing"),
         Overlay::Pollution | Overlay::GroundPollution => ("legend-pollution-clean", "legend-pollution-heavy"),
         Overlay::Noise => ("legend-noise-quiet", "legend-noise-loud"),
+        Overlay::Transit => ("legend-transit-none", "legend-transit-served"),
         _ => ("legend-low", "legend-high"),
     };
     for (lt, mut text) in &mut legend_texts {
@@ -2486,6 +2687,19 @@ fn update_panels(
                             ("care", Arg::from(h.care_capacity)),
                             ("deaths", Arg::from(h.deaths_per_day)),
                             ("waiting", Arg::from(h.bodies_waiting)),
+                        ],
+                    )
+                },
+            ),
+            0 if overlay == Overlay::Transit => sim.world.transit().map_or_else(
+                || texts.text(overlay.message_key()),
+                |t| {
+                    texts.format(
+                        "legend-transit-balance",
+                        &[
+                            ("riders", Arg::from(text::number(&texts, sim.world.traffic().riders() as i64))),
+                            ("lines", Arg::from(t.lines().len())),
+                            ("buses", Arg::from(t.running_buses())),
                         ],
                     )
                 },
@@ -3025,6 +3239,45 @@ fn update_ghost(
             fill_flat(&mut data);
             (data, materials.terrain.clone())
         }
+        Some(Ghost::BusStop { plan }) => {
+            let mut data = urban::UrbanMesh::default();
+            transit::all_stops(world, &mut data);
+            if let Ok(place) = plan {
+                let (curb, axis) = ([place.curb.x.to_f32(), place.curb.y.to_f32()], [place.point.x.to_f32(), place.point.y.to_f32()]);
+                transit::dash(world, axis, curb, 1.2, [0.3, 0.95, 0.5, 0.75], &mut data);
+                transit::disc(world, curb, 3.2, [0.3, 0.95, 0.5, 0.8], &mut data);
+            }
+            fill_flat(&mut data);
+            (data, materials.terrain.clone())
+        }
+        Some(Ghost::BusLine { stops, hover, closes }) => {
+            let mut data = urban::UrbanMesh::default();
+            transit::all_stops(world, &mut data);
+            let spots: Vec<[f32; 2]> = stops.iter().filter_map(|id| transit::stop_spot(world, *id)).collect();
+            let picked = [0.98, 0.8, 0.25, 0.85];
+            for pair in spots.windows(2) {
+                transit::dash(world, pair[0], pair[1], 1.6, picked, &mut data);
+            }
+            for (i, at) in spots.iter().enumerate() {
+                transit::disc(world, *at, if i == 0 { 4.2 } else { 3.4 }, picked, &mut data);
+            }
+            if let Some(at) = hover.and_then(|id| transit::stop_spot(world, id)) {
+                if let Some(last) = spots.last().filter(|_| !stops.contains(&hover.unwrap_or(u32::MAX)) || *closes) {
+                    transit::dash(world, *last, at, 1.2, [0.3, 0.95, 0.5, 0.75], &mut data);
+                }
+                transit::disc(world, at, 4.6, [0.3, 0.95, 0.5, 0.8], &mut data);
+            }
+            fill_flat(&mut data);
+            (data, materials.terrain.clone())
+        }
+        Some(Ghost::StopTarget { id }) => {
+            let mut data = urban::UrbanMesh::default();
+            if let Some(at) = transit::stop_spot(world, *id) {
+                transit::disc(world, at, 4.6, [1.0, 0.3, 0.25, 0.75], &mut data);
+            }
+            fill_flat(&mut data);
+            (data, materials.terrain.clone())
+        }
         Some(Ghost::RoadTarget { segment }) => {
             let strips: Vec<RoadStrip> = crate::scene::roads(world)
                 .into_iter()
@@ -3171,6 +3424,33 @@ fn update_tooltip(
             }
         }
         Some(Ghost::Roundabout { validity: Err(key), .. }) => (texts.text(key), true),
+        Some(Ghost::BusStop { plan }) => match plan {
+            Ok(_) => {
+                let details = texts.format(
+                    "bus-stop-details",
+                    &[
+                        ("cost", Arg::from(text::money(&texts, sim_core::transit::STOP_COST_CENTS))),
+                        ("upkeep", Arg::from(text::money(&texts, sim_core::transit::STOP_UPKEEP_CENTS))),
+                    ],
+                );
+                (format!("{details}\n{hint}"), false)
+            }
+            Err(error) => (texts.text(error.message_key()), true),
+        },
+        Some(Ghost::BusLine { stops, hover, closes }) => {
+            let mut lines = Vec::new();
+            if !stops.is_empty() {
+                lines.push(texts.format("bus-line-details", &[("count", Arg::from(stops.len()))]));
+            }
+            if *closes {
+                lines.push(texts.text("bus-line-close"));
+            } else if hover.is_some_and(|id| stops.contains(&id)) {
+                lines.push(texts.text("bus-line-picked"));
+            } else {
+                lines.push(hint);
+            }
+            (lines.join("\n"), false)
+        }
         Some(Ghost::Parcel { column, row, price }) => {
             let cost = |cents: i64| texts.format("land-price", &[("price", Arg::from(text::money(&texts, cents)))]);
             match price {
@@ -3355,7 +3635,10 @@ fn update_progression(
         let line = if usize::from(next_milestone) < sim_core::progression::MILESTONES {
             texts.format(
                 "progression-next-unlocks",
-                &[("milestone", Arg::from(milestone_label(&texts, next_milestone))), ("unlocks", Arg::from(unlocks_or_none(&texts, next_milestone)))],
+                &[
+                    ("milestone", Arg::from(milestone_label(&texts, next_milestone))),
+                    ("unlocks", Arg::from(unlocks_or_none(&texts, next_milestone, sim.world.rules()))),
+                ],
             )
         } else {
             texts.text("progression-all-reached")
@@ -3386,7 +3669,7 @@ fn update_progression(
         } else {
             let detail = texts.format(
                 "banner-milestone-detail",
-                &[("reward", Arg::from(text::money(&texts, reward))), ("unlocks", Arg::from(unlocks_or_none(&texts, milestone)))],
+                &[("reward", Arg::from(text::money(&texts, reward))), ("unlocks", Arg::from(unlocks_or_none(&texts, milestone, sim.world.rules())))],
             );
             let points = sim_core::progression::MILESTONE_POINTS[usize::from(milestone)];
             if sim.world.development_on() && points > 0 {
@@ -3443,9 +3726,53 @@ fn update_development(
     }
 }
 
+/// Rubans des lignes : visibles avec les outils et panneaux des transports
+/// (ou la vue d'information), la ligne inspectée en avant.
+fn update_line_ribbons(
+    tools: Res<Tools>,
+    sim: Res<Sim>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut ribbons: Query<(&Mesh3d, &mut Visibility), With<LineRibbons>>,
+    mut last: Local<Option<(u32, Option<u32>)>>,
+) {
+    let Ok((mesh, mut visibility)) = ribbons.single_mut() else { return };
+    let Some(transit) = sim.world.transit() else { return };
+    let focus = match tools.selected {
+        Some(Selected::BusLine(id)) => Some(id),
+        _ => None,
+    };
+    let shown = tools.open == Some(Category::Transport)
+        || tools.lines_open
+        || focus.is_some()
+        || matches!(tools.controller.tool, Tool::BusStop | Tool::BusLine)
+        || tools.overlay == Some(Overlay::Transit);
+    let wanted = if shown { Visibility::Visible } else { Visibility::Hidden };
+    if *visibility != wanted {
+        *visibility = wanted;
+    }
+    let key = (transit.revision(), focus);
+    if !shown || *last == Some(key) {
+        return;
+    }
+    *last = Some(key);
+    if let Some(mut target) = meshes.get_mut(&mesh.0) {
+        *target = urban_mesh_public(crate::transit::line_ribbons(&sim.world, focus));
+    }
+}
+
+/// Boutons de réglage : seulement dans la fiche d'une ligne de bus.
+fn update_line_controls(tools: Res<Tools>, mut controls: Query<&mut Node, With<LineControls>>) {
+    let display = if matches!(tools.selected, Some(Selected::BusLine(_))) { Display::Flex } else { Display::None };
+    for mut node in &mut controls {
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
 /// Déblocages d'un palier, ou « plus de permis » s'il n'y a rien d'autre.
-fn unlocks_or_none(texts: &Texts, milestone: u8) -> String {
-    let list = text::unlocks(texts, milestone);
+fn unlocks_or_none(texts: &Texts, milestone: u8, rules: u32) -> String {
+    let list = text::unlocks(texts, milestone, rules);
     if list.is_empty() { texts.text("progression-permits-only") } else { list }
 }
 

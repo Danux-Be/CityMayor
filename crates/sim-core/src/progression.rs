@@ -61,6 +61,9 @@ const HAPPY_DIVISOR: u64 = 64;
 /// de 1 000 $ de son coût.
 const FIRST_SERVICE_XP: u64 = 10;
 
+/// Bonus de la première ligne de bus.
+const FIRST_LINE_XP: u64 = 25;
+
 /// Clé du nom d'un palier.
 #[must_use]
 pub fn milestone_key(milestone: u8) -> &'static str {
@@ -103,10 +106,12 @@ pub enum Feature {
     PowerLines,
     /// Barrages.
     Dams,
+    /// Arrêts et lignes de bus (règles 15 et plus), avec le dépôt.
+    BusLines,
 }
 
 impl Feature {
-    pub const ALL: [Self; 5] = [Self::Land, Self::Taxes, Self::Roundabouts, Self::PowerLines, Self::Dams];
+    pub const ALL: [Self; 6] = [Self::Land, Self::Taxes, Self::Roundabouts, Self::PowerLines, Self::Dams, Self::BusLines];
 
     /// Palier qui la débloque.
     #[must_use]
@@ -115,6 +120,7 @@ impl Feature {
             Self::Land => 1,
             Self::Taxes | Self::Roundabouts => 2,
             Self::PowerLines => 3,
+            Self::BusLines => ServiceKind::BusDepot.milestone(),
             Self::Dams => 6,
         }
     }
@@ -127,6 +133,7 @@ impl Feature {
             Self::Roundabouts => "feature-roundabouts",
             Self::PowerLines => "feature-power-lines",
             Self::Dams => "feature-dams",
+            Self::BusLines => "feature-bus-lines",
         }
     }
 }
@@ -267,6 +274,66 @@ impl ServiceKind {
     }
 }
 
+/// Amélioration de l'arbre de développement qui n'est pas un bâtiment
+/// (règles 15 et plus) : rattachée à un service, achetée comme un nœud.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Upgrade {
+    /// Bus articulés : plus de places par bus, un peu plus d'entretien.
+    ArticulatedBuses,
+}
+
+impl Upgrade {
+    pub const ALL: [Self; 1] = [Self::ArticulatedBuses];
+
+    /// Nom stable (sauvegardes).
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ArticulatedBuses => "articulated_buses",
+        }
+    }
+
+    #[must_use]
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|u| u.slug() == slug)
+    }
+
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::ArticulatedBuses => "upgrade-articulated-buses",
+        }
+    }
+
+    /// Service qui la porte (son parent dans l'arbre).
+    #[must_use]
+    pub const fn service(self) -> ServiceKind {
+        match self {
+            Self::ArticulatedBuses => ServiceKind::BusDepot,
+        }
+    }
+
+    /// Palier qui la débloque.
+    #[must_use]
+    pub const fn milestone(self) -> u8 {
+        match self {
+            Self::ArticulatedBuses => 6,
+        }
+    }
+
+    /// Coût en points de développement.
+    #[must_use]
+    pub const fn cost(self) -> u32 {
+        match self {
+            Self::ArticulatedBuses => 2,
+        }
+    }
+
+    fn bit(self) -> u64 {
+        1u64 << Self::ALL.iter().position(|u| *u == self).unwrap_or(0)
+    }
+}
+
 /// Pourquoi un nœud de l'arbre ne peut pas être acheté.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeError {
@@ -307,13 +374,26 @@ pub struct Unlocks {
     pub roads: Vec<RoadSpec>,
     pub services: Vec<ServiceKind>,
     pub features: Vec<Feature>,
+    pub upgrades: Vec<Upgrade>,
 }
 
 impl Unlocks {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.roads.is_empty() && self.services.is_empty() && self.features.is_empty()
+        self.roads.is_empty() && self.services.is_empty() && self.features.is_empty() && self.upgrades.is_empty()
     }
+}
+
+/// Déblocages du palier `milestone` dans une partie aux règles `rules` :
+/// sans les transports avant [`crate::TRANSIT_RULES`].
+#[must_use]
+pub fn unlocks_under(milestone: u8, rules: u32) -> Unlocks {
+    let mut u = unlocks(milestone);
+    if rules < crate::TRANSIT_RULES {
+        u.features.retain(|f| *f != Feature::BusLines);
+        u.upgrades.clear();
+    }
+    u
 }
 
 /// Déblocages du palier `milestone` (dans l'ordre des catalogues).
@@ -323,6 +403,7 @@ pub fn unlocks(milestone: u8) -> Unlocks {
         roads: RoadSpec::CATALOGUE.iter().map(|(_, s)| *s).filter(|s| road_milestone(*s) == milestone).collect(),
         services: ServiceKind::ALL.iter().copied().filter(|k| k.milestone() == milestone).collect(),
         features: Feature::ALL.into_iter().filter(|f| f.milestone() == milestone).collect(),
+        upgrades: Upgrade::ALL.into_iter().filter(|u| u.milestone() == milestone).collect(),
     }
 }
 
@@ -345,6 +426,10 @@ pub struct Progression {
     developed: u64,
     /// Points de développement dépensés.
     spent: u32,
+    /// Améliorations achetées (un bit par [`Upgrade`]).
+    upgrades: u64,
+    /// Première ligne de bus ouverte (bonus versé).
+    first_line: bool,
 }
 
 impl Progression {
@@ -402,6 +487,14 @@ impl Progression {
         if self.built & bit == 0 {
             self.built |= bit;
             self.xp += FIRST_SERVICE_XP + u64::try_from(kind.cost_cents() / 100_000).unwrap_or(0);
+        }
+    }
+
+    /// Première ligne de bus : un bonus, une seule fois.
+    pub fn line_created(&mut self) {
+        if !self.first_line {
+            self.first_line = true;
+            self.xp += FIRST_LINE_XP;
         }
     }
 
@@ -463,6 +556,43 @@ impl Progression {
     pub fn develop(&mut self, kind: ServiceKind) -> Result<u32, TreeError> {
         let cost = self.check_node(kind)?;
         self.developed |= kind.bit();
+        self.spent += cost;
+        Ok(cost)
+    }
+
+    /// L'amélioration est-elle achetée ?
+    #[must_use]
+    pub fn upgraded(&self, upgrade: Upgrade) -> bool {
+        self.upgrades & upgrade.bit() != 0
+    }
+
+    /// L'amélioration peut-elle être achetée ? Renvoie son coût.
+    ///
+    /// # Errors
+    /// Voir [`TreeError`].
+    pub fn check_upgrade(&self, upgrade: Upgrade) -> Result<u32, TreeError> {
+        if self.upgraded(upgrade) {
+            return Err(TreeError::AlreadyUnlocked);
+        }
+        if !self.reached(upgrade.milestone()) {
+            return Err(TreeError::Milestone(upgrade.milestone()));
+        }
+        if !self.developed(upgrade.service()) {
+            return Err(TreeError::Parent(upgrade.service()));
+        }
+        if self.points().1 < upgrade.cost() {
+            return Err(TreeError::NotEnoughPoints);
+        }
+        Ok(upgrade.cost())
+    }
+
+    /// Achète une amélioration.
+    ///
+    /// # Errors
+    /// Voir [`TreeError`].
+    pub fn develop_upgrade(&mut self, upgrade: Upgrade) -> Result<u32, TreeError> {
+        let cost = self.check_upgrade(upgrade)?;
+        self.upgrades |= upgrade.bit();
         self.spent += cost;
         Ok(cost)
     }

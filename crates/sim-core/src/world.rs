@@ -305,6 +305,26 @@ pub enum SimEvent {
     RoadsOpened {
         count: u32,
     },
+    /// Amélioration de l'arbre achetée.
+    UpgradeDeveloped {
+        upgrade: crate::progression::Upgrade,
+        points: u32,
+    },
+    BusStopBuilt {
+        id: u32,
+        cost_cents: i64,
+    },
+    /// Arrêt retiré, et les lignes qui n'avaient plus deux arrêts.
+    BusStopRemoved {
+        lines_removed: u32,
+    },
+    LineCreated {
+        id: u32,
+    },
+    LineChanged {
+        id: u32,
+    },
+    LineRemoved,
 }
 
 /// Ce qu'un tick a produit. `tick` est le tick **exécuté** (pas le suivant).
@@ -430,6 +450,8 @@ pub struct World {
     progression: crate::progression::Progression,
     /// Pollution (règles [`POLLUTION_RULES`] et plus).
     pollution: crate::pollution::Pollution,
+    /// Arrêts et lignes de bus (règles [`TRANSIT_RULES`] et plus).
+    transit: crate::transit::Transit,
 }
 
 /// Version des règles de la simulation. À augmenter quand une commande
@@ -466,7 +488,12 @@ pub struct World {
 /// 12. Éducation : élèves par logement, écoles à places, inscription par la
 ///     route ; un enfant sans école rend moins heureux ; le niveau d'études
 ///     donne des emplois qualifiés (plus d'impôts).
-pub const RULES: u32 = 14;
+/// 13. Paliers : points d'expansion, primes, permis de parcelles, routes,
+///     services et outils débloqués palier après palier.
+/// 14. Arbre de développement : points par palier, nœuds à acheter.
+/// 15. Bus : arrêts, lignes, dépôts ; une part des actifs prend le bus ;
+///     billets et entretien au budget ; amélioration « bus articulés ».
+pub const RULES: u32 = 15;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -501,6 +528,9 @@ pub const PROGRESSION_RULES: u32 = 13;
 
 /// Première version des règles où l'arbre de développement compte.
 pub const DEVELOPMENT_RULES: u32 = 14;
+
+/// Première version des règles où les bus (arrêts, lignes) comptent.
+pub const TRANSIT_RULES: u32 = 15;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -589,6 +619,7 @@ impl World {
             education: crate::education::Education::default(),
             progression: crate::progression::Progression::default(),
             pollution: crate::pollution::Pollution::default(),
+            transit: crate::transit::Transit::default(),
         }
     }
 
@@ -777,6 +808,7 @@ impl World {
         let fire_upkeep: i64 = if self.rules >= FIRE_RULES { self.services.iter().map(|s| s.kind.fire_upkeep_cents()).sum() } else { 0 };
         let education_upkeep: i64 = if self.rules >= EDUCATION_RULES { self.services.iter().map(|s| s.kind.education_upkeep_cents()).sum() } else { 0 };
         let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep + fire_upkeep + education_upkeep;
+        let (transit_fares_cents, transit_upkeep_cents) = if self.transit_on() { self.transit_month_cents() } else { (0, 0) };
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -787,7 +819,24 @@ impl World {
             power_sales_cents: price(sold_kw, crate::transmission::EXPORT_CENTS_PER_MW_MONTH),
             power_purchases_cents: price(bought_kw, crate::transmission::IMPORT_CENTS_PER_MW_MONTH),
             skilled_bonus_permille: if self.education_on() { self.education.skilled_bonus_permille() } else { 0 },
+            transit_fares_cents,
+            transit_upkeep_cents,
         }
+    }
+
+    /// Billets et entretien des bus pour un mois (centimes) : chaque
+    /// voyageur de l'heure de pointe fait l'aller et le retour chaque jour.
+    fn transit_month_cents(&self) -> (i64, i64) {
+        let depots = self.services.iter().filter(|s| s.kind == ServiceKind::BusDepot).count() as u32;
+        let days = self.config.days_per_month as i64;
+        let fares = self.transit.lines().iter().enumerate().map(|(i, l)| i64::from(self.traffic.line_riders(i).0) * 2 * days * i64::from(l.fare_cents)).sum();
+        (fares, self.transit.upkeep_cents(depots))
+    }
+
+    /// Voyageurs par mois de la ligne d'indice `index` (aller et retour).
+    #[must_use]
+    pub fn line_passengers_per_month(&self, index: usize) -> u64 {
+        u64::from(self.traffic.line_riders(index).0) * 2 * self.config.days_per_month
     }
 
     /// Redevance mensuelle d'un bâtiment : une usine livrée, sur un gisement.
@@ -840,6 +889,7 @@ impl World {
             Overlay::Crime => self.police_on(),
             Overlay::Fire => self.fire_on(),
             Overlay::Education => self.education_on(),
+            Overlay::Transit => self.transit_on(),
             Overlay::Pollution | Overlay::GroundPollution | Overlay::Noise => self.pollution_on(),
             o if o.resource().is_some() => self.resources.is_some(),
             o => o.is_implemented(),
@@ -918,6 +968,11 @@ impl World {
             }
         }
         self.refresh_road_access();
+        if self.transit_on() {
+            self.roads.ensure_topology();
+            let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
+            self.transit.refresh(&self.roads, &self.services, self.tick, size);
+        }
 
         let land_value_budget = self.config.land_value_budget_per_tick;
         if self.pollution_on() {
@@ -938,7 +993,8 @@ impl World {
         self.move_population();
         self.grow();
         let generation = self.traffic.generation();
-        self.traffic.step(&self.roads, &self.buildings, &self.lots, self.tick, self.rules);
+        let transit = self.transit_on().then_some(&self.transit);
+        self.traffic.step(&self.roads, &self.buildings, &self.lots, self.tick, self.rules, transit);
         if self.traffic.generation() != generation {
             self.traffic_tiles = self.traffic.tile_saturation(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             self.walk_tiles = self.traffic.tile_walking(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
@@ -1039,6 +1095,42 @@ impl World {
                             Ok(points) => self.events.push(SimEvent::ServiceDeveloped { kind, points }),
                             Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Tree(error) }),
                         }
+                    }
+                }
+                Command::DevelopUpgrade { upgrade } => {
+                    if !self.transit_on() {
+                        self.events.push(SimEvent::CommandRejected { error: CommandError::Transit(crate::transit::TransitError::Unavailable) });
+                    } else if self.development_on() {
+                        match self.progression.develop_upgrade(upgrade) {
+                            Ok(points) => self.events.push(SimEvent::UpgradeDeveloped { upgrade, points }),
+                            Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Tree(error) }),
+                        }
+                    }
+                }
+                Command::BuildBusStop { at } => self.build_bus_stop(at),
+                Command::RemoveBusStop { id } => match self.transit.remove_stop(id).filter(|_| self.transit_on()) {
+                    Some(lines_removed) => self.events.push(SimEvent::BusStopRemoved { lines_removed }),
+                    None => self.reject_transit(crate::transit::TransitError::UnknownStop),
+                },
+                Command::CreateLine { stops } => self.create_line(stops),
+                Command::SetLine { id, color, buses, fare_cents, articulated } => {
+                    let settings = crate::transit::LineSettings { color, buses, fare_cents, articulated };
+                    if !self.transit_on() {
+                        self.reject_transit(crate::transit::TransitError::Unavailable);
+                    } else if articulated && !self.upgraded(crate::progression::Upgrade::ArticulatedBuses) {
+                        self.reject_transit(crate::transit::TransitError::NotDeveloped);
+                    } else {
+                        match self.transit.set_line(id, settings) {
+                            Ok(()) => self.events.push(SimEvent::LineChanged { id }),
+                            Err(error) => self.reject_transit(error),
+                        }
+                    }
+                }
+                Command::RemoveLine { id } => {
+                    if self.transit_on() && self.transit.remove_line(id) {
+                        self.events.push(SimEvent::LineRemoved);
+                    } else {
+                        self.reject_transit(crate::transit::TransitError::UnknownLine);
                     }
                 }
                 Command::SetProgression { enabled } => {
@@ -1451,6 +1543,7 @@ impl World {
             Command::BuildDam { .. } => Feature::Dams.milestone(),
             Command::BuildPowerLine { .. } => Feature::PowerLines.milestone(),
             Command::SetTaxes { .. } => Feature::Taxes.milestone(),
+            Command::BuildBusStop { .. } | Command::CreateLine { .. } => Feature::BusLines.milestone(),
             _ => 0,
         };
         (!self.progression.reached(needed)).then_some(needed)
@@ -1468,6 +1561,86 @@ impl World {
         match command {
             Command::BuildService { kind, .. } if self.development_on() && !self.progression.developed(*kind) => Some(*kind),
             _ => None,
+        }
+    }
+
+    /// L'amélioration est-elle permise (achetée, ou pas d'arbre) ?
+    #[must_use]
+    pub fn upgraded(&self, upgrade: crate::progression::Upgrade) -> bool {
+        !self.development_on() || self.progression.upgraded(upgrade)
+    }
+
+    /// Les bus comptent-ils (règles [`TRANSIT_RULES`] et plus) ?
+    #[must_use]
+    pub fn transit_on(&self) -> bool {
+        self.rules >= TRANSIT_RULES
+    }
+
+    /// Arrêts et lignes de bus (règles [`TRANSIT_RULES`] et plus).
+    #[must_use]
+    pub fn transit(&self) -> Option<&crate::transit::Transit> {
+        self.transit_on().then_some(&self.transit)
+    }
+
+    /// Où irait un arrêt de bus posé près de `at`, sans le poser.
+    ///
+    /// # Errors
+    /// Voir [`crate::transit::TransitError`].
+    pub fn plan_bus_stop(&self, at: Point) -> Result<crate::transit::StopPlace, crate::transit::TransitError> {
+        use crate::transit::TransitError;
+        if !self.transit_on() {
+            return Err(TransitError::Unavailable);
+        }
+        let place = self.transit.plan_stop(&self.roads, at)?;
+        if !self.owns_point(place.curb) {
+            return Err(TransitError::NotOwned);
+        }
+        if crate::transit::STOP_COST_CENTS > self.treasury.funds_cents {
+            return Err(TransitError::InsufficientFunds);
+        }
+        Ok(place)
+    }
+
+    fn reject_transit(&mut self, error: crate::transit::TransitError) {
+        self.events.push(SimEvent::CommandRejected { error: CommandError::Transit(error) });
+    }
+
+    fn build_bus_stop(&mut self, at: Point) {
+        // Placement sur le réseau d'aujourd'hui (routes coupées ce tick).
+        self.roads.ensure_topology();
+        let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
+        if self.transit_on() {
+            self.transit.refresh(&self.roads, &self.services, self.tick, size);
+        }
+        match self.plan_bus_stop(at) {
+            Ok(place) => {
+                let id = self.transit.add_stop(&self.roads, place);
+                self.treasury.pay_works(crate::transit::STOP_COST_CENTS);
+                self.events.push(SimEvent::BusStopBuilt { id, cost_cents: crate::transit::STOP_COST_CENTS });
+            }
+            Err(error) => self.reject_transit(error),
+        }
+    }
+
+    fn create_line(&mut self, mut stops: Vec<u32>) {
+        if !self.transit_on() {
+            return self.reject_transit(crate::transit::TransitError::Unavailable);
+        }
+        // Le dernier clic sur le premier arrêt ferme la boucle : il n'est
+        // pas un arrêt de plus.
+        if stops.len() > 2 && stops.first() == stops.last() {
+            stops.pop();
+        }
+        match self.transit.check_stops(&stops) {
+            Ok(()) => {
+                let id = self.transit.add_line(stops);
+                self.events.push(SimEvent::LineCreated { id });
+                if self.progression_on() {
+                    self.progression.line_created();
+                    self.reach_milestones();
+                }
+            }
+            Err(error) => self.reject_transit(error),
         }
     }
 
@@ -2463,6 +2636,11 @@ impl World {
             Overlay::FertileLand | Overlay::Ore | Overlay::Oil | Overlay::Groundwater => {
                 let (x, y) = self.zoning.grid().xy(tile)?;
                 Some(self.resources.as_ref()?.richness(overlay.resource()?, x, y))
+            }
+            // Transports : desserte à pied par une ligne de bus en service.
+            Overlay::Transit => {
+                let (x, y) = self.zoning.grid().xy(tile)?;
+                self.transit_on().then(|| self.transit.coverage_at(x, y))
             }
             _ => None,
         }
@@ -3666,6 +3844,199 @@ mod tests {
         world.queue(Command::RemovePowerLine { id: 0 });
         world.tick();
         assert!(world.power_lines().is_empty());
+    }
+
+    /// Une ville en longueur : logements à l'ouest, emplois à l'est, deux
+    /// rues parallèles reliées aux bouts (une boucle de 3,4 km), un dépôt.
+    fn bus_town(rules: u32) -> World {
+        let mut config = SimConfig {
+            road_construction: false,
+            building_construction: false,
+            power_required: false,
+            water_required: false,
+            police_required: false,
+            fire_required: false,
+            education_required: false,
+            health_required: false,
+            garbage_required: false,
+            pollution: false,
+            ..SimConfig::default()
+        };
+        config.budget.start_funds_cents = 100_000_000;
+        let mut world = World::new(config, 5, Terrain::flat(204, 44));
+        world.set_rules(rules);
+        let street = crate::road::RoadSpec::TWO_WAY;
+        for (a, b) in [((1, 10), (198, 10)), ((198, 10), (198, 34)), ((198, 34), (1, 34)), ((1, 34), (1, 10))] {
+            world.queue(Command::BuildRoad { from: tile_point(a.0, a.1), to: tile_point(b.0, b.1), spec: street });
+        }
+        world.queue(Command::ZoneRect { rect: Rect::new(4, 11, 44, 14), zone: ZoneType::Residential });
+        world.queue(Command::ZoneRect { rect: Rect::new(150, 11, 172, 14), zone: ZoneType::Commercial });
+        world.queue(Command::ZoneRect { rect: Rect::new(173, 11, 195, 14), zone: ZoneType::Industrial });
+        world.tick();
+        if rules >= TRANSIT_RULES {
+            world.queue(Command::BuildService { kind: ServiceKind::BusDepot, at: tile_point(100, 40) });
+            world.tick();
+            assert_eq!(world.services().len(), 1, "dépôt non posé");
+        }
+        live(&mut world, 3_000);
+        world
+    }
+
+    /// Ouvre la ligne de l'ouest à l'est, côté intérieur de la boucle.
+    fn open_line(world: &mut World) -> u32 {
+        for x in [24, 172] {
+            let errors = rejects(world, Command::BuildBusStop { at: tile_point(x, 11) });
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+        let ids: Vec<u32> = world.transit().unwrap().stops().iter().map(|s| s.id).collect();
+        assert!(rejects(world, Command::CreateLine { stops: vec![ids[0], ids[1], ids[0]] }).is_empty());
+        world.transit().unwrap().lines()[0].id
+    }
+
+    fn rush(world: &World) -> (u64, u64, u64) {
+        let traffic = world.traffic();
+        let (walkers, vehicles) = traffic.modes();
+        (walkers, vehicles, traffic.riders())
+    }
+
+    #[test]
+    fn a_bus_line_takes_drivers_off_the_road_and_sells_tickets() {
+        let mut car_town = bus_town(RULES);
+        let mut bus = bus_town(RULES);
+        let id = open_line(&mut bus);
+        let status = bus.transit().unwrap().status(0).cloned().unwrap();
+        assert_eq!((status.state, status.running), (crate::transit::LineState::Running, 3));
+        // Deux balayages complets du trafic.
+        live(&mut bus, 1_500);
+        live(&mut car_town, 1_500);
+        let (walk, drive, ride) = rush(&bus);
+        let (walk0, drive0, ride0) = rush(&car_town);
+        eprintln!("sans bus : {walk0} à pied, {drive0} en voiture ; avec : {walk} à pied, {drive} en voiture, {ride} en bus");
+        assert_eq!(ride0, 0);
+        assert!(ride > 0 && drive < drive0, "le bus prend des automobilistes");
+        assert_eq!(walk, walk0, "les piétons ne changent pas");
+        assert!(bus.traffic().trips().iter().filter(|t| t.riders > 0).all(|t| t.ride.is_some_and(|r| r.0 == id)));
+        let (boarded, alighted) = (0..2).map(|i| bus.traffic().stop_use(i)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        assert_eq!((u64::from(boarded), u64::from(alighted)), (ride, ride));
+        // Billets et entretien au budget.
+        let budget = bus.budget_estimate();
+        let days = bus.config().days_per_month as i64;
+        assert_eq!(budget.transit_fares_cents, ride as i64 * 2 * days * i64::from(crate::transit::DEFAULT_FARE_CENTS));
+        let upkeep = crate::transit::DEPOT_UPKEEP_CENTS + 3 * crate::transit::BUS_UPKEEP_CENTS + 2 * crate::transit::STOP_UPKEEP_CENTS;
+        assert_eq!(budget.transit_upkeep_cents, upkeep);
+        assert_eq!(car_town.budget_estimate().transit_upkeep_cents, crate::transit::DEPOT_UPKEEP_CENTS);
+        // Les bus chargent la rue : leurs passages comptent.
+        assert!(bus.transit().unwrap().status(0).unwrap().route.as_ref().unwrap().route.iter().all(|(s, _)| bus.traffic().load(*s) > 0));
+    }
+
+    #[test]
+    fn a_full_line_sends_the_rest_back_to_their_cars() {
+        let mut bus = bus_town(RULES);
+        open_line(&mut bus);
+        live(&mut bus, 1_500);
+        let free = bus.traffic().line_riders(0);
+        assert!(free.0 > 10 && free.1 == 0, "{free:?}");
+        bus.transit.cap = Some(free.0 / 2);
+        bus.transit.mark_dirty();
+        live(&mut bus, 1_500);
+        let (riders, refused) = bus.traffic().line_riders(0);
+        assert_eq!(riders, free.0 / 2);
+        assert!(refused > 0);
+        assert_eq!(u64::from(riders), bus.traffic().riders());
+    }
+
+    #[test]
+    fn a_dearer_ticket_or_fewer_buses_carry_fewer_riders() {
+        let riders = |fare: u16, buses: u8| {
+            let mut town = bus_town(RULES);
+            let id = open_line(&mut town);
+            assert!(rejects(&mut town, Command::SetLine { id, color: 2, buses, fare_cents: fare, articulated: false }).is_empty());
+            live(&mut town, 1_500);
+            town.traffic().riders()
+        };
+        let base = riders(200, 3);
+        assert!(riders(800, 3) < base, "billet plus cher");
+        assert!(riders(0, 3) > base, "gratuit");
+        assert!(riders(200, 1) < base, "moins de bus, plus d'attente");
+    }
+
+    #[test]
+    fn stops_lines_and_depots_say_why_they_fail() {
+        use crate::transit::{LineState, TransitError};
+        let mut town = bus_town(RULES);
+        let transit = |e| vec![CommandError::Transit(e)];
+        assert_eq!(rejects(&mut town, Command::BuildBusStop { at: tile_point(100, 22) }), transit(TransitError::NoRoad));
+        assert_eq!(rejects(&mut town, Command::BuildBusStop { at: tile_point(2, 11) }), transit(TransitError::NearJunction));
+        open_line(&mut town);
+        assert_eq!(rejects(&mut town, Command::BuildBusStop { at: tile_point(26, 11) }), transit(TransitError::TooClose));
+        assert_eq!(rejects(&mut town, Command::CreateLine { stops: vec![0] }), transit(TransitError::TooFewStops));
+        assert_eq!(rejects(&mut town, Command::CreateLine { stops: vec![0, 9] }), transit(TransitError::UnknownStop));
+        assert_eq!(rejects(&mut town, Command::RemoveLine { id: 7 }), transit(TransitError::UnknownLine));
+        // Sans arbre (pas de paliers), les bus articulés sont permis.
+        assert!(rejects(&mut town, Command::SetLine { id: 0, color: 1, buses: 2, fare_cents: 300, articulated: true }).is_empty());
+        assert_eq!(town.transit().unwrap().status(0).map(|s| s.running), Some(2));
+        // Le dépôt démoli : plus de bus.
+        town.queue(Command::RemoveService { id: town.services()[0].id });
+        town.tick();
+        assert_eq!(town.transit().unwrap().status(0).map(|s| (s.state, s.running)), Some((LineState::NoBuses, 0)));
+        // La rue de l'arrêt démolie : l'arrêt est hors route, la ligne aussi.
+        let segment = town.transit().unwrap().place(0).unwrap().segment;
+        town.queue(Command::BulldozeRoad { segment });
+        town.tick();
+        assert!(town.transit().unwrap().place(0).is_none());
+        assert_eq!(town.transit().unwrap().status(0).map(|s| s.state), Some(LineState::StopOffRoad));
+        // Retirer un arrêt d'une ligne de deux arrêts la supprime.
+        town.queue(Command::RemoveBusStop { id: 0 });
+        assert!(town.tick().events.contains(&SimEvent::BusStopRemoved { lines_removed: 1 }));
+        assert!(town.transit().unwrap().lines().is_empty());
+    }
+
+    #[test]
+    fn bus_lines_wait_for_the_depot_milestone_and_articulated_buses_for_the_tree() {
+        use crate::progression::{Feature, MILESTONE_XP, Upgrade};
+        let mut town = bus_town(RULES);
+        town.queue(Command::SetProgression { enabled: true });
+        town.tick();
+        let stop = Command::BuildBusStop { at: tile_point(24, 11) };
+        assert_eq!(Feature::BusLines.milestone(), ServiceKind::BusDepot.milestone());
+        assert_eq!(rejects(&mut town, stop.clone()), [CommandError::Locked { milestone: Feature::BusLines.milestone() }]);
+        town.grant_xp_for_tour(MILESTONE_XP[usize::from(Upgrade::ArticulatedBuses.milestone())]);
+        live(&mut town, crate::progression::ROUND_TICKS as u32);
+        let xp = town.progression().unwrap().xp();
+        open_line(&mut town);
+        assert_eq!(town.progression().unwrap().xp(), xp + 25, "bonus de la première ligne");
+        let articulated = Command::SetLine { id: 0, color: 0, buses: 3, fare_cents: 200, articulated: true };
+        assert_eq!(rejects(&mut town, articulated.clone()), [CommandError::Transit(crate::transit::TransitError::NotDeveloped)]);
+        town.queue(Command::DevelopUpgrade { upgrade: Upgrade::ArticulatedBuses });
+        assert!(town.tick().events.contains(&SimEvent::UpgradeDeveloped { upgrade: Upgrade::ArticulatedBuses, points: Upgrade::ArticulatedBuses.cost() }));
+        assert!(rejects(&mut town, articulated).is_empty());
+        let status = town.transit().unwrap().status(0).cloned().unwrap();
+        let cycle = status.route.as_ref().unwrap().cycle_ms();
+        assert_eq!(status.capacity, (3 * u64::from(crate::transit::ARTICULATED_SEATS) * 3_600_000 / cycle) as u32);
+    }
+
+    #[test]
+    fn old_saves_ignore_buses() {
+        let mut old = bus_town(TRANSIT_RULES - 1);
+        let mut twin = bus_town(TRANSIT_RULES - 1);
+        assert!(old.transit().is_none() && !old.has_overlay(Overlay::Transit));
+        assert_eq!(rejects(&mut old, Command::BuildBusStop { at: tile_point(24, 11) }), [CommandError::Transit(crate::transit::TransitError::Unavailable)]);
+        live(&mut old, 500);
+        live(&mut twin, 501);
+        assert_eq!(old.snapshot(), twin.snapshot());
+        assert_eq!(old.traffic().riders(), 0);
+        assert_eq!(old.budget_estimate().transit_upkeep_cents, 0);
+    }
+
+    #[test]
+    fn buses_are_deterministic() {
+        let run = || {
+            let mut town = bus_town(RULES);
+            open_line(&mut town);
+            live(&mut town, 1_500);
+            (town.snapshot(), town.traffic().riders(), town.traffic().line_riders(0), town.budget_estimate())
+        };
+        assert_eq!(run(), run());
     }
 
     fn smog_town(rules: u32, kinds: &[(ServiceKind, i32)]) -> World {

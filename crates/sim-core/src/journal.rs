@@ -194,6 +194,14 @@ pub fn encode(command: &Command) -> String {
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
         Command::SetProgression { enabled } => join("progression", &[i64::from(*enabled)]),
         Command::DevelopService { kind } => format!("develop-{}", kind.slug()),
+        Command::DevelopUpgrade { upgrade } => format!("upgrade-{}", upgrade.slug()),
+        Command::BuildBusStop { at } => join("bus-stop", &point_fields(*at)),
+        Command::RemoveBusStop { id } => join("remove-bus-stop", &[i64::from(*id)]),
+        Command::CreateLine { stops } => join("line", &stops.iter().map(|s| i64::from(*s)).collect::<Vec<_>>()),
+        Command::SetLine { id, color, buses, fare_cents, articulated } => {
+            join("set-line", &[i64::from(*id), i64::from(*color), i64::from(*buses), i64::from(*fare_cents), i64::from(*articulated)])
+        }
+        Command::RemoveLine { id } => join("remove-line", &[i64::from(*id)]),
     }
 }
 
@@ -290,6 +298,41 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(1)?;
             Command::RemovePowerLine { id: u32_of(f[0])? }
         }
+        upgrade if upgrade.starts_with("upgrade-") => {
+            need(0)?;
+            let slug = &upgrade["upgrade-".len()..];
+            Command::DevelopUpgrade { upgrade: crate::progression::Upgrade::from_slug(slug).ok_or_else(|| format!("amélioration inconnue : {slug}"))? }
+        }
+        "bus-stop" => {
+            need(2)?;
+            Command::BuildBusStop { at: point(&f[0..2]) }
+        }
+        "remove-bus-stop" => {
+            need(1)?;
+            Command::RemoveBusStop { id: u32_of(f[0])? }
+        }
+        "line" => {
+            // Une ligne refusée par la simulation reste au journal : on la
+            // relit telle quelle (même vide), dans une borne raisonnable.
+            if f.len() > 1_000 {
+                return Err(format!("line : {} champs", f.len()));
+            }
+            Command::CreateLine { stops: f.iter().map(|v| u32_of(*v)).collect::<Result<_, _>>()? }
+        }
+        "set-line" => {
+            need(5)?;
+            Command::SetLine {
+                id: u32_of(f[0])?,
+                color: u8_of(f[1])?,
+                buses: u8_of(f[2])?,
+                fare_cents: u16::try_from(f[3]).map_err(|_| format!("prix hors bornes : {}", f[3]))?,
+                articulated: f[4] != 0,
+            }
+        }
+        "remove-line" => {
+            need(1)?;
+            Command::RemoveLine { id: u32_of(f[0])? }
+        }
         develop if develop.starts_with("develop-") => {
             need(0)?;
             let slug = &develop["develop-".len()..];
@@ -345,6 +388,12 @@ mod tests {
             Command::BuildPowerLine { from: p(7, 8), to: p(-9, 10) },
             Command::RemovePowerLine { id: 4 },
             Command::Undo,
+            Command::DevelopUpgrade { upgrade: crate::progression::Upgrade::ArticulatedBuses },
+            Command::BuildBusStop { at: p(65_536 * 12, -3) },
+            Command::RemoveBusStop { id: 5 },
+            Command::CreateLine { stops: vec![0, 3, 2, 7] },
+            Command::SetLine { id: 1, color: 4, buses: 12, fare_cents: 350, articulated: true },
+            Command::RemoveLine { id: 1 },
         ]
     }
 

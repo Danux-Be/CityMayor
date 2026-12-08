@@ -1111,6 +1111,12 @@ pub struct CrowdView {
     pub crossings: Vec<CrossingTraffic>,
     /// Traversées terminées (mesure).
     pub crossed: u64,
+    /// Voyageurs aux arrêts de bus (règles 15), arrêts et apports en cours.
+    riders: Vec<Rider>,
+    rider_stops: Vec<RiderStop>,
+    riders_tick: Option<sim_core::Tick>,
+    /// Montés dans un bus (mesure).
+    pub boarded: u64,
 }
 
 impl Default for CrowdView {
@@ -1137,6 +1143,10 @@ impl Default for CrowdView {
             limit: 800,
             crossings: Vec::new(),
             crossed: 0,
+            riders: Vec::new(),
+            rider_stops: Vec::new(),
+            riders_tick: None,
+            boarded: 0,
         }
     }
 }
@@ -1851,6 +1861,232 @@ impl CrowdView {
     }
 }
 
+/// Au plus de voyageurs dessinés à un arrêt.
+pub const RIDERS_PER_STOP: usize = 8;
+/// Bus assez près d'un arrêt pour qu'on y monte (avant du bus, m).
+const DOOR_REACH_M: f32 = 16.0;
+
+/// Voyageur qui attend son bus à un arrêt (règles 15).
+#[derive(Clone, Debug)]
+pub struct Rider {
+    pub model: usize,
+    top: u32,
+    hair: u32,
+    coat: u32,
+    /// Arrêt (identifiant) et place sur le trottoir.
+    stop: u32,
+    place: usize,
+    position: [f32; 3],
+    heading: f32,
+    phase: f32,
+    scale: f32,
+    motion: Motion,
+    /// Porte où il monte, et attente avant de s'y diriger (s).
+    door: Option<[f32; 2]>,
+    delay: f32,
+}
+
+/// Bus de ligne à l'arrêt, portes ouvertes : son avant au sol, sa ligne.
+#[derive(Clone, Copy, Debug)]
+pub struct OpenDoor {
+    pub at: [f32; 2],
+    pub line: u32,
+}
+
+/// Un arrêt vu par la foule : où se tenir, combien attendent, lignes.
+#[derive(Clone, Debug)]
+struct RiderStop {
+    id: u32,
+    spot: crate::transit::StopSpot,
+    floor: f32,
+    target: usize,
+    lines: Vec<u32>,
+    credit: f32,
+}
+
+/// Part des voyageurs du matin qui attendent à cette heure.
+fn rush(hour: f32) -> f32 {
+    let h = hour.rem_euclid(24.0);
+    if (6.5..9.5).contains(&h) || (16.0..19.5).contains(&h) {
+        1.0
+    } else if (9.5..22.0).contains(&h) {
+        0.45
+    } else {
+        0.1
+    }
+}
+
+impl CrowdView {
+    /// Voyageurs aux arrêts.
+    #[must_use]
+    pub fn riders(&self) -> &[Rider] {
+        &self.riders
+    }
+
+    /// Fait attendre les voyageurs aux arrêts desservis et monter ceux d'un
+    /// arrêt où un bus de leur ligne ouvre ses portes (`doors`).
+    pub fn step_riders(&mut self, world: &World, hour: f32, doors: &[OpenDoor], dt: f32) {
+        let Some(transit) = world.transit() else {
+            self.riders.clear();
+            self.rider_stops.clear();
+            return;
+        };
+        // Arrêts et attente visée : relus à chaque tick de simulation.
+        if self.riders_tick != Some(world.current_tick()) {
+            self.riders_tick = Some(world.current_tick());
+            let traffic = world.traffic();
+            let mut stops = Vec::with_capacity(transit.stops().len());
+            for (index, stop) in transit.stops().iter().enumerate() {
+                let lines: Vec<u32> = transit
+                    .lines_at(stop.id)
+                    .into_iter()
+                    .filter(|&i| transit.status(i).is_some_and(|s| s.running > 0))
+                    .map(|i| transit.lines()[i].id)
+                    .collect();
+                let Some(spot) = crate::transit::stop_spot(world, index) else { continue };
+                if lines.is_empty() {
+                    continue;
+                }
+                let boarding = traffic.stop_use(index).0 as f32 * rush(hour);
+                let target = if boarding > 0.0 { ((boarding / 10.0).ceil() as usize).clamp(1, RIDERS_PER_STOP) } else { 0 };
+                let floor = crate::nature::ground_altitude_m(world, spot.edge[0], spot.edge[1]) + if spot.sidewalk > 0.0 { crate::roads::CURB_M } else { 0.0 };
+                let credit = self.rider_stops.iter().find(|s| s.id == stop.id).map_or(target as f32, |s| s.credit);
+                stops.push(RiderStop { id: stop.id, spot, floor, target, lines, credit });
+            }
+            self.rider_stops = stops;
+            // Arrêt supprimé ou plus desservi : ses voyageurs s'en vont.
+            let (kept, stops) = (&mut self.riders, &self.rider_stops);
+            kept.retain(|r| stops.iter().any(|s| s.id == r.stop));
+        }
+        if dt <= 0.0 {
+            return;
+        }
+        // Portes ouvertes : les voyageurs des lignes de ce bus y montent.
+        for door in doors {
+            for k in 0..self.rider_stops.len() {
+                let stop = &self.rider_stops[k];
+                let (e, a) = (stop.spot.edge, stop.spot.along);
+                let ahead = (door.at[0] - e[0]) * a[0] + (door.at[1] - e[1]) * a[1];
+                let side = ((door.at[0] - e[0]).powi(2) + (door.at[1] - e[1]).powi(2) - ahead * ahead).max(0.0).sqrt();
+                if !stop.lines.contains(&door.line) || ahead.abs() > DOOR_REACH_M || side > 8.0 {
+                    continue;
+                }
+                // La porte avant, au bord du trottoir.
+                let at = [e[0] + a[0] * (ahead - 1.5), e[1] + a[1] * (ahead - 1.5)];
+                let id = stop.id;
+                for (n, r) in self.riders.iter_mut().filter(|r| r.stop == id && r.door.is_none()).enumerate() {
+                    r.door = Some(at);
+                    r.delay = 0.3 + 0.9 * n as f32;
+                }
+            }
+        }
+        // Arrivées : peu à peu, jusqu'à l'attente visée.
+        for k in 0..self.rider_stops.len() {
+            let id = self.rider_stops[k].id;
+            let waiting = self.riders.iter().filter(|r| r.stop == id && r.door.is_none()).count();
+            let boarding = self.riders.iter().any(|r| r.stop == id && r.door.is_some());
+            let target = self.rider_stops[k].target;
+            if waiting >= target || boarding {
+                continue;
+            }
+            let credit = (self.rider_stops[k].credit + dt * target as f32 / 60.0).min(target as f32);
+            self.rider_stops[k].credit = credit;
+            for _ in 0..(credit as usize).min(target - waiting) {
+                self.rider_stops[k].credit -= 1.0;
+                self.spawn_rider(k);
+            }
+        }
+        // Marche vers la porte, puis montée.
+        let before = self.riders.len();
+        for r in &mut self.riders {
+            let clip = people().models[r.model].clip(r.motion);
+            match r.door {
+                Some(_) if r.delay > 0.0 => r.delay -= dt,
+                Some(at) => {
+                    let (dx, dz) = (at[0] - r.position[0], at[1] - r.position[2]);
+                    let left = (dx * dx + dz * dz).sqrt();
+                    if left > 0.4 {
+                        let speed = PEOPLE[r.model].1;
+                        let step = (speed * dt).min(left);
+                        r.position[0] += dx / left * step;
+                        r.position[2] += dz / left * step;
+                        r.heading = dx.atan2(dz);
+                        if r.motion != Motion::Walk {
+                            (r.motion, r.phase) = (Motion::Walk, 0.0);
+                        }
+                        let clip = people().models[r.model].clip(Motion::Walk);
+                        r.phase = (r.phase + step / (speed * clip.seconds)).fract();
+                        continue;
+                    }
+                    r.scale -= dt * 3.0;
+                }
+                None => r.scale = (r.scale + dt * 2.0).min(1.0),
+            }
+            if r.motion != Motion::Walk {
+                r.phase = (r.phase + dt / clip.seconds).fract();
+            }
+        }
+        self.riders.retain(|r| r.scale > 0.0);
+        self.boarded += (before - self.riders.len()) as u64;
+    }
+
+    /// Un voyageur de plus à l'arrêt `k`, à la première place libre.
+    fn spawn_rider(&mut self, k: usize) {
+        let stop = &self.rider_stops[k];
+        let (id, spot, floor) = (stop.id, stop.spot, stop.floor);
+        let Some(place) = (0..RIDERS_PER_STOP).find(|p| !self.riders.iter().any(|r| r.stop == id && r.place == *p)) else { return };
+        let total: u32 = PEOPLE.iter().map(|p| p.3).sum();
+        let mut roll = (self.random() % u64::from(total)) as u32;
+        let mut model = 0;
+        for (i, p) in PEOPLE.iter().enumerate() {
+            if roll < p.3 {
+                model = i;
+                break;
+            }
+            roll -= p.3;
+        }
+        let (a, b) = (self.random(), self.random());
+        let hair = if PEOPLE[model].4 == Age::Senior { 0 } else { (b % HAIR_TINTS.len() as u64) as u32 };
+        let coat = if self.unit() < self.winter * 0.9 { 1 + (self.random() % (COAT_TINTS.len() as u64 - 1)) as u32 } else { 0 };
+        // En rang le long de la bordure, sous l'abri ou près du poteau.
+        let along = place as f32 * 0.85 - 2.5 + (self.unit() - 0.5) * 0.3;
+        let back = if spot.sidewalk > 0.0 { spot.sidewalk * (0.3 + 0.3 * (place % 2) as f32) } else { 1.0 } + 0.2;
+        let x = spot.edge[0] + spot.along[0] * along + spot.outward[0] * back;
+        let z = spot.edge[1] + spot.along[1] * along + spot.outward[1] * back;
+        // Face à la rue, le regard vers le bus qui arrive.
+        let look = [-spot.outward[0] * 0.7 - spot.along[0] * 0.7, -spot.outward[1] * 0.7 - spot.along[1] * 0.7];
+        let motion = if self.unit() < 0.3 { Motion::Phone } else { Motion::Idle };
+        let phase = self.unit();
+        self.riders.push(Rider {
+            model,
+            top: (a % TOP_TINTS.len() as u64) as u32,
+            hair,
+            coat,
+            stop: id,
+            place,
+            position: [x, floor, z],
+            heading: look[0].atan2(look[1]),
+            phase,
+            scale: 0.0,
+            motion,
+            door: None,
+            delay: 0.0,
+        });
+    }
+
+    /// Pose d'un voyageur.
+    #[must_use]
+    pub fn rider_pose(&self, r: &Rider) -> WalkerPose {
+        let clip = people().models[r.model].clip(r.motion);
+        WalkerPose {
+            position: r.position,
+            direction: [r.heading.sin(), r.heading.cos()],
+            scale: r.scale,
+            row: clip.start as f32 + r.phase * clip.frames as f32,
+        }
+    }
+}
+
 /// Un pas au bord d'un passage ou dessus ; `true` à l'arrivée en face.
 fn cross_step(w: &mut Walker, network: &WalkNetwork, states: &[CrossingTraffic], dt: f32, index: usize) -> bool {
     let Some(on) = w.cross.as_mut() else { return false };
@@ -1917,8 +2153,18 @@ fn cross_step(w: &mut Walker, network: &WalkNetwork, states: &[CrossingTraffic],
 /// 11 bits, fraction 4 bits, modèle 4 bits, haut 4 bits, cheveux 3 bits.
 #[must_use]
 pub fn instance_tag(walker: &Walker, pose: &WalkerPose) -> u32 {
+    tag_of(walker.model, walker.top, walker.hair, walker.coat, pose)
+}
+
+/// Étiquette d'instance d'un voyageur (comme [`instance_tag`]).
+#[must_use]
+pub fn rider_tag(rider: &Rider, pose: &WalkerPose) -> u32 {
+    tag_of(rider.model, rider.top, rider.hair, rider.coat, pose)
+}
+
+fn tag_of(model: usize, top: u32, hair: u32, coat: u32, pose: &WalkerPose) -> u32 {
     let row = (pose.row.max(0.0) * 16.0) as u32 & 0x7FFF;
-    (row >> 4) | (row & 15) << 11 | (walker.model as u32 & 15) << 15 | (walker.top & 15) << 19 | (walker.hair & 7) << 23 | (walker.coat & 7) << 26
+    (row >> 4) | (row & 15) << 11 | (model as u32 & 15) << 15 | (top & 15) << 19 | (hair & 7) << 23 | (coat & 7) << 26
 }
 
 #[cfg(test)]
@@ -1928,6 +2174,37 @@ mod tests {
     fn demo() -> (World, WalkNetwork) {
         let (world, _, walks) = demo_with_lanes();
         (world, walks)
+    }
+
+    /// Démo (règles 15) : des voyageurs attendent sur le trottoir des
+    /// arrêts, face à la rue, et montent dans les bus de leur ligne.
+    #[test]
+    fn riders_wait_at_bus_stops_and_board_the_buses() {
+        let (world, lanes, walks) = demo_with_lanes();
+        let mut traffic = crate::vehicles::TrafficView::default();
+        traffic.set_network(lanes);
+        let mut crowd = CrowdView::default();
+        crowd.set_network(walks);
+        let transit = world.transit().unwrap();
+        let spots: Vec<_> = (0..transit.stops().len()).filter_map(|i| crate::transit::stop_spot(&world, i)).collect();
+        let (dt, mut most) = (0.05, 0);
+        for _ in 0..(420.0 / dt) as u32 {
+            traffic.step(&world, 8.0, dt);
+            let doors: Vec<OpenDoor> = traffic.vehicles().iter().filter_map(crate::vehicles::Vehicle::open_door).collect();
+            crowd.step_riders(&world, 8.0, &doors, dt);
+            most = most.max(crowd.riders().len());
+            for r in crowd.riders().iter().filter(|r| r.door.is_none()) {
+                // Sur le trottoir de son arrêt, à quelques pas du poteau.
+                let spot = spots.iter().zip(transit.stops()).find(|(_, s)| s.id == r.stop).unwrap().0;
+                let (dx, dz) = (r.position[0] - spot.edge[0], r.position[2] - spot.edge[1]);
+                let out = dx * spot.outward[0] + dz * spot.outward[1];
+                let along = dx * spot.along[0] + dz * spot.along[1];
+                assert!(out > 0.1 && out <= spot.sidewalk.max(1.0) + 0.3 && along.abs() < 4.0, "voyageur à {out} m du bord, {along} m le long");
+            }
+        }
+        eprintln!("{most} voyageurs au plus, {} montés", crowd.boarded);
+        assert!(most > 0 && most <= RIDERS_PER_STOP * transit.stops().len());
+        assert!(crowd.boarded > 0, "personne n'est monté");
     }
 
     fn demo_with_lanes() -> (World, crate::vehicles::LaneNetwork, WalkNetwork) {

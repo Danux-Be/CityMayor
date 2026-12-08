@@ -208,3 +208,23 @@ feature-taxes = Tax rates
 feature-roundabouts = Roundabouts
 feature-power-lines = Power lines
 feature-dams = Dams
+feature-bus-lines = Bus stops and lines
+upgrade-articulated-buses = Articulated buses
+
+overlay-transit = Public transport
+
+line-state-running = Running
+line-state-no-buses = No bus available: build a bus depot
+line-state-stop-off-road = A stop has lost its street
+line-state-unreachable = No route between two stops
+
+event-upgrade-developed = { $name } unlocked ({ $points } development points)
+event-bus-stop-built = Bus stop built ({ $cost })
+event-bus-stop-removed = { $lines ->
+    [0] Bus stop removed
+    [one] Bus stop removed, with the line left with a single stop
+   *[other] Bus stop removed, with { $lines } lines left with a single stop
+}
+event-line-created = New bus line opened
+event-line-changed = Bus line updated
+event-line-removed = Bus line removed

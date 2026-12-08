@@ -214,6 +214,26 @@ pub fn pylon() -> &'static (Part, Part) {
     })
 }
 
+/// Mobilier d'arrêt de bus (`tools/blender/make_services.py`) : poteau,
+/// abribus. Repère : X le long de la rue (sens des bus), Z vers le trottoir
+/// depuis le bord de la chaussée, sol du trottoir à 0.
+///
+/// # Panics
+/// Si le `.glb` embarqué n'a pas ces modèles (erreur de build).
+#[must_use]
+pub fn bus_stop() -> &'static (Part, Part) {
+    static STOP: OnceLock<(Part, Part)> = OnceLock::new();
+    STOP.get_or_init(|| {
+        let gltf = gltf::Gltf::from_slice(include_bytes!("../assets/buildings/services.glb")).unwrap_or_else(|e| panic!("services : {e}"));
+        let blob = gltf.blob.as_deref();
+        let find = |name: &str| {
+            let mesh = gltf.meshes().find(|m| m.name() == Some(name)).unwrap_or_else(|| panic!("{name} absent"));
+            read_part(&mesh, blob).unwrap_or_else(|e| panic!("{name} : {e}"))
+        };
+        (find("stop.bus_pole"), find("stop.bus_shelter"))
+    })
+}
+
 /// Pose une pièce debout en `at` (m, plan de la carte ; `floor` : altitude),
 /// son axe X selon `along` (unitaire).
 pub fn push_upright(mesh: &mut UrbanMesh, part: &Part, at: [f32; 2], floor: f32, along: [f32; 2]) {

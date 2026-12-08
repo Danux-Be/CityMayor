@@ -998,6 +998,74 @@ def power_pylon():
     m.pipe((0, -2.5, 31), (0, 2.5, 31), 0.07, tint=STEEL, n=3, far=True)
 
 
+def bus_flag(m, x, y, z, size=0.62):
+    """Plaque « bus » en drapeau au sommet d'un poteau, lisible des deux sens
+    de la rue (faces selon ±X), pictogramme de la planche des services."""
+    u, v = (BUS % 4) / 4, (BUS // 4) / 4
+    e = 0.004
+    y0, y1 = y + 0.08, y + 0.08 + size
+    m.box((x - 0.04, x + 0.04, y0 - 0.04, y1 + 0.04), z - 0.04, z + size + 0.04, PAINT, NAVY, far=False, bottom=True)
+    for s in (-1, 1):
+        a, b = (y0, y1) if s > 0 else (y1, y0)
+        m.face([(x + s * 0.045, a, z), (x + s * 0.045, b, z), (x + s * 0.045, b, z + size), (x + s * 0.045, a, z + size)],
+               [(u + e, v + e), (u + 0.25 - e, v + e), (u + 0.25 - e, v + 0.25 - e), (u + e, v + 0.25 - e)], SERVICE, W, (s, 0, 0), False)
+
+
+def bus_stop_props():
+    """Mobilier d'un arrêt de bus (lu à part par le jeu : pas un service).
+
+    Repère : X le long de la rue (sens des bus), Y vers le trottoir depuis la
+    bordure de la chaussée (Y = 0), sol du trottoir à Z = 0."""
+    # Poteau d'arrêt : mât, plaque en drapeau, horaires, poubelle.
+    m = Service("stop.bus_pole")
+    cat.MODELS.append(m)
+    m.cyl(0, 0.45, 0.05, -0.3, 3.0, PAINT, (0.32, 0.34, 0.37), 8, far=False)
+    bus_flag(m, 0, 0.45, 2.3)
+    m.box((-0.2, 0.2, 0.39, 0.42), 1.2, 1.75, PAINT, (0.94, 0.94, 0.9), far=False, bottom=True)
+    m.box((-0.17, 0.17, 0.375, 0.39), 1.25, 1.7, SIGNS, (0.9, 0.92, 0.95), far=False)
+    m.cyl(0.55, 0.65, 0.2, 0.0, 0.85, PAINT, (0.18, 0.36, 0.26), 10, far=False)
+    m.cyl(0.55, 0.65, 0.22, 0.85, 0.9, PAINT, DARK, 10, far=False)
+
+    # Abribus : dalle, verrière (fond et joues), toit en débord, banc,
+    # panneau publicitaire, poteau et plaque.
+    m = Service("stop.bus_shelter")
+    cat.MODELS.append(m)
+    x0, x1, y0, y1, h = -2.4, 2.4, 0.55, 2.05, 2.45
+    glass = (0.72, 0.84, 0.88)
+    frame = (0.22, 0.24, 0.27)
+    m.box((x0 - 0.3, x1 + 0.3, 0.3, y1 + 0.25), -0.2, 0.02, PAVING, (0.86, 0.85, 0.82), far=False)
+    # Montants.
+    for px in (x0, x0 + (x1 - x0) / 3, x0 + 2 * (x1 - x0) / 3, x1):
+        m.box((px - 0.05, px + 0.05, y1 - 0.1, y1), 0.0, h, PAINT, frame, far=False)
+    for px in (x0, x1):
+        m.box((px - 0.05, px + 0.05, y0, y0 + 0.1), 0.0, h, PAINT, frame, far=False)
+    # Fond vitré, et deux joues vitrées (vides en bas, pour passer).
+    m.wall((x1, y1 - 0.05), (x0, y1 - 0.05), 0.12, h - 0.08, PAINT, glass, out=(0, 1), far=True, snap=False)
+    m.wall((x0, y1 - 0.05), (x1, y1 - 0.05), 0.12, h - 0.08, PAINT, glass, out=(0, -1), far=False, snap=False)
+    for px, out in ((x0, -1), (x1, 1)):
+        m.wall((px, y0 + 0.1), (px, y1 - 0.1), 0.5, h - 0.08, PAINT, glass, out=(out, 0), far=True, snap=False)
+        m.wall((px, y1 - 0.1), (px, y0 + 0.1), 0.5, h - 0.08, PAINT, glass, out=(-out, 0), far=False, snap=False)
+    # Lisses hautes et basses.
+    m.box((x0, x1, y1 - 0.1, y1), 0.06, 0.14, PAINT, frame, far=False)
+    m.box((x0, x1, y1 - 0.1, y1), h - 0.12, h, PAINT, frame, far=False)
+    # Toit : plaque légèrement inclinée vers le fond, débord côté rue.
+    roof = [(x0 - 0.25, y0 - 0.35, h + 0.12), (x1 + 0.25, y0 - 0.35, h + 0.12), (x1 + 0.25, y1 + 0.15, h), (x0 - 0.25, y1 + 0.15, h)]
+    m.poly(roof, ZINC, (0.82, 0.84, 0.86), (0, 0, 1))
+    m.poly([(a, b, c - 0.08) for a, b, c in roof], PAINT, (0.88, 0.89, 0.9), (0, 0, -1), False)
+    m.box((x0 - 0.25, x1 + 0.25, y0 - 0.4, y0 - 0.3), h + 0.02, h + 0.22, PAINT, frame, far=False, bottom=True)
+    # Banc contre le fond.
+    m.box((x0 + 0.5, x1 - 1.4, y1 - 0.55, y1 - 0.15), 0.42, 0.48, CEDAR, (0.8, 0.62, 0.45), far=False)
+    for px in (x0 + 0.7, x1 - 1.6):
+        m.box((px - 0.04, px + 0.04, y1 - 0.5, y1 - 0.2), 0.0, 0.42, PAINT, frame, far=False)
+    # Panneau publicitaire lumineux, à l'extrémité aval.
+    m.box((x1 - 1.15, x1 - 0.15, y1 - 0.32, y1 - 0.12), 0.1, 2.05, PAINT, frame, far=False)
+    m.box((x1 - 1.08, x1 - 0.22, y1 - 0.34, y1 - 0.32), 0.25, 1.95, SIGNS, (0.98, 0.96, 0.9), far=False)
+    # Bandeau du nom au-dessus de l'entrée, et le poteau avec sa plaque.
+    m.box((x0 + 0.3, x0 + 1.9, y0 - 0.33, y0 - 0.27), h - 0.25, h - 0.02, PAINT, NAVY, far=False, bottom=True)
+    m.cyl(x1 + 0.9, 0.45, 0.05, -0.3, 3.0, PAINT, (0.32, 0.34, 0.37), 8, far=False)
+    bus_flag(m, x1 + 0.9, 0.45, 2.3)
+
+
 # --------------------------------------------------------------- eau
 
 def water_tower():
@@ -1840,7 +1908,7 @@ BUILDERS = [
     city_hall, welfare_office, central_bank,
     post_office, post_sorting, telecom_tower, radio_mast,
     lambda: coal_plant("small_coal_plant", 7, 8, 1, 0), lambda: coal_plant("coal_plant", 12, 9, 2, 1),
-    gas_plant, nuclear_plant, geothermal_plant, solar_station, wind_turbine, transformer_station, battery_storage, power_pylon,
+    gas_plant, nuclear_plant, geothermal_plant, solar_station, wind_turbine, transformer_station, battery_storage, power_pylon, bus_stop_props,
     water_tower, groundwater_pump, water_pumping_station, wastewater_plant, sewage_outlet,
     landfill, incineration_plant, recycling_center,
     bus_depot, bus_station, taxi_depot, tram_depot, subway_station, train_station, parking_hall, automated_parking,

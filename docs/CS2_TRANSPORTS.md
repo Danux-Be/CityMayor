@@ -145,6 +145,89 @@ voies partagé ; T6 et T7 se raccrochent aux lignes et à l'extérieur ; T8
 demande l'économie des biens. Les nœuds de l'arbre (dépôt de tram, métro,
 gare) existent déjà ; les ports, marinas et aéroports y entreront.
 
+## Lot T1 : bus (fait, règles 15)
+
+Le socle de tous les transports : arrêts, lignes, flotte, choix du mode,
+panneau et vue d'information. Code : `sim-core/src/transit.rs` (réseau),
+`sim-core/src/traffic.rs` (voyageurs), `render/src/transit.rs` (mobilier,
+rubans), `render/src/vehicles.rs` (bus), `render/src/pedestrians.rs`
+(voyageurs aux arrêts), `render/src/hud/transit.rs` (panneaux).
+
+- **Arrêts** (`Command::BuildBusStop`, 500 $, 15 $ par mois) : au bord
+  d'une rue, à 24 m au plus du clic, du côté cliqué (circulation à droite).
+  Refusés sur l'autoroute et les anneaux de rond-point, à moins de 20 m
+  d'un carrefour, à moins de 40 m d'un autre arrêt du même côté, sur un
+  terrain pas acheté. Un arrêt garde son point et son sens : si la route
+  est coupée ou refaite, il se replace sur celle qui passe là, sinon il
+  reste orphelin (« hors route ») et ses lignes s'arrêtent. Le démolir
+  retire les lignes qui n'auraient plus deux arrêts.
+- **Lignes** (`Command::CreateLine`) : une boucle de 2 à 40 arrêts,
+  parcourue dans l'ordre puis retour au premier. Le tracé est le plus court
+  chemin orienté entre deux arrêts (sens uniques respectés, pas de
+  demi-tour) ; un arrêt injoignable met la ligne en défaut avec le tronçon
+  fautif. Réglages (`Command::SetLine`) : bus demandés (1 à 30, 3 par
+  défaut), billet (0 à 10 $ par pas de 0,50 $, 2 $ par défaut), couleur
+  (12 teintes), bus articulés. Suppression : `Command::RemoveLine`.
+- **Flotte** : chaque dépôt de bus loge 20 bus, pris par les lignes dans
+  l'ordre de création ; sans dépôt, rien ne roule (« no buses »). Un bus
+  standard a 70 places, un articulé 110. Un tour de ligne dure le temps de
+  route à 50 km/h (6 s de plus par carrefour) et 20 s à chaque arrêt ;
+  l'intervalle est ce tour divisé par les bus en service ; la capacité est
+  bus × places × tours par heure.
+- **Voyageurs** : parmi les actifs qui ne marchent pas, ceux dont les deux
+  parcelles sont à moins de 600 m d'un arrêt d'une même ligne comparent
+  le bus (marche jusqu'à l'arrêt, demi-intervalle d'attente, trajet, marche
+  finale, billet ramené en temps : 1,2 s par centime) à la voiture. La
+  part du bus va de 85 % (bus 15 min plus rapide) à 0 (30 min plus lent).
+  Une ligne pleine renvoie les suivants dans leur voiture (« refusés »).
+  Les voyageurs marchent sur les tronçons de départ et d'arrivée ; les bus
+  chargent les routes de leur tracé. Les petits trajets cumulent leurs
+  restes d'arrondi pour ne pas tomber tous à zéro.
+- **Budget** : billets (voyageurs du mois × prix) et entretien (dépôt
+  2 500 $, arrêt 15 $, bus en service 400 $, +40 % pour un articulé) ont
+  leurs lignes dans le budget. Alertes : lignes à l'arrêt, lignes pleines.
+- **Progression** : le dépôt de bus vient au palier 4 avec la famille
+  Transports ; arrêts et lignes s'ouvrent avec lui (`Feature::BusLines`).
+  La première ligne rapporte 25 points d'expansion. Les bus articulés sont
+  une amélioration de l'arbre (`Upgrade::ArticulatedBuses`, palier 6,
+  2 points, `Command::DevelopUpgrade`).
+- **Règles 15** : tout ce qui précède. Sous les règles 14, aucune commande
+  de transport n'existe (les anciennes parties se rejouent à l'identique :
+  testé sur la démo et sur une partie de bus rejouée aux règles 14).
+- **Interface** : bouton Transports de la barre d'outils (dès les
+  règles 15), avec l'outil d'arrêt (fantôme : côté, coût, raison d'un
+  refus), l'outil de ligne (cliquer les arrêts, recliquer le premier pour
+  fermer ; tracé et numéros en surimpression) et le panneau des lignes
+  (voyageurs, flotte, une ligne par ligne avec sa charge). Un clic sur un
+  arrêt ouvre sa fiche (lignes, montées, descentes, entretien) ; un clic
+  sur une ligne du panneau ouvre la fiche de ligne (état, longueur, tour,
+  bus, fréquence, voyageurs et capacité, refusés, billets du mois,
+  entretien) avec ses boutons (bus ±, billet ±, couleur, articulés,
+  supprimer). Les rubans colorés des lignes s'affichent avec le menu
+  Transports, le panneau, une ligne choisie, un outil de bus ou la vue
+  Transports (desserte à pied de 600 m autour des arrêts servis).
+- **Rendu** : poteau d'arrêt (rues) et abribus vitré avec banc
+  (avenues et boulevards), modélisés dans Blender
+  (`tools/blender/make_services.py` : `stop.bus_pole`,
+  `stop.bus_shelter`). Les bus de ligne, à la couleur de leur ligne,
+  partent répartis le long de la boucle, prennent la voie du bord avant un
+  arrêt, s'y arrêtent 12 s et repartent ; les bus en trop rentrent. Des
+  voyageurs (jusqu'à 8 par arrêt, selon les montées et l'heure) attendent
+  sur le trottoir, face à la rue, certains au téléphone ; quand un bus de
+  leur ligne ouvre ses portes, ils marchent jusqu'à la porte avant et
+  montent.
+- **Démo** : un dépôt sur la rive est, une ligne de 5 arrêts sur l'avenue
+  et une rue (abribus et poteau), une de 3 arrêts autour du pâté du
+  boulevard ouest.
+- Captures : `CITYMAYOR_TRANSIT=1` (tour : poteau, abribus, bus à l'arrêt,
+  lignes de haut), `CITYMAYOR_OVERLAY=transit`, `CITYMAYOR_MENU=transport`,
+  `CITYMAYOR_PANEL=lines|stop`, `CITYMAYOR_TOOL=bus-stop|bus-line`.
+- **Pas encore** : pas de modèle de bus articulé (une ligne articulée
+  montre des bus standard ; places et entretien sont bien ceux des
+  articulés) ; les voyageurs qui descendent ne sont pas dessinés ; pas de
+  lignes de nuit ni d'horaires ; pas de correspondances (un voyageur prend
+  une seule ligne) ; pas de voies réservées aux bus. Taxis et cars : T2.
+
 ## Points d'attention
 
 - **Coût par tick** : le choix du mode et la charge des lignes se calculent

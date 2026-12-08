@@ -333,7 +333,7 @@ pub fn run() {
                 season_look,
                 adapt_fog,
                 refresh_city,
-                (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines).chain(),
+                (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops).chain(),
                 animate_traffic,
                 signal_clock,
                 animate_crowd,
@@ -904,6 +904,31 @@ fn refresh_power_lines(sim: Res<Sim>, handles: Res<Handles>, mut commands: Comma
     shown.1 = world.terrain_revision();
 }
 
+/// Arrêts de bus affichés : révision des transports et du relief, entité.
+type ShownStops = (Option<(u32, u32)>, Option<(Entity, Handle<Mesh>)>);
+
+/// Mobilier des arrêts de bus : un maillage pour tous, refait quand les
+/// arrêts (ou leurs rues) ou le relief changent.
+fn refresh_bus_stops(sim: Res<Sim>, handles: Res<Handles>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut shown: Local<ShownStops>) {
+    let world = &sim.world;
+    let key = world.transit().map(|t| (t.revision(), world.terrain_revision()));
+    if key == shown.0 {
+        return;
+    }
+    shown.0 = key;
+    if let Some((entity, handle)) = shown.1.take() {
+        commands.entity(entity).despawn();
+        meshes.remove(&handle);
+    }
+    let data = crate::transit::stop_props(world);
+    if data.is_empty() {
+        return;
+    }
+    let handle = meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD));
+    let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default())).id();
+    shown.1 = Some((entity, handle));
+}
+
 fn stream_rivers(sim: Res<Sim>, rivers: Option<ResMut<Rivers>>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     if let Some(mut rivers) = rivers {
         rivers.refresh(&sim.world, &mut commands, &mut meshes, RIVER_CHUNKS_PER_FRAME);
@@ -1329,6 +1354,7 @@ fn animate_crowd(
     sim: Res<Sim>,
     mut city: ResMut<City>,
     mut crowd: ResMut<Crowd>,
+    cars: Res<Cars>,
     camera: Query<&Transform, With<OrbitCamera>>,
     mut shown: Query<ShownPerson, (With<Pedestrian>, Without<OrbitCamera>)>,
 ) {
@@ -1339,11 +1365,27 @@ fn animate_crowd(
     if let Some(walks) = city.walks.take() {
         crowd.view.set_network(walks);
     }
-    crowd.view.step(&sim.world, hour_shown(&sim), time.delta_secs().min(0.1) * time_factor(&sim));
+    let dt = time.delta_secs().min(0.1) * time_factor(&sim);
+    crowd.view.step(&sim.world, hour_shown(&sim), dt);
+    // Voyageurs aux arrêts : ils montent dans les bus aux portes ouvertes.
+    let doors: Vec<pedestrians::OpenDoor> = cars.view.vehicles().iter().filter_map(vehicles::Vehicle::open_door).collect();
+    crowd.view.step_riders(&sim.world, hour_shown(&sim), &doors, dt);
     let eye = camera.iter().next().map_or(Vec3::ZERO, |t| t.translation);
     let detail = crowd.detail_m.max(10.0);
-    for (index, walker) in crowd.view.walkers().iter().enumerate() {
-        let pose = crowd.view.pose(walker);
+    let figures: Vec<(usize, pedestrians::WalkerPose, u32)> = crowd
+        .view
+        .walkers()
+        .iter()
+        .map(|w| {
+            let pose = crowd.view.pose(w);
+            (w.model, pose, pedestrians::instance_tag(w, &pose))
+        })
+        .chain(crowd.view.riders().iter().map(|r| {
+            let pose = crowd.view.rider_pose(r);
+            (r.model, pose, pedestrians::rider_tag(r, &pose))
+        }))
+        .collect();
+    for (index, &(model, pose, tag)) in figures.iter().enumerate() {
         let position = Vec3::from(pose.position);
         let distance = eye.distance(position);
         let lod = if distance < detail {
@@ -1359,12 +1401,11 @@ fn animate_crowd(
             rotation: Quat::from_rotation_y(pose.direction[0].atan2(pose.direction[1])),
             scale: Vec3::splat(pose.scale.max(0.01)),
         };
-        let tag = pedestrians::instance_tag(walker, &pose);
         let visibility = if visible { Visibility::Inherited } else { Visibility::Hidden };
         if index >= crowd.pool.len() {
             let entity = commands
                 .spawn((
-                    Mesh3d(crowd.meshes[walker.model][lod].clone()),
+                    Mesh3d(crowd.meshes[model][lod].clone()),
                     MeshMaterial3d(crowd.material.clone()),
                     bevy::mesh::MeshTag::new(tag),
                     transform,
@@ -1372,7 +1413,7 @@ fn animate_crowd(
                     Pedestrian,
                 ))
                 .id();
-            crowd.pool.push((entity, (walker.model, lod)));
+            crowd.pool.push((entity, (model, lod)));
             continue;
         }
         let (entity, current) = &mut crowd.pool[index];
@@ -1381,13 +1422,13 @@ fn animate_crowd(
         if visible {
             *t = transform;
             mesh_tag.value = tag;
-            if *current != (walker.model, lod) {
-                *current = (walker.model, lod);
-                mesh3d.0 = crowd.meshes[walker.model][lod].clone();
+            if *current != (model, lod) {
+                *current = (model, lod);
+                mesh3d.0 = crowd.meshes[model][lod].clone();
             }
         }
     }
-    for (entity, _) in &crowd.pool[crowd.view.walkers().len().min(crowd.pool.len())..] {
+    for (entity, _) in &crowd.pool[figures.len().min(crowd.pool.len())..] {
         if let Ok((_, mut v, _, _)) = shown.get_mut(*entity) {
             v.set_if_neq(Visibility::Hidden);
         }
@@ -2834,6 +2875,24 @@ impl Tour {
                 }
             }
         }
+        // `CITYMAYOR_TRANSIT` : un arrêt de rue (poteau), un abribus, un bus
+        // de ligne suivi, et les lignes vues de haut.
+        if let Some(transit) = world.transit().filter(|_| std::env::var_os("CITYMAYOR_TRANSIT").is_some()) {
+            let ground = |x: f32, z: f32| Vec3::new(x, nature::ground_altitude_m(world, x, z), z);
+            let class = |i: usize| transit.place(i).and_then(|p| world.roads().segment(p.segment)).map(|s| s.spec.class);
+            let shelter = (0..transit.stops().len()).find(|i| class(*i).is_some_and(|c| c != sim_core::RoadClass::Street));
+            let pole = (0..transit.stops().len()).find(|i| class(*i) == Some(sim_core::RoadClass::Street));
+            for (name, stop) in [("arret-poteau", pole), ("abribus", shelter)] {
+                if let Some(place) = stop.and_then(|i| transit.place(i)) {
+                    views.push((name.to_owned(), ground(place.curb.x.to_f32(), place.curb.y.to_f32()), 2.0, 0.45, 26.0));
+                }
+            }
+            if let Some(place) = transit.place(0) {
+                let at = ground(place.curb.x.to_f32(), place.curb.y.to_f32());
+                views.push(("bus-ligne".to_owned(), at, 0.6, 0.55, 30.0));
+                views.push(("lignes-de-haut".to_owned(), at, 0.4, 1.2, 520.0));
+            }
+        }
         if std::env::var_os("CITYMAYOR_DAM").is_some() {
             if let Some((a, b)) = scene::dam_site(world) {
                 let (x, z) = ((a.x.to_f32() + b.x.to_f32()) * 0.5, (a.y.to_f32() + b.y.to_f32()) * 0.5);
@@ -2992,6 +3051,7 @@ fn tour_step(
         "police" => Some(vehicles::Duty::Police),
         "pompiers" => Some(vehicles::Duty::Fire),
         "bus-scolaire" => Some(vehicles::Duty::SchoolBus),
+        "bus-ligne" => Some(vehicles::Duty::Line),
         _ => None,
     };
     if let Some(duty) = duty {

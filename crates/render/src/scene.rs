@@ -54,6 +54,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let policed = rules >= sim_core::POLICE_RULES;
     let fire_safe = rules >= sim_core::FIRE_RULES;
     let schooled = rules >= sim_core::EDUCATION_RULES;
+    let bused = rules >= sim_core::TRANSIT_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -80,6 +81,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     if schooled {
         budget.start_funds_cents += DEMO_SCHOOLS.iter().map(|(kind, _)| kind.cost_cents()).sum::<i64>();
     }
+    if bused {
+        budget.start_funds_cents += DEMO_BUS_DEPOT.0.cost_cents() + DEMO_BUS_STOPS as i64 * sim_core::transit::STOP_COST_CENTS;
+    }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
     let mut plan = DemoPlan::default();
@@ -90,24 +94,28 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let ring = Point::new(m_of(cx), m_of(cy));
     world.queue(Command::BuildRoundabout { center: ring, radius_m: Fixed::from_int(DEMO_ROUNDABOUT_RADIUS_M), spec: RoadSpec::ONE_WAY });
     plan.ring = Some(([tile_m(cx), tile_m(cy)], DEMO_ROUNDABOUT_RADIUS_M as f32));
-    plan.road(&mut world, &[[14.0, 55.0], [32.0, 61.0], [52.0, 56.0], [cx - r_tiles, cy]], RoadSpec::BOULEVARD);
+    let boulevard_west = plan.road(&mut world, &[[14.0, 55.0], [32.0, 61.0], [52.0, 56.0], [cx - r_tiles, cy]], RoadSpec::BOULEVARD);
     // Le boulevard franchit le fleuve (pont) vers le quartier de la rive est.
     plan.road(&mut world, &[[cx + r_tiles, cy], [90.0, 62.0], [108.0, 57.0], [150.0, 60.0], [172.0, 55.0]], RoadSpec::BOULEVARD);
 
     // --- avenues et rues en biais, du nord au sud, coupant le boulevard.
     let west = plan.road(&mut world, &[[20.0, 24.0], [25.0, 58.0], [19.0, 96.0]], RoadSpec::TWO_WAY);
-    plan.road(&mut world, &[[40.0, 20.0], [45.0, 40.0], [50.0, 76.0], [45.0, 100.0]], RoadSpec::AVENUE);
+    let avenue = plan.road(&mut world, &[[40.0, 20.0], [45.0, 40.0], [50.0, 76.0], [45.0, 100.0]], RoadSpec::AVENUE);
     let east = plan.road(&mut world, &[[100.0, 22.0], [106.0, 46.0], [104.0, 74.0], [108.0, 100.0]], RoadSpec::TWO_WAY);
     // Rond-point : au nord vers l'autoroute, au sud vers les quartiers.
     plan.road(&mut world, &[[cx, cy + r_tiles], [74.0, 80.0], [71.0, 101.0]], RoadSpec::TWO_WAY);
 
     // --- rues courbes d'ouest en est, d'une rue de bord à l'autre : elles
     // croisent l'avenue et l'axe du rond-point (carrefours en croix).
+    let mut street_74 = Vec::new();
     for (k, y) in [30.0f32, 42.0, 74.0, 86.0].into_iter().enumerate() {
         let (Some(a), Some(b)) = (at_row(&west, y), at_row(&east, y)) else { continue };
         let wave = if k % 2 == 0 { 2.5 } else { -2.5 };
         let spec = if k == 1 { RoadSpec::ONE_WAY_SINGLE } else { RoadSpec::TWO_WAY };
-        plan.road(&mut world, &[a, [38.0, y + wave], [60.0, y - wave], [86.0, y + wave], b], spec);
+        let line = plan.road(&mut world, &[a, [38.0, y + wave], [60.0, y - wave], [86.0, y + wave], b], spec);
+        if k == 2 {
+            street_74 = line;
+        }
     }
 
     // --- rive est : une rue nord-sud, deux rues en travers, et un second
@@ -157,6 +165,27 @@ pub fn demo_city_with_rules(rules: u32) -> World {
         for (kind, [x, y]) in DEMO_SCHOOLS {
             world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
         }
+    }
+    // Bus (règles 15) : un dépôt sur la rive est ; une ligne sur l'avenue
+    // (abribus) avec un arrêt de rue (poteau) ; une qui fait le tour du pâté
+    // du boulevard, de l'avenue et de la rue ouest (un arrêt partagé).
+    if bused {
+        let (kind, [x, y]) = DEMO_BUS_DEPOT;
+        world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
+        let stops = [
+            beside(&avenue, [tile_m(44.0), tile_m(36.0)], 1.0),
+            beside(&avenue, [tile_m(50.0), tile_m(66.0)], 1.0),
+            beside(&street_74, [tile_m(67.0), tile_m(73.0)], 1.0),
+            beside(&avenue, [tile_m(50.0), tile_m(66.0)], -1.0),
+            beside(&avenue, [tile_m(44.0), tile_m(36.0)], -1.0),
+            beside(&boulevard_west, [tile_m(38.0), tile_m(60.0)], 1.0),
+            beside(&west, [tile_m(24.0), tile_m(66.0)], -1.0),
+        ];
+        for at in stops.into_iter().flatten() {
+            world.queue(Command::BuildBusStop { at });
+        }
+        world.queue(Command::CreateLine { stops: vec![0, 1, 2, 3, 4] });
+        world.queue(Command::CreateLine { stops: vec![5, 1, 6] });
     }
     // Police : un commissariat central à l'est, une prison au nord.
     if policed {
@@ -223,6 +252,31 @@ const DEMO_SCHOOLS: [(sim_core::ServiceKind, [f32; 2]); 3] = [
     (sim_core::ServiceKind::HighSchool, [85.0, 63.0]),
     (sim_core::ServiceKind::ElementarySchool, [160.0, 50.0]),
 ];
+
+/// Dépôt de bus de la démo, en tuiles : au sud de la rue de la rive est.
+const DEMO_BUS_DEPOT: (sim_core::ServiceKind, [f32; 2]) = (sim_core::ServiceKind::BusDepot, [160.0, 81.0]);
+/// Arrêts de bus de la démo.
+const DEMO_BUS_STOPS: usize = 7;
+
+/// Point où poser un arrêt au bord d'une polyligne (mètres), près de
+/// `near` : côté des véhicules qui la parcourent dans son sens (`side` 1),
+/// ou en sens inverse (−1).
+fn beside(line: &[[f32; 2]], near: [f32; 2], side: f32) -> Option<Point> {
+    let k = (0..line.len()).min_by(|a, b| {
+        let d = |i: usize| (line[i][0] - near[0]).powi(2) + (line[i][1] - near[1]).powi(2);
+        d(*a).total_cmp(&d(*b))
+    })?;
+    let (a, b) = (line[k.saturating_sub(1)], line[(k + 1).min(line.len() - 1)]);
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1e-3 {
+        return None;
+    }
+    // Bord droit du sens de marche : (−dy, dx), comme la simulation.
+    let (nx, ny) = (-dy / len * side, dx / len * side);
+    let fixed = |v: f32| Fixed::from_raw((f64::from(v) * 65_536.0).round() as i64);
+    Some(Point::new(fixed(line[k][0] + nx * 9.0), fixed(line[k][1] + ny * 9.0)))
+}
 
 /// Mètres par tuile (démo).
 const TILE_M: f32 = sim_core::TILE_SIZE_M as f32;
@@ -1082,6 +1136,39 @@ mod tests {
         assert!(focus[0] > 0.0 && focus[2] > 0.0);
     }
 
+    /// Démo (règles 15) : deux lignes de bus qui roulent, des voyageurs ;
+    /// sous les règles 14, aucun bus.
+    #[test]
+    fn the_demo_runs_two_bus_lines() {
+        let mut world = demo_city_with_rules(sim_core::RULES);
+        let report = world.tick();
+        let events: Vec<_> =
+            report.events.iter().filter(|e| matches!(e, sim_core::SimEvent::CommandRejected { .. } | sim_core::SimEvent::BusStopBuilt { .. })).collect();
+        assert_eq!(report.rejects().count(), 0, "{events:?}");
+        // Jusqu'au premier balayage complet du trafic (la ville pousse).
+        for _ in 0..4_000 {
+            if !world.traffic().trips().is_empty() {
+                break;
+            }
+            world.tick();
+        }
+        let transit = world.transit().expect("transports");
+        assert_eq!((transit.stops().len(), transit.lines().len()), (DEMO_BUS_STOPS, 2));
+        for i in 0..2 {
+            let status = transit.status(i).unwrap();
+            assert_eq!(status.state, sim_core::LineState::Running, "ligne {i}");
+            assert!(status.running > 0);
+        }
+        assert!(world.traffic().riders() > 0, "personne dans les bus : {} habitants, {} trajets", world.snapshot().population, world.traffic().trips().len());
+        // Poteau sur la rue, abribus sur l'avenue et le boulevard.
+        let classes: Vec<_> = (0..DEMO_BUS_STOPS).map(|i| world.roads().segment(transit.place(i).unwrap().segment).unwrap().spec.class).collect();
+        assert!(classes.contains(&sim_core::RoadClass::Street) && classes.contains(&sim_core::RoadClass::Boulevard));
+        let mut old = demo_city_with_rules(sim_core::TRANSIT_RULES - 1);
+        old.set_rules(sim_core::TRANSIT_RULES - 1);
+        assert_eq!(old.tick().rejects().count(), 0);
+        assert!(old.transit().is_none() && old.services().iter().all(|s| s.kind != sim_core::ServiceKind::BusDepot));
+    }
+
     /// Le pâté de test se peuple (les verrous du terrassement s'y vérifient).
     #[test]
     fn small_block_gets_inhabited() {
@@ -1150,7 +1237,7 @@ mod tests {
         }
         assert_eq!(roads.roundabouts().len(), 1);
         // Centrale, eau et décharge posées.
-        assert_eq!(world.services().len(), 1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len());
+        assert_eq!(world.services().len(), 1 + DEMO_WATERWORKS.len() + 1 + DEMO_HEALTH.len() + DEMO_POLICE.len() + 1 + DEMO_SCHOOLS.len() + 1);
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.
         let tile = world.config().tile_size_m as f32;

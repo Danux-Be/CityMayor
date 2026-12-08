@@ -62,6 +62,10 @@ pub struct BudgetBreakdown {
     pub power_purchases_cents: i64,
     /// Emplois qualifiés : impôts en plus grâce au niveau d'études.
     pub education_income_cents: i64,
+    /// Billets de bus vendus.
+    pub transit_fares_cents: i64,
+    /// Entretien des dépôts, des bus en service et des arrêts.
+    pub transit_upkeep_cents: i64,
     /// Travaux déjà payés dans le mois (terrassement), remboursements déduits.
     pub works_cents: i64,
 }
@@ -77,6 +81,8 @@ pub struct NatureBudget {
     pub power_purchases_cents: i64,
     /// Emplois qualifiés : impôts en plus, en millièmes des impôts.
     pub skilled_bonus_permille: i64,
+    pub transit_fares_cents: i64,
+    pub transit_upkeep_cents: i64,
 }
 
 impl BudgetBreakdown {
@@ -87,6 +93,7 @@ impl BudgetBreakdown {
             .saturating_add(self.resource_income_cents)
             .saturating_add(self.power_sales_cents)
             .saturating_add(self.education_income_cents)
+            .saturating_add(self.transit_fares_cents)
     }
 
     #[must_use]
@@ -96,6 +103,7 @@ impl BudgetBreakdown {
             .saturating_add(self.snow_clearing_cents)
             .saturating_add(self.service_upkeep_cents)
             .saturating_add(self.power_purchases_cents)
+            .saturating_add(self.transit_upkeep_cents)
             .saturating_add(self.works_cents)
     }
 
@@ -171,6 +179,8 @@ impl Treasury {
             service_upkeep_cents: nature.service_upkeep_cents,
             power_sales_cents: nature.power_sales_cents,
             power_purchases_cents: nature.power_purchases_cents,
+            transit_fares_cents: nature.transit_fares_cents,
+            transit_upkeep_cents: nature.transit_upkeep_cents,
             works_cents: self.works_cents,
         }
     }
@@ -255,5 +265,9 @@ mod tests {
         let nature = NatureBudget { resource_income_cents: 900, snow_clearing_cents: 200, service_upkeep_cents: 300, ..NatureBudget::default() };
         let b = Treasury::new(&params).estimate(&Census::default(), 0, 0, nature, &params);
         assert_eq!((b.income_cents(), b.expenses_cents(), b.net_cents()), (900, 500, 400));
+        // Les bus : billets en recette, entretien en dépense.
+        let nature = NatureBudget { transit_fares_cents: 700, transit_upkeep_cents: 250, ..NatureBudget::default() };
+        let b = Treasury::new(&params).estimate(&Census::default(), 0, 0, nature, &params);
+        assert_eq!((b.income_cents(), b.expenses_cents(), b.net_cents()), (700, 250, 450));
     }
 }
