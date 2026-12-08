@@ -127,6 +127,10 @@ pub enum AlertKind {
     JailsFull { count: u32 },
     /// Le budget du mois est en déficit (centimes).
     Deficit { net_cents: i64 },
+    /// Lignes de bus à l'arrêt (sans bus, arrêt hors route, tracé coupé).
+    LinesDown { count: u32 },
+    /// Lignes pleines : des voyageurs restent sur le quai (par heure).
+    LinesFull { refused: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +156,8 @@ impl Alert {
             AlertKind::CemeteryFull { .. } => "alert-cemetery-full",
             AlertKind::JailsFull { .. } => "alert-jails-full",
             AlertKind::Deficit { .. } => "alert-deficit",
+            AlertKind::LinesDown { .. } => "alert-lines-down",
+            AlertKind::LinesFull { .. } => "alert-lines-full",
         }
     }
 }
@@ -289,6 +295,16 @@ impl World {
         }
         if let Some(police) = self.police().filter(|p| p.full_prisons + p.full_stations > 0) {
             alerts.push(general(AlertKind::JailsFull { count: police.full_prisons + police.full_stations }));
+        }
+        if let Some(transit) = self.transit() {
+            let down = (0..transit.lines().len()).filter(|i| transit.status(*i).is_some_and(|s| s.state != crate::transit::LineState::Running)).count();
+            if down > 0 {
+                alerts.push(general(AlertKind::LinesDown { count: down as u32 }));
+            }
+            let refused: u32 = (0..transit.lines().len()).map(|i| self.traffic().line_riders(i).1).sum();
+            if refused > 0 {
+                alerts.push(general(AlertKind::LinesFull { refused }));
+            }
         }
         for p in Problem::ALL {
             let (residents, buildings, at) = tally[p as usize];

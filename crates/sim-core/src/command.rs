@@ -121,6 +121,21 @@ pub enum Command {
     SetProgression { enabled: bool },
     /// Achète un nœud de l'arbre de développement (règles 14 et plus).
     DevelopService { kind: ServiceKind },
+    /// Achète une amélioration de l'arbre (règles 15 et plus).
+    DevelopUpgrade { upgrade: crate::progression::Upgrade },
+    /// Pose un arrêt de bus au bord de la rue la plus proche, du côté du
+    /// point (règles 15 et plus).
+    BuildBusStop { at: Point },
+    /// Retire un arrêt de bus (et des lignes qui le desservent).
+    RemoveBusStop { id: u32 },
+    /// Ouvre une ligne de bus sur ces arrêts, parcourus dans l'ordre puis
+    /// retour au premier.
+    CreateLine { stops: Vec<u32> },
+    /// Règle une ligne : couleur, bus demandés, prix du billet, bus
+    /// articulés.
+    SetLine { id: u32, color: u8, buses: u8, fare_cents: u16, articulated: bool },
+    /// Supprime une ligne de bus.
+    RemoveLine { id: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,6 +162,8 @@ pub enum CommandError {
     Undeveloped { kind: ServiceKind },
     /// Nœud de l'arbre refusé.
     Tree(crate::progression::TreeError),
+    /// Arrêt ou ligne de bus refusés.
+    Transit(crate::transit::TransitError),
 }
 
 impl CommandError {
@@ -166,6 +183,7 @@ impl CommandError {
             CommandError::Locked { .. } => "error-locked",
             CommandError::Undeveloped { .. } => "error-undeveloped",
             CommandError::Tree(inner) => inner.message_key(),
+            CommandError::Transit(inner) => inner.message_key(),
         }
     }
 }
@@ -184,6 +202,7 @@ impl core::fmt::Display for CommandError {
             CommandError::Locked { milestone } => write!(f, "verrouillé jusqu'au palier {milestone}"),
             CommandError::Undeveloped { kind } => write!(f, "{kind:?} à acheter dans l'arbre"),
             CommandError::Tree(inner) => write!(f, "arbre : {inner:?}"),
+            CommandError::Transit(inner) => write!(f, "transports : {inner:?}"),
         }
     }
 }

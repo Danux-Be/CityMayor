@@ -16,13 +16,18 @@
 //! | Service | un clic près d'une route : la façade s'y aligne |
 //! | Zonage / démolition | glisser un rectangle de tuiles |
 //! | Démolition d'une route | clic sur la route (sans glisser) |
+//! | Arrêt de bus | un clic au bord de la rue, du côté voulu |
+//! | Ligne de bus | un clic par arrêt, puis sur le premier pour fermer la boucle |
 //!
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
     BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, PaintChange, PaintStroke, Point, PowerLine, Rect, RoadSpec, SegmentId, ServiceKind,
-    ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, World, ZoneType,
+    ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneType, transit::StopPlace,
 };
+
+/// Rayon dans lequel un clic vise un arrêt de bus (m).
+pub const STOP_PICK_M: f32 = 9.0;
 
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
 /// visant à peu près l'extrémité d'une route.
@@ -65,6 +70,10 @@ pub enum Tool {
     Service(ServiceKind),
     /// Ligne haute tension, de pylône en pylône (un clic par pylône).
     PowerLine,
+    /// Arrêt de bus, au bord d'une rue (un clic).
+    BusStop,
+    /// Ligne de bus : un clic par arrêt, le premier à nouveau pour finir.
+    BusLine,
 }
 
 impl Tool {
@@ -91,6 +100,12 @@ impl Tool {
             Tool::Land => "tool-hint-land",
             Tool::Paint { .. } => "tool-hint-paint",
             Tool::Service(_) => "tool-hint-service",
+            Tool::BusStop => "tool-hint-bus-stop",
+            Tool::BusLine => match step {
+                0 => "tool-hint-bus-line-start",
+                1 => "tool-hint-bus-line-next",
+                _ => "tool-hint-bus-line-close",
+            },
             Tool::PowerLine => {
                 if step == 0 {
                     "tool-hint-line-start"
@@ -202,6 +217,21 @@ pub enum Ghost {
     LineTarget {
         id: u32,
     },
+    /// Arrêt de bus : où il irait, ou pourquoi pas.
+    BusStop {
+        plan: Result<StopPlace, TransitError>,
+    },
+    /// Ligne de bus en cours : arrêts choisis (identifiants), arrêt visé,
+    /// et si le clic fermerait la boucle.
+    BusLine {
+        stops: Vec<u32>,
+        hover: Option<u32>,
+        closes: bool,
+    },
+    /// Arrêt de bus visé par la démolition.
+    StopTarget {
+        id: u32,
+    },
 }
 
 /// État d'un outil pendant un geste.
@@ -218,6 +248,8 @@ pub struct ToolController {
     tangent: Option<[f32; 2]>,
     /// Terrassement : temps passé depuis le dernier passage du pinceau (s).
     hold: f32,
+    /// Ligne de bus en cours : arrêts choisis (identifiants).
+    stops: Vec<u32>,
 }
 
 /// Un passage du pinceau tous les… (s), bouton maintenu sur place.
@@ -225,7 +257,7 @@ const DAB_S: f32 = 0.1;
 
 impl Default for ToolController {
     fn default() -> Self {
-        Self { tool: Tool::Select, points: Vec::new(), drag_from: None, tangent: None, hold: 0.0 }
+        Self { tool: Tool::Select, points: Vec::new(), drag_from: None, tangent: None, hold: 0.0, stops: Vec::new() }
     }
 }
 
@@ -259,12 +291,16 @@ impl ToolController {
         self.points.clear();
         self.drag_from = None;
         self.tangent = None;
+        self.stops.clear();
     }
 
     /// Étape du geste (nombre de points posés ; un prolongement lisse en
     /// est déjà à l'arrivée).
     #[must_use]
     pub fn step(&self) -> usize {
+        if self.tool == Tool::BusLine {
+            return self.stops.len().min(2);
+        }
         if self.continuing() { 2 } else { self.points.len() }
     }
 
@@ -276,10 +312,11 @@ impl ToolController {
     /// Clic droit / Échap : annule le tracé en cours ; s'il n'y en a pas,
     /// repose l'outil. Renvoie `true` si quelque chose a été annulé.
     pub fn cancel(&mut self) -> bool {
-        if !self.points.is_empty() || self.drag_from.is_some() {
+        if !self.points.is_empty() || self.drag_from.is_some() || !self.stops.is_empty() {
             self.points.clear();
             self.drag_from = None;
             self.tangent = None;
+            self.stops.clear();
             return true;
         }
         if self.tool != Tool::Select {
@@ -292,9 +329,17 @@ impl ToolController {
     /// Fantôme pour le curseur au sol `cursor` (`None` : curseur hors sol).
     #[must_use]
     pub fn ghost(&self, world: &World, cursor: Option<[f32; 2]>) -> Ghost {
-        let Some(cursor) = cursor else { return Ghost::None };
+        let Some(cursor) = cursor else {
+            return if self.tool == Tool::BusLine { Ghost::BusLine { stops: self.stops.clone(), hover: None, closes: false } } else { Ghost::None };
+        };
         match self.tool {
             Tool::Select => Ghost::None,
+            Tool::BusStop => Ghost::BusStop { plan: world.plan_bus_stop(point(cursor)) },
+            Tool::BusLine => {
+                let hover = stop_under(world, cursor);
+                let closes = self.stops.len() >= 2 && hover.is_some() && hover == self.stops.first().copied();
+                Ghost::BusLine { stops: self.stops.clone(), hover, closes }
+            }
             Tool::Land => {
                 let side = sim_core::territory::PARCEL_TILES as f32 * world.config().tile_size_m as f32;
                 if cursor[0] < 0.0 || cursor[1] < 0.0 {
@@ -355,6 +400,7 @@ impl ToolController {
             }
             Tool::Bulldoze => match self.drag_from {
                 Some(from) if dist(from, cursor) > 4.0 => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                _ if stop_under(world, cursor).is_some() => Ghost::StopTarget { id: stop_under(world, cursor).unwrap_or_default() },
                 _ => match (road_under(world, cursor), dam_under(world, cursor), world.service_at(point(cursor))) {
                     (Some(segment), ..) => Ghost::RoadTarget { segment },
                     (None, Some(id), _) => Ghost::DamTarget { id },
@@ -446,6 +492,22 @@ impl ToolController {
                     commands.push(Command::BuildService { kind, at: point(cursor) });
                 }
             }
+            Tool::BusStop => {
+                if let Ghost::BusStop { plan: Ok(_) } = ghost {
+                    commands.push(Command::BuildBusStop { at: point(cursor) });
+                }
+            }
+            Tool::BusLine => {
+                if let Ghost::BusLine { hover: Some(id), closes, .. } = ghost {
+                    if closes {
+                        let mut stops = std::mem::take(&mut self.stops);
+                        stops.push(id);
+                        commands.push(Command::CreateLine { stops });
+                    } else if !self.stops.contains(&id) && self.stops.len() < sim_core::transit::MAX_LINE_STOPS {
+                        self.stops.push(id);
+                    }
+                }
+            }
             Tool::PowerLine => match ghost {
                 // La ligne continue depuis le dernier pylône.
                 Ghost::PowerLine { from, to, plan: Ok(_) } => {
@@ -514,6 +576,7 @@ impl ToolController {
             }
             Tool::Bulldoze => match ghost {
                 Ghost::DamTarget { id } => commands.push(Command::RemoveDam { id }),
+                Ghost::StopTarget { id } => commands.push(Command::RemoveBusStop { id }),
                 Ghost::LineTarget { id } => commands.push(Command::RemovePowerLine { id }),
                 Ghost::ServiceTarget { id } => commands.push(Command::RemoveService { id }),
                 Ghost::RoadTarget { segment } => commands.push(Command::BulldozeRoad { segment }),
@@ -524,6 +587,27 @@ impl ToolController {
         self.drag_from = None;
         commands
     }
+}
+
+/// Arrêt de bus sous le curseur (à moins de [`STOP_PICK_M`] de son bord de
+/// trottoir ou de son point sur la voie), le plus proche.
+#[must_use]
+pub fn stop_under(world: &World, p: [f32; 2]) -> Option<u32> {
+    let transit = world.transit()?;
+    let at = |q: Point| [q.x.to_f32(), q.y.to_f32()];
+    transit
+        .stops()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, stop)| {
+            let d = match transit.place(i) {
+                Some(place) => dist(at(place.curb), p).min(dist(at(place.point), p)),
+                None => dist(at(stop.at), p),
+            };
+            (d <= STOP_PICK_M).then_some((d, stop.id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, id)| id)
 }
 
 /// Accroche au nœud de route le plus proche (à moins de `SNAP_RADIUS_M`).

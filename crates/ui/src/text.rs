@@ -59,14 +59,15 @@ pub fn milestone_name(loc: &Localizer, milestone: u8) -> String {
 
 /// Déblocages d'un palier, en une ligne (« Avenue, Elementary school, Taxes »).
 #[must_use]
-pub fn unlocks(loc: &Localizer, milestone: u8) -> String {
-    let u = sim_core::progression::unlocks(milestone);
+pub fn unlocks(loc: &Localizer, milestone: u8, rules: u32) -> String {
+    let u = sim_core::progression::unlocks_under(milestone, rules);
     let names: Vec<String> = u
         .features
         .iter()
         .map(|f| loc.text(f.message_key()))
         .chain(u.roads.iter().map(|r| road_type(loc, *r)))
         .chain(u.services.iter().map(|k| loc.text(k.message_key())))
+        .chain(u.upgrades.iter().map(|k| loc.text(k.message_key())))
         .collect();
     names.join(", ")
 }
@@ -166,6 +167,14 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         SimEvent::PowerLineRemoved => loc.text("event-power-line-removed"),
         SimEvent::Undone { refund_cents } => loc.format("event-undone", &[("refund", Arg::from(money(loc, *refund_cents)))]),
         SimEvent::RoadsOpened { count } => loc.format("event-roads-opened", &[("count", Arg::from(*count))]),
+        SimEvent::UpgradeDeveloped { upgrade, points } => {
+            loc.format("event-upgrade-developed", &[("name", Arg::from(loc.text(upgrade.message_key()))), ("points", Arg::from(*points))])
+        }
+        SimEvent::BusStopBuilt { cost_cents, .. } => loc.format("event-bus-stop-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::BusStopRemoved { lines_removed } => loc.format("event-bus-stop-removed", &[("lines", Arg::from(*lines_removed))]),
+        SimEvent::LineCreated { .. } => loc.text("event-line-created"),
+        SimEvent::LineChanged { .. } => loc.text("event-line-changed"),
+        SimEvent::LineRemoved => loc.text("event-line-removed"),
         #[allow(unreachable_patterns)]
         _ => return None,
     })
@@ -203,6 +212,10 @@ mod tests {
         keys.extend(sim_core::progression::TreeError::ALL.iter().map(|e| e.message_key()));
         keys.extend((0..sim_core::progression::MILESTONES as u8).map(sim_core::progression::milestone_key));
         keys.extend(sim_core::progression::Feature::ALL.iter().map(|f| f.message_key()));
+        keys.extend(sim_core::progression::Upgrade::ALL.iter().map(|u| u.message_key()));
+        keys.extend(sim_core::TransitError::ALL.iter().map(|e| e.message_key()));
+        keys.extend(sim_core::LineState::ALL.iter().map(|s| s.message_key()));
+        keys.extend(["alert-lines-down", "alert-lines-full"]);
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));
@@ -220,6 +233,8 @@ mod tests {
             Tool::Land,
             Tool::Dam,
             Tool::Service(sim_core::ServiceKind::Hospital),
+            Tool::BusStop,
+            Tool::BusLine,
             Tool::Paint { surface: None, radius_m: 16 },
             Tool::Terrain { kind: sim_core::BrushKind::Raise, radius_m: 32, strength: 1 },
             Tool::Terrain { kind: sim_core::BrushKind::Level, radius_m: 32, strength: 1 },

@@ -82,6 +82,7 @@ pub mod terrain;
 pub mod territory;
 pub mod time;
 pub mod traffic;
+pub mod transit;
 pub mod transmission;
 pub mod water;
 pub mod waterworks;
@@ -119,11 +120,12 @@ pub use terrain::Terrain;
 pub use territory::{LandError, Territory};
 pub use time::{Calendar, FixedStepClock, Tick, TickBatch};
 pub use traffic::{Traffic, Trip};
+pub use transit::{BusStop, LineSettings, LineState, Transit, TransitError, TransitLine};
 pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
 pub use world::{
     DEVELOPMENT_RULES, EDUCATION_RULES, FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, PROGRESSION_RULES, RULES,
-    SimConfig, SimEvent, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
+    SimConfig, SimEvent, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};

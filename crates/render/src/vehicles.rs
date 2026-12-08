@@ -163,6 +163,10 @@ pub const POLICE_CAR: usize = 14;
 pub const FIRE_TRUCK: usize = 15;
 /// Bus scolaire.
 pub const SCHOOL_BUS: usize = 17;
+/// Bus urbain (lignes de bus).
+pub const CITY_BUS: usize = 18;
+/// Attente d'un bus de ligne à un arrêt (s affichées).
+const DWELL_S: f32 = 12.0;
 /// Élèves par bus scolaire.
 const PUPILS_PER_BUS: u64 = 50;
 /// Teinte des corbillards (fourgon noir).
@@ -177,6 +181,32 @@ pub enum Duty {
     Police,
     Fire,
     SchoolBus,
+    /// Bus d'une ligne (règles 15 et plus) : il tourne sur son tracé.
+    Line,
+}
+
+/// Bus de ligne : ses arrêts sur son tracé, le prochain, l'attente.
+#[derive(Clone, Debug, PartialEq)]
+struct LineRun {
+    line: u32,
+    /// Pour chaque arrêt, dans l'ordre : tronçon (indice dans `legs`) et
+    /// abscisse de l'essieu avant à l'arrêt.
+    stops: Vec<(usize, f32)>,
+    next: usize,
+    /// Attente restante à l'arrêt (s) ; 0 : en route.
+    dwell: f32,
+}
+
+/// Ce que montrent les bus d'une ligne qui roule.
+#[derive(Clone, Debug)]
+struct LinePlan {
+    line: u32,
+    route: Vec<(SegmentId, bool)>,
+    legs: Vec<Leg>,
+    stops: Vec<(usize, f32)>,
+    /// Bus en service (simulation).
+    running: usize,
+    paint: [f32; 3],
 }
 
 /// Heures du ramassage scolaire : le matin vers l'école, l'après-midi
@@ -571,6 +601,8 @@ pub struct Vehicle {
     halted: bool,
     /// Temps passé retenu à un cédez-le-passage ou un stop (s).
     held: f32,
+    /// Bus de ligne : sa tournée.
+    run: Option<Box<LineRun>>,
     /// Numéro unique (suivi d'une image à l'autre, dans les tests).
     #[cfg_attr(not(test), allow(dead_code))]
     serial: u32,
@@ -1237,6 +1269,11 @@ pub struct TrafficView {
     /// desservis, bennes en route au plus.
     rounds: Vec<ServiceRound>,
     rounds_key: (usize, u64),
+    /// Lignes de bus qui roulent, et pour quel calcul des transports et
+    /// quelle voirie.
+    lines: Vec<LinePlan>,
+    lines_key: (u32, u32),
+    network_serial: u32,
     /// Passages piétons de chaque ruban (abscisses) : on n'y naît ni ne s'y gare.
     zebras: HashMap<u32, Vec<[f32; 2]>>,
     /// Horloge des feux (s de jeu), partagée avec leur dessin.
@@ -1253,6 +1290,31 @@ impl Vehicle {
     #[must_use]
     pub fn speed(&self) -> f32 {
         self.speed
+    }
+
+    /// Bus de ligne : identifiant de la ligne.
+    #[must_use]
+    pub fn line(&self) -> Option<u32> {
+        self.run.as_ref().map(|r| r.line)
+    }
+
+    /// Bus de ligne à l'arrêt, portes ouvertes.
+    #[must_use]
+    pub fn dwelling(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.dwell > 0.0)
+    }
+
+    /// Avant du véhicule, au sol (x, z).
+    #[must_use]
+    pub fn nose(&self) -> [f32; 2] {
+        [self.front[0], self.front[2]]
+    }
+
+    /// Bus de ligne aux portes ouvertes, pour la foule.
+    #[must_use]
+    pub fn open_door(&self) -> Option<crate::pedestrians::OpenDoor> {
+        let run = self.run.as_ref().filter(|r| r.dwell > 0.0)?;
+        Some(crate::pedestrians::OpenDoor { at: self.nose(), line: run.line })
     }
 }
 
@@ -1271,6 +1333,9 @@ impl Default for TrafficView {
             factories: Vec::new(),
             rounds: Vec::new(),
             rounds_key: (0, 0),
+            lines: Vec::new(),
+            lines_key: (u32::MAX, 0),
+            network_serial: 0,
             zebras: HashMap::new(),
             clock: 0.0,
             serials: 0,
@@ -1319,6 +1384,8 @@ impl TrafficView {
     /// dont la route a disparu (ou a bougé) s'en vont.
     pub fn set_network(&mut self, network: LaneNetwork) {
         self.network = network;
+        // Les arrêts des bus de ligne se recalent (`refresh_lines`).
+        self.network_serial = self.network_serial.wrapping_add(1);
         let network = &self.network;
         self.vehicles.retain_mut(|v| {
             let Some(legs) = network.legs(&v.route) else { return false };
@@ -1451,6 +1518,143 @@ impl TrafficView {
         }
     }
 
+    /// Bus des lignes : un par bus en service dans la simulation, sur le
+    /// tracé de sa ligne. Un tracé changé (ou une ligne supprimée) renvoie
+    /// ses bus au dépôt ; une voirie refaite recale leurs arrêts.
+    fn refresh_lines(&mut self, world: &World) {
+        let key = world.transit().map_or((u32::MAX, self.network_serial), |t| (t.revision(), self.network_serial));
+        if key != self.lines_key {
+            self.lines_key = key;
+            self.lines = world.transit().map_or_else(Vec::new, |t| (0..t.lines().len()).filter_map(|i| self.line_plan(t, i)).collect());
+            for v in &mut self.vehicles {
+                let Some(run) = v.run.as_mut() else { continue };
+                match self.lines.iter().find(|p| p.line == run.line && p.route == v.route && p.legs == v.legs) {
+                    Some(plan) => {
+                        run.stops.clone_from(&plan.stops);
+                        run.next %= run.stops.len().max(1);
+                        v.paint = plan.paint;
+                    }
+                    None => v.leaving = true,
+                }
+            }
+        }
+        // Trop de bus (moins demandés) : les derniers rentrent.
+        for k in 0..self.lines.len() {
+            let (line, running) = (self.lines[k].line, self.lines[k].running);
+            let mut seen = 0;
+            for v in self.vehicles.iter_mut().filter(|v| !v.leaving && v.line() == Some(line)) {
+                seen += 1;
+                if seen > running {
+                    v.leaving = true;
+                }
+            }
+        }
+        // Il en manque : un de plus, à l'arrêt qui partage la ligne.
+        for k in 0..self.lines.len() {
+            let plan = &self.lines[k];
+            let rolling = self.vehicles.iter().filter(|v| !v.leaving && v.line() == Some(plan.line)).count();
+            if rolling < plan.running {
+                let stop = rolling * plan.stops.len() / plan.running.max(1);
+                self.spawn_line_bus(k, stop % plan.stops.len());
+            }
+        }
+    }
+
+    /// Tracé et arrêts d'une ligne qui roule, sur la voirie dessinée.
+    fn line_plan(&self, transit: &sim_core::Transit, index: usize) -> Option<LinePlan> {
+        let status = transit.status(index)?;
+        let route = status.route.as_ref().filter(|_| status.running > 0)?;
+        let line = &transit.lines()[index];
+        let network = &self.network;
+        let legs = network.legs(&route.route)?;
+        if legs.len() < 2 || legs.first() != legs.last() {
+            return None;
+        }
+        // Élément du tracé → tronçon (comme `legs`, qui fusionne les suites).
+        let mut map = Vec::with_capacity(route.route.len());
+        let mut previous = None;
+        let mut li = 0usize;
+        for (segment, along) in &route.route {
+            let &(strip, same, _, _) = network.pieces.get(&segment.raw())?;
+            let leg = Leg { strip, forward: *along == same };
+            if previous.is_some_and(|p| p != leg) {
+                li += 1;
+            }
+            previous = Some(leg);
+            map.push(li);
+        }
+        let length = fleet()[CITY_BUS].length();
+        let mut stops = Vec::with_capacity(line.stops.len());
+        for (k, &(ri, _)) in route.stops.iter().take(line.stops.len()).enumerate() {
+            let place = transit.place(transit.stop_index(line.stops[k])?)?;
+            let li = if map[ri] + 1 == legs.len() { 0 } else { map[ri] };
+            let d = network.project(route.route[ri].0, legs[li], [place.point.x.to_f32(), place.point.y.to_f32()]);
+            let (r0, r1) = network.range(legs[li]);
+            // L'avant un peu après le poteau : la porte avant au droit de l'arrêt.
+            stops.push((li, (d + 4.0).min(r1 - 1.0).max((r0 + length).min(r1 - 1.0))));
+        }
+        let rgb = line.rgb();
+        Some(LinePlan { line: line.id, route: route.route.clone(), legs, stops, running: status.running as usize, paint: rgb.map(|c| f32::from(c) / 255.0) })
+    }
+
+    /// Un bus de la ligne `k` qui part de l'arrêt `stop` (portes ouvertes).
+    fn spawn_line_bus(&mut self, k: usize, stop: usize) {
+        let plan = &self.lines[k];
+        let Some(&(leg_index, d)) = plan.stops.get(stop) else { return };
+        let leg = plan.legs[leg_index];
+        let Some(&lat) = self.network.lanes(leg).first() else { return };
+        let model = &fleet()[CITY_BUS];
+        let (front, t) = self.network.pose(leg, d, lat);
+        let back = [front[0] - t[0] * model.wheelbase, front[1], front[2] - t[1] * model.wheelbase];
+        let shape = Shape::of(model, front, back, 1.0);
+        if self.vehicles.iter().any(|o| shape.touches(&Shape::vehicle(o))) {
+            return;
+        }
+        // Personne juste derrière (il ne pourrait plus freiner) ni devant,
+        // sur ce tronçon ou en train d'y entrer : le bus attendra.
+        let crowded = self.vehicles.iter().any(|o| {
+            let gap = d - o.d;
+            let here = o.connector.is_none() && o.legs.get(o.leg) == Some(&leg) && (-model.length() - 4.0..40.0).contains(&gap);
+            let near = (o.front[0] - front[0]).powi(2) + (o.front[2] - front[2]).powi(2) < 20.0 * 20.0;
+            here || (o.connector.is_some() && near)
+        });
+        if crowded {
+            return;
+        }
+        let run = LineRun { line: plan.line, stops: plan.stops.clone(), next: stop, dwell: DWELL_S };
+        let (route, legs, paint) = (plan.route.clone(), plan.legs.clone(), plan.paint);
+        let habit = (self.random() % 8) as u8;
+        self.serials = self.serials.wrapping_add(1);
+        self.vehicles.push(Vehicle {
+            model: CITY_BUS,
+            paint,
+            duty: Some(Duty::Line),
+            route,
+            legs,
+            leg: leg_index,
+            connector: None,
+            d,
+            end: f32::MAX,
+            lane: 0,
+            next_lane: 0,
+            lat,
+            habit,
+            pace: 1.0,
+            speed: 0.0,
+            braking: false,
+            front,
+            back,
+            roll: 0.0,
+            scale: 0.0,
+            leaving: false,
+            stuck: 0.0,
+            halted: false,
+            held: 0.0,
+            run: Some(Box::new(run)),
+            serial: self.serials,
+        });
+    }
+
     /// Une tournée de service au hasard : installation, bâtiment, aller ?,
     /// rôle. Bennes et corbillards roulent de jour ; ambulances, police et
     /// pompiers toujours. Un feu qui attend son camion passe d'abord, et
@@ -1525,6 +1729,7 @@ impl TrafficView {
             }
         }
         self.refresh_trips(world);
+        self.refresh_lines(world);
         let target = self.target(hour);
         if !self.populated && target > 0 {
             self.populated = true;
@@ -1535,9 +1740,11 @@ impl TrafficView {
         if dt <= 0.0 {
             return;
         }
-        if self.vehicles.len() < target {
+        // Les bus de ligne ne comptent pas : ils suivent la simulation.
+        let cars = self.vehicles.iter().filter(|v| v.run.is_none()).count();
+        if cars < target {
             // La circulation rejoint sa cible en une dizaine de secondes.
-            self.spawn_credit = (self.spawn_credit + dt * ((target - self.vehicles.len()) as f32 * 0.12).max(0.5)).min(8.0);
+            self.spawn_credit = (self.spawn_credit + dt * ((target - cars) as f32 * 0.12).max(0.5)).min(8.0);
             while self.spawn_credit >= 1.0 {
                 self.spawn_credit -= 1.0;
                 self.spawn(world, hour, false);
@@ -1661,6 +1868,7 @@ impl TrafficView {
             Duty::Police => POLICE_CAR,
             Duty::Fire => FIRE_TRUCK,
             Duty::SchoolBus => SCHOOL_BUS,
+            Duty::Line => CITY_BUS,
         });
         let length = if let Some(m) = duty_model { fleet()[m].length() } else { fleet()[..=TRUCK].iter().map(VehicleModel::length).fold(4.5, f32::max) };
         // On se gare avant le bout de la rue : l'avant ne déborde jamais
@@ -1775,6 +1983,7 @@ impl TrafficView {
             stuck: 0.0,
             halted: false,
             held: 0.0,
+            run: None,
             serial: self.serials,
         });
     }
@@ -2135,6 +2344,11 @@ impl TrafficView {
             // --- vitesse visée
             let mut limit;
             let stop_at; // distance restante avant une fin de course
+            // Bus de ligne : l'arrêt suivant sur ce tronçon (abscisse).
+            let line_stop = match (&v.run, &v.connector) {
+                (Some(run), None) => run.stops.get(run.next).filter(|(li, _)| *li == v.leg).map(|(_, d)| *d),
+                _ => None,
+            };
             let mut leader = ahead(&v.track(), nose).map(|(rear, s)| (rear - nose, s));
             // En plein changement de voie : la voie qu'on quitte compte aussi.
             if v.connector.is_none() {
@@ -2200,6 +2414,15 @@ impl TrafficView {
             }
             if stop_at < f32::MAX {
                 limit = limit.min((2.0 * BRAKE * 0.6 * stop_at.max(0.0)).sqrt() + 0.15);
+            }
+            // Arrêt de bus devant : comme un véhicule arrêté, l'essieu avant
+            // vient à l'arrêt.
+            if let Some(at) = line_stop.filter(|at| *at - v.d > -1.5 && *at - v.d < LOOK_AHEAD_M + 20.0) {
+                let stop = at - v.d + MIN_GAP_M;
+                if leader.is_none_or(|(g, _)| stop < g) {
+                    leader = Some((stop, 0.0));
+                }
+                limit = limit.min((2.0 * BRAKE * 0.6 * (at - v.d).max(0.0)).sqrt() + 0.3);
             }
             // Feux, stop, cédez-le-passage aux entrées des carrefours à venir :
             // celle du tronçon (ou du suivant, depuis un raccord), et celle
@@ -2353,6 +2576,9 @@ impl TrafficView {
                 let (entry, exit) = network.range(leg);
                 let wanted = if final_leg {
                     if v.end - v.d < 90.0 { 0 } else { v.habit % count }
+                } else if v.run.as_ref().is_some_and(|r| r.stops.get(r.next).is_some_and(|(li, _)| *li == v.leg || *li == v.leg + 1)) {
+                    // Bus de ligne : la voie du bord avant son arrêt.
+                    0
                 } else {
                     match next.map(|n| network.turn(leg, n)) {
                         Some(a) if a > 0.5 => 0,
@@ -2401,6 +2627,10 @@ impl TrafficView {
                 if v.d >= length {
                     v.d = network.range(v.legs[v.leg + 1]).0 + (v.d - length);
                     v.leg += 1;
+                    // Bus de ligne : le dernier tronçon est le premier, on boucle.
+                    if v.run.is_some() && v.leg + 1 == v.legs.len() {
+                        v.leg = 0;
+                    }
                     v.lane = v.next_lane;
                     v.lat = network.lanes(v.legs[v.leg])[v.lane as usize];
                     dropped = v.connector.take();
@@ -2420,6 +2650,9 @@ impl TrafficView {
                             let (q, _) = network.pose(n, start, 1.0);
                             v.lat = (p0[0] - c[0]) * (q[0] - c[0]) + (p0[2] - c[2]) * (q[2] - c[2]);
                             v.leg += 1;
+                            if v.run.is_some() && v.leg + 1 == v.legs.len() {
+                                v.leg = 0;
+                            }
                             v.lane = v.next_lane;
                             v.d = start + excess;
                             v.halted = false;
@@ -2465,6 +2698,27 @@ impl TrafficView {
                 }
             } else {
                 shapes[k] = shape;
+            }
+
+            // --- bus de ligne : attente à l'arrêt, puis le suivant
+            if let Some(run) = v.run.as_mut() {
+                let here = run.stops.get(run.next).copied();
+                if run.dwell > 0.0 {
+                    run.dwell -= dt;
+                    v.stuck = 0.0;
+                    if run.dwell <= 0.0 {
+                        run.dwell = 0.0;
+                        run.next = (run.next + 1) % run.stops.len().max(1);
+                    }
+                } else if let Some((li, at)) = here.filter(|(li, _)| *li == v.leg && v.connector.is_none()) {
+                    let _ = li;
+                    if (at - v.d).abs() < 1.5 && v.speed < 0.4 {
+                        run.dwell = DWELL_S;
+                    } else if v.d > at + 3.0 {
+                        // Passé sans s'arrêter (voirie recalée) : le suivant.
+                        run.next = (run.next + 1) % run.stops.len().max(1);
+                    }
+                }
             }
 
             // --- apparition, départ
@@ -2641,7 +2895,8 @@ mod tests {
         let mut seen = 0;
         for _ in 0..200 {
             view.step_with(&world, 8.0, 0.05, &mut crowd.crossings);
-            for v in &view.vehicles {
+            // Les bus de ligne bouclent : pas de fin de trajet.
+            for v in view.vehicles.iter().filter(|v| v.run.is_none()) {
                 let (e0, e1) = view.network.range(v.legs[v.legs.len() - 1]);
                 assert!(v.end >= e0.min(e1) - 1e-3 && v.end <= e1.max(e0) + 1e-3, "fin à {} hors de {e0}..{e1}", v.end);
                 // Fin de trajet à l'écart des passages.
@@ -2674,6 +2929,36 @@ mod tests {
             check(&view, dt);
         }
         view
+    }
+
+    #[test]
+    fn line_buses_loop_on_their_route_and_stop_at_every_stop() {
+        // Arrêts marqués par bus : (bus, ligne) → arrêts déjà servis.
+        let mut served: HashMap<u32, (u32, std::collections::BTreeSet<usize>)> = HashMap::new();
+        let mut most = 0;
+        let view = drive_demo(420.0, |view, _| {
+            // Les bus remplacés (ligne retracée) finissent leur sortie : à part.
+            most = most.max(view.vehicles().iter().filter(|v| v.duty == Some(Duty::Line) && !v.leaving).count());
+            for v in view.vehicles().iter().filter(|v| v.dwelling()) {
+                let run = v.run.as_ref().unwrap();
+                served.entry(v.serial).or_insert((run.line, Default::default())).1.insert(run.next);
+            }
+        });
+        let wanted: usize = view.lines.iter().map(|p| p.running).sum();
+        eprintln!("{most} bus de ligne au plus ({wanted} en service) ; arrêts servis : {served:?}");
+        assert_eq!(view.lines.len(), 2, "deux lignes qui roulent");
+        assert!(most > 0 && most <= wanted);
+        assert!(view.vehicles().iter().filter(|v| v.duty == Some(Duty::Line)).all(|v| v.model == CITY_BUS && v.line().is_some()));
+        // Chaque ligne a un bus qui a fait au moins deux arrêts : il roule
+        // d'arrêt en arrêt sans se perdre.
+        for plan in &view.lines {
+            assert!(served.values().any(|(line, stops)| *line == plan.line && stops.len() >= 2), "ligne {}", plan.line);
+        }
+        // La couleur de la ligne sur le bus.
+        for v in view.vehicles().iter().filter(|v| v.duty == Some(Duty::Line)) {
+            let plan = view.lines.iter().find(|p| Some(p.line) == v.line()).unwrap();
+            assert_eq!(v.paint, plan.paint);
+        }
     }
 
     #[test]

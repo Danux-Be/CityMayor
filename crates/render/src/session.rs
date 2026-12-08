@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn demo_saves_from_before_electricity_and_water_still_load() {
-        for rules in [sim_core::POWER_RULES - 1, sim_core::WATER_RULES - 1, sim_core::RULES] {
+        for rules in [sim_core::POWER_RULES - 1, sim_core::WATER_RULES - 1, sim_core::TRANSIT_RULES - 1, sim_core::RULES] {
             let mut world = scenario_with_rules("demo", rules).unwrap();
             world.set_rules(rules);
             let skip = world.journal().len();
@@ -585,7 +585,8 @@ mod tests {
                 + 2 * usize::from(rules >= sim_core::HEALTH_RULES)
                 + 2 * usize::from(rules >= sim_core::POLICE_RULES)
                 + usize::from(rules >= sim_core::FIRE_RULES)
-                + 3 * usize::from(rules >= sim_core::EDUCATION_RULES);
+                + 3 * usize::from(rules >= sim_core::EDUCATION_RULES)
+                + usize::from(rules >= sim_core::TRANSIT_RULES);
             assert_eq!(loaded.world.services().len(), expected, "règles {rules}");
         }
     }
