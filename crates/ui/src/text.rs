@@ -29,7 +29,36 @@ pub fn road_type(loc: &Localizer, spec: RoadSpec) -> String {
 
 #[must_use]
 pub fn command_error(loc: &Localizer, error: &CommandError) -> String {
-    loc.text(error.message_key())
+    match error {
+        CommandError::Locked { milestone } => locked(loc, *milestone),
+        _ => loc.text(error.message_key()),
+    }
+}
+
+/// « Unlocks at milestone 3 (Village) ».
+#[must_use]
+pub fn locked(loc: &Localizer, milestone: u8) -> String {
+    loc.format("error-locked", &[("number", Arg::from(u32::from(milestone))), ("name", Arg::from(milestone_name(loc, milestone)))])
+}
+
+/// Nom d'un palier.
+#[must_use]
+pub fn milestone_name(loc: &Localizer, milestone: u8) -> String {
+    loc.text(sim_core::progression::milestone_key(milestone))
+}
+
+/// Déblocages d'un palier, en une ligne (« Avenue, Elementary school, Taxes »).
+#[must_use]
+pub fn unlocks(loc: &Localizer, milestone: u8) -> String {
+    let u = sim_core::progression::unlocks(milestone);
+    let names: Vec<String> = u
+        .features
+        .iter()
+        .map(|f| loc.text(f.message_key()))
+        .chain(u.roads.iter().map(|r| road_type(loc, *r)))
+        .chain(u.services.iter().map(|k| loc.text(k.message_key())))
+        .collect();
+    names.join(", ")
 }
 
 /// Stade d'un chantier et son avancement global, ex. « Structural work (42%) ».
@@ -95,6 +124,14 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         ),
         SimEvent::CommandRejected { error } => loc.format("error-command-rejected", &[("reason", Arg::from(command_error(loc, error)))]),
         SimEvent::RoundaboutBuilt { .. } => loc.text("event-roundabout-built"),
+        SimEvent::MilestoneReached { milestone, reward_cents } => loc.format(
+            "event-milestone-reached",
+            &[
+                ("number", Arg::from(u32::from(*milestone))),
+                ("name", Arg::from(milestone_name(loc, *milestone))),
+                ("reward", Arg::from(money(loc, *reward_cents))),
+            ],
+        ),
         SimEvent::RoadsRemoved { count } => loc.format("event-roads-removed", &[("count", Arg::from(*count))]),
         SimEvent::TerrainChanged { cost_cents, .. } => loc.format("event-terrain-changed", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         SimEvent::LandBought { cost_cents } => loc.format("event-land-bought", &[("cost", Arg::from(money(loc, *cost_cents)))]),
@@ -148,6 +185,9 @@ mod tests {
         keys.extend(sim_core::ServiceError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::DamError::ALL.iter().map(|e| e.message_key()));
         keys.push(CommandError::NotOwned.message_key());
+        keys.push(CommandError::Locked { milestone: 1 }.message_key());
+        keys.extend((0..sim_core::progression::MILESTONES as u8).map(sim_core::progression::milestone_key));
+        keys.extend(sim_core::progression::Feature::ALL.iter().map(|f| f.message_key()));
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));

@@ -257,7 +257,7 @@ pub fn run() {
         // (`CITYMAYOR_NEWGAME=coast:12` : type et graine ; `blank` : relief
         // d'origine ; `CITYMAYOR_TICKS` : avance d'autant, pour voir une crue).
         let name = name.to_string_lossy().into_owned();
-        let scenario = if name == "blank" || name.contains(':') { name } else { crate::session::map_scenario(sim_core::MapType::Valley, 3) };
+        let scenario = if name == "blank" || name.contains(':') { name } else { crate::session::map_scenario(sim_core::MapType::Valley, 3, false) };
         (
             screens::AppState::Loading,
             Some(screens::LoadRequest::New { scenario, ticks: std::env::var("CITYMAYOR_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(2) }),
@@ -2152,7 +2152,7 @@ fn setup(
 
 /// Avance la simulation au rythme choisi et publie les événements notables
 /// dans le fil d'actualité (textes traduits).
-fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut feed: ResMut<hud::Feed>) {
+fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut feed: ResMut<hud::Feed>, mut banner: ResMut<hud::MilestoneBanner>) {
     let factor = match sim.speed {
         0 => 0,
         1 => 1,
@@ -2186,7 +2186,11 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
                     | E::Undone { .. }
                     | E::BudgetSettled { .. }
                     | E::RoadsRemoved { .. }
+                    | E::MilestoneReached { .. }
             );
+            if let E::MilestoneReached { milestone, reward_cents } = event {
+                banner.show(*milestone, *reward_cents);
+            }
             if notable {
                 if let Some(message) = city_ui::text::event(&texts, event, month as u32) {
                     feed.push(message, matches!(event, E::CommandRejected { .. }));

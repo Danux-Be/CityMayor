@@ -70,6 +70,7 @@ pub mod police;
 pub mod pollution;
 pub mod population;
 pub mod power;
+pub mod progression;
 pub mod relief;
 pub mod resources;
 pub mod rng;
@@ -121,8 +122,8 @@ pub use traffic::{Traffic, Trip};
 pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
 pub use world::{
-    EDUCATION_RULES, FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, RULES, SimConfig, SimEvent, TRANSMISSION_RULES,
-    TickReport, WATER_RULES, World,
+    EDUCATION_RULES, FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, PROGRESSION_RULES, RULES, SimConfig, SimEvent,
+    TRANSMISSION_RULES, TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};

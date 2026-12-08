@@ -100,6 +100,7 @@ event-dam-removed = Dam removed
 event-power-line-built = Power line built ({ $cost })
 event-power-line-removed = Power line removed
 event-service-built = { $name } built ({ $cost })
+event-milestone-reached = Milestone { $number } reached: { $name }! Reward: { $reward }
 event-service-removed = { $name } demolished
 event-terrain-changed = Ground reshaped ({ $cost })
 event-undone = Undone, { $refund } refunded
@@ -176,3 +177,33 @@ service-playground = Playground
 service-dog-park = Dog park
 service-skate-park = Skate park
 service-sports-park = Sports park
+
+## Milestones (progression)
+
+milestone-0 = Founding
+milestone-1 = Hamlet
+milestone-2 = Small Village
+milestone-3 = Village
+milestone-4 = Large Village
+milestone-5 = Market Town
+milestone-6 = Small Town
+milestone-7 = Town
+milestone-8 = Growing Town
+milestone-9 = Large Town
+milestone-10 = County Town
+milestone-11 = Small City
+milestone-12 = City
+milestone-13 = Large City
+milestone-14 = Regional Capital
+milestone-15 = Major City
+milestone-16 = Metropolis
+milestone-17 = Large Metropolis
+milestone-18 = Global City
+milestone-19 = Megacity
+milestone-20 = Megalopolis
+
+feature-land = Land purchase
+feature-taxes = Tax rates
+feature-roundabouts = Roundabouts
+feature-power-lines = Power lines
+feature-dams = Dams

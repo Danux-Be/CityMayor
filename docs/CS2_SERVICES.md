@@ -438,6 +438,64 @@ développement), qui débloquera tout cela petit à petit.
   3) ni le type d'emplois ; pas de diplômés qui vieillissent ; bibliothèques
   et campus sans effet.
 
+## Lot 11 : progression par paliers (fait, règles 13)
+
+Dans CS2, des points d'expansion (XP) font franchir 20 paliers, du
+« Tiny Village » à la « Megalopolis » ; chacun verse de l'argent, des points
+de développement et des permis de terrain, et débloque zones, services,
+politiques et outils [11][12]. Les points viennent de la croissance de la
+population et du bonheur (16 fois par jour de jeu), et tout de suite de la
+pose de services, de bâtiments remarquables et de routes [11]. Les seuils
+exacts ne sont pas publiés : les nôtres sont à nous.
+
+- `sim-core/src/progression.rs` : une passe tous les seizièmes de jour
+  (450 ticks). Points gagnés :
+  - un par habitant au-delà du record de population ;
+  - au-dessus de 40 % de bonheur, `habitants × (bonheur − 40 %) / 64`
+    millièmes de point par passe (5 000 habitants à 50 % : ≈ 125 points par
+    jour ; à 70 % : ≈ 375) ;
+  - un par tranche de 50 m de route au-delà du record de longueur ;
+  - le premier bâtiment de chaque service : 10 points, plus un par 1 000 $
+    de son coût (une seule fois par genre).
+  Démolir puis reconstruire ne rapporte rien (records).
+- 20 paliers après la fondation, de 100 à 115 000 points (Hamlet, Small
+  Village… Megalopolis) ; primes de 5 000 $ à 500 000 $ ; permis de
+  parcelles cumulés de 1 à 50 (les 16 parcelles de départ en plus). Une
+  ville de démo de 28 700 habitants serait au palier 14.
+- Déblocages (`ServiceKind::milestone`, `road_milestone`, `Feature`) :
+  - fondation : chemin, rue, sens unique d'une voie ; petite centrale à
+    charbon, éolienne, transformateur ; château d'eau, pompes, sortie
+    d'égout ; zonage, terrassement, peinture ;
+  - 1 : achat de parcelles, sens unique à deux voies, clinique, cimetière,
+    décharge ;
+  - 2 : impôts, ronds-points, avenue, écoles primaire et secondaire, petite
+    caserne ;
+  - 3 : lignes haute tension, poste de police, petit parc, aire de jeux ;
+  - 4 à 15 : le reste du catalogue (boulevard au 4, hôpital et barrages au
+    6, autoroutes, haute école et centrale au gaz au 8, grand boulevard et
+    hôtel de ville au 9, université au 11, centrale nucléaire au 15).
+- Une commande verrouillée est refusée par la simulation
+  (`CommandError::Locked { milestone }`, « Unlocks at milestone 3 »), donc
+  aussi au rejeu ; l'achat d'une parcelle sans permis aussi
+  (`LandError::NoPermit`).
+- Qui a des paliers : les grandes cartes neuves. Le scénario active les
+  paliers (`Command::SetProgression`) après son autoroute de départ, qui ne
+  rapporte rien. « Everything unlocked » sur l'écran de nouvelle partie
+  (scénario suffixé `:free`), la démo, les scénarios de test et les parties
+  d'avant les règles 13 ont tout dès le départ.
+- Interface : bloc « Milestone » dans la barre du haut (nom et jauge des
+  points), qui ouvre le panneau des paliers (points, permis, paliers
+  suivants avec seuil et prime, déblocages du prochain) ; boutons des outils
+  verrouillés grisés, avec le palier dans l'infobulle et dans le fil au clic ;
+  bandeau « Milestone reached » avec la prime et les déblocages.
+- Captures : `CITYMAYOR_PANEL=progression`, `CITYMAYOR_BANNER=2` (bandeau
+  du palier 2 permanent), `CITYMAYOR_MENU=services` ou `roads` (sous-menu
+  ouvert), avec `CITYMAYOR_NEWGAME=valley:3:1024`.
+- Pas encore : arbre de développement et ses points (lot suivant) ; pas de
+  densités de zones à débloquer (le zonage n'a qu'une densité) ; ni
+  politiques ni emprunts ; le premier bâtiment d'un genre reste acquis même
+  s'il est annulé (au plus ≈ 2 000 points sur toute la partie).
+
 ## Sources
 
 1. Paradox, « Electricity & Water » (CS2) :
@@ -462,3 +520,7 @@ développement), qui débloquera tout cela petit à petit.
    https://www.pcgamesn.com/cities-skylines-2/districts
 10. Bloxodes, bâtiments de services de CS2 :
     https://bloxodes.com/wiki/cities-skylines-ii/service-buildings
+11. Colossal Order, « Development Diary #10: Game Progression » (CS2) :
+    https://colossalorder.fi/news/development-diary-10-game-progression/
+12. Dexerto, paliers de CS2 et leurs déblocages :
+    https://www.dexerto.com/gaming/cities-skylines-2-milestones-explained-all-rewards-2348210/

@@ -192,6 +192,7 @@ pub fn encode(command: &Command) -> String {
         Command::RemovePowerLine { id } => join("remove-power-line", &[i64::from(*id)]),
         Command::Undo => "undo".to_owned(),
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
+        Command::SetProgression { enabled } => join("progression", &[i64::from(*enabled)]),
     }
 }
 
@@ -302,6 +303,10 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(1)?;
             Command::SetRoadConstruction { enabled: f[0] != 0 }
         }
+        "progression" => {
+            need(1)?;
+            Command::SetProgression { enabled: f[0] != 0 }
+        }
         other => return Err(format!("commande inconnue : {other}")),
     })
 }
@@ -321,6 +326,7 @@ mod tests {
             Command::BulldozeRoad { segment: SegmentId::new(42) },
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
+            Command::SetProgression { enabled: true },
             Command::Terraform { stroke: TerrainStroke { kind: BrushKind::Slope, radius_m: 56, strength: 2, points: vec![p(1, -2), p(65_536, 9)] } },
             Command::Paint { stroke: PaintStroke { surface: Some(Surface::Gravel), radius_m: 32, points: vec![p(1, -2), p(5, 6)] } },
             Command::Paint { stroke: PaintStroke { surface: None, radius_m: 16, points: vec![p(1, 2)] } },
