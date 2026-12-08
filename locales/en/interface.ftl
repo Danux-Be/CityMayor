@@ -440,3 +440,21 @@ coach-fare-more = + Ticket
 alert-taxis-short = Not enough taxis
 alert-taxis-value = { $riders } / hour refused
 alert-coaches-no-exit = Coaches without a way out
+
+# Tram (rules 17)
+tool-tram-tracks = Tram tracks
+tool-hint-tram-tracks = Click a street, avenue or boulevard to lay tram tracks; click tracks to remove them.
+tram-tracks-details = Lay tram tracks · { $cost }
+tram-tracks-remove = Remove these tram tracks
+tool-tram-stop = Tram stop · { $cost }
+tool-hint-tram-stop = Click beside a street with tram tracks: trams stop on that side.
+tram-stop-details = Tram stop · { $cost } · { $upkeep } / month
+info-tram-stop = Tram stop
+lines-row-tram = { $riders } / { $capacity } per hour · { $buses } trams
+lines-trams = Trams
+lines-trams-row = { $running } / { $fleet } trams running · { $km } km of track
+info-line-trams = Trams
+line-vehicle-tram = Three-car tram, { $seats } places
+info-tram-fleet = Trams
+info-tram-fleet-value = { $running } running / { $fleet } in the depots
+info-tram-tracks = Tram tracks

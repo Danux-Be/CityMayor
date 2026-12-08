@@ -250,6 +250,17 @@ pub fn taxi_stand() -> &'static Part {
     })
 }
 
+/// Mobilier d'un arrêt de tram (`stop.tram_stop`) : quai, abribus, totem.
+#[must_use]
+pub fn tram_stop() -> &'static Part {
+    static TRAM_STOP: OnceLock<Part> = OnceLock::new();
+    TRAM_STOP.get_or_init(|| {
+        let gltf = gltf::Gltf::from_slice(include_bytes!("../assets/buildings/services.glb")).unwrap_or_else(|e| panic!("services : {e}"));
+        let mesh = gltf.meshes().find(|m| m.name() == Some("stop.tram_stop")).unwrap_or_else(|| panic!("stop.tram_stop absent"));
+        read_part(&mesh, gltf.blob.as_deref()).unwrap_or_else(|e| panic!("stop.tram_stop : {e}"))
+    })
+}
+
 /// Pose une pièce debout en `at` (m, plan de la carte ; `floor` : altitude),
 /// son axe X selon `along` (unitaire).
 pub fn push_upright(mesh: &mut UrbanMesh, part: &Part, at: [f32; 2], floor: f32, along: [f32; 2]) {

@@ -213,11 +213,13 @@ upgrade-articulated-buses = Articulated buses
 feature-taxi-stands = Taxi stands
 feature-coach-lines = Intercity coaches
 upgrade-taxi-dispatch = Taxi dispatch: pick-up anywhere
+feature-tram-lines = Trams: tracks, stops and lines
 
 overlay-transit = Public transport
 
 line-state-running = Running
 line-state-no-buses = No bus available: build a bus depot
+line-state-no-trams = No tram available: build a tram depot
 line-state-stop-off-road = A stop has lost its street
 line-state-unreachable = No route between two stops
 coach-state-running = Running
@@ -238,3 +240,6 @@ event-line-removed = Bus line removed
 event-taxi-stand-built = Taxi stand built ({ $cost })
 event-taxi-fare-changed = Taxi fare set to { $fare } / km
 event-coaches-changed = Coach timetable updated
+event-tram-tracks-laid = Tram tracks laid ({ $cost })
+event-tram-tracks-removed = Tram tracks removed
+event-tram-stop-built = Tram stop built ({ $cost })

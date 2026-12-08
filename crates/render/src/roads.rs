@@ -400,6 +400,88 @@ fn beacons(mesh: &mut UrbanMesh, path: &Path, s: f32, half: f32) {
     }
 }
 
+/// Écartement des rails (m), hauteur du fil de contact au-dessus de la
+/// chaussée (m, comme `tools/blender/make_tram.py`), espacement des poteaux
+/// de la caténaire (m).
+const TRACK_GAUGE_M: f32 = 1.435;
+pub(crate) const WIRE_M: f32 = 5.6;
+const MAST_SPACING_M: f32 = 30.0;
+const STEEL: [f32; 3] = [0.62, 0.63, 0.66];
+const CABLE: [f32; 3] = [0.14, 0.14, 0.15];
+
+/// Voies de tram d'un profil : décalage de l'axe de chaque voie ferrée,
+/// sous la voie du bord de chaque sens (celle où roulent les rames).
+pub(crate) fn tram_track_offsets(profile: &Profile) -> Vec<f32> {
+    let lanes = profile.lanes();
+    let forward = lanes.iter().filter(|l| l.2).map(|l| (l.0 + l.1) * 0.5).reduce(f32::max);
+    let backward = lanes.iter().filter(|l| !l.2).map(|l| (l.0 + l.1) * 0.5).reduce(f32::min);
+    forward.into_iter().chain(backward).collect()
+}
+
+/// Barre de section carrée `w` de `a` à `b` (poteaux, fils).
+fn bar(mesh: &mut UrbanMesh, a: [f32; 3], b: [f32; 3], w: f32, layer: Layer, tint: [f32; 3]) {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if len < 1e-3 {
+        return;
+    }
+    let d = [d[0] / len, d[1] / len, d[2] / len];
+    // Deux axes en travers : horizontal, puis le troisième.
+    let flat = (d[0] * d[0] + d[2] * d[2]).sqrt();
+    let side = if flat > 1e-3 { [-d[2] / flat, 0.0, d[0] / flat] } else { [1.0, 0.0, 0.0] };
+    let up = [d[1] * side[2] - d[2] * side[1], d[2] * side[0] - d[0] * side[2], d[0] * side[1] - d[1] * side[0]];
+    let h = w * 0.5;
+    let corner = |p: [f32; 3], sx: f32, sy: f32| {
+        [p[0] + (side[0] * sx + up[0] * sy) * h, p[1] + (side[1] * sx + up[1] * sy) * h, p[2] + (side[2] * sx + up[2] * sy) * h]
+    };
+    let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    for (sx0, sy0, sx1, sy1, n) in [(-1.0, -1.0, 1.0, -1.0, -1.0), (1.0, -1.0, 1.0, 1.0, 1.0), (1.0, 1.0, -1.0, 1.0, 1.0), (-1.0, 1.0, -1.0, -1.0, -1.0)] {
+        let facing = if sy0 == sy1 { [up[0] * n, up[1] * n, up[2] * n] } else { [side[0] * n, side[1] * n, side[2] * n] };
+        let quad = [corner(a, sx0, sy0), corner(a, sx1, sy1), corner(b, sx1, sy1), corner(b, sx0, sy0)];
+        mesh.polygon(&quad, &uv, layer, tint, facing);
+    }
+}
+
+/// Rails de tram noyés dans la chaussée (plateforme en béton, deux rails
+/// par voie ferrée), et la caténaire : poteaux sur les trottoirs, fil
+/// transversal, fil de contact au-dessus de chaque voie ferrée.
+fn tram_tracks(mesh: &mut UrbanMesh, path: &Path, profile: &Profile, s0: f32, s1: f32) {
+    let tracks = tram_track_offsets(profile);
+    for &c in &tracks {
+        band(mesh, path, c - 1.0, c + 1.0, s0, s1, 0.012, Layer::Concrete, [0.78, 0.77, 0.74]);
+        for r in [c - TRACK_GAUGE_M * 0.5, c + TRACK_GAUGE_M * 0.5] {
+            band(mesh, path, r - 0.04, r + 0.04, s0, s1, 0.022, Layer::Guardrail, STEEL);
+        }
+    }
+    if s1 - s0 < 4.0 {
+        return;
+    }
+    // Fil de contact, tronçon par tronçon le long de l'axe.
+    let stations = path.stations(s0, s1);
+    for &c in &tracks {
+        for w in stations.windows(2) {
+            let ((pa, na, _), (pb, nb, _)) = (w[0], w[1]);
+            bar(mesh, offset(pa, na, c, WIRE_M), offset(pb, nb, c, WIRE_M), 0.035, Layer::Concrete, CABLE);
+        }
+    }
+    // Poteaux de part et d'autre, reliés par un fil transversal.
+    let reach = profile.half_width() + 0.45;
+    let span = s1 - s0 - 6.0;
+    let count = if span > 0.0 { (span / MAST_SPACING_M).floor() as i32 + 1 } else { 1 };
+    for k in 0..count {
+        let s = if count == 1 { (s0 + s1) * 0.5 } else { s0 + 3.0 + span * k as f32 / (count - 1) as f32 };
+        let (p, n) = path.at(s);
+        let top = WIRE_M + 0.55;
+        for side in [-1.0, 1.0] {
+            bar(mesh, offset(p, n, side * reach, CURB_M), offset(p, n, side * reach, top + 0.3), 0.2, Layer::Guardrail, [0.36, 0.38, 0.40]);
+        }
+        bar(mesh, offset(p, n, -reach, top), offset(p, n, reach, top), 0.03, Layer::Concrete, CABLE);
+        for &c in &tracks {
+            bar(mesh, offset(p, n, c, WIRE_M), offset(p, n, c, top), 0.025, Layer::Concrete, CABLE);
+        }
+    }
+}
+
 /// Raccord d'un bout de route avec son carrefour.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct EndCap {
@@ -536,6 +618,10 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         wall(mesh, &path, -m, m0, m1, 0.0, 0.85, -1.0, Layer::Concrete, [0.9, 0.9, 0.88]);
         wall(mesh, &path, m, m0, m1, 0.0, 0.85, 1.0, Layer::Concrete, [0.9, 0.9, 0.88]);
         band(mesh, &path, -m, m, m0, m1, 0.85, Layer::Concrete, [0.9, 0.9, 0.88]);
+    }
+
+    if strip.tram {
+        tram_tracks(mesh, &path, &profile, s0, s1);
     }
 
     // --- marquages
@@ -1898,6 +1984,7 @@ mod tests {
             progress,
             ring_center: None,
             structure: vec![crate::profile::Structure::Ground; 21],
+            tram: false,
         }
     }
 

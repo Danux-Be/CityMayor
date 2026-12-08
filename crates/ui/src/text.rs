@@ -180,6 +180,9 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
             loc.format("event-taxi-fare-changed", &[("fare", Arg::from(format!("${}.{:02}", km_cents / 100, km_cents % 100)))])
         }
         SimEvent::CoachesChanged { .. } => loc.text("event-coaches-changed"),
+        SimEvent::TramTracksChanged { on: true, cost_cents, .. } => loc.format("event-tram-tracks-laid", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::TramTracksChanged { on: false, .. } => loc.text("event-tram-tracks-removed"),
+        SimEvent::TramStopBuilt { cost_cents, .. } => loc.format("event-tram-stop-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         #[allow(unreachable_patterns)]
         _ => return None,
     })
@@ -223,6 +226,7 @@ mod tests {
         keys.extend(["alert-lines-down", "alert-lines-full", "alert-taxis-short", "alert-coaches-no-exit"]);
         keys.extend(sim_core::coach::CoachState::ALL.iter().map(|s| s.message_key()));
         keys.extend(["event-taxi-stand-built", "event-taxi-fare-changed", "event-coaches-changed"]);
+        keys.extend(["event-tram-tracks-laid", "event-tram-tracks-removed", "event-tram-stop-built", "line-state-no-trams"]);
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));

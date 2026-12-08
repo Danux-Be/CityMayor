@@ -2360,14 +2360,8 @@ mod tests {
             driven += traffic.vehicles().iter().map(crate::vehicles::Vehicle::speed).sum::<f32>() * dt;
             // Caisse autour du milieu des essieux : porte-à-faux avant et
             // arrière (inégaux, un bus scolaire a l'arrière long).
-            let cars: Vec<_> = traffic
-                .vehicles()
-                .iter()
-                .map(|v| {
-                    let m = &crate::vehicles::fleet()[v.model];
-                    (v.pose(traffic.network()), m.wheelbase * 0.5 + m.front, m.wheelbase * 0.5 + m.rear)
-                })
-                .collect();
+            // (Une rame de tram : chacune de ses trois caisses.)
+            let cars: Vec<_> = traffic.vehicles().iter().flat_map(|v| v.boxes(traffic.network())).collect();
             for w in crowd.walkers() {
                 let Some(on) = &w.cross else { continue };
                 if on.waiting {

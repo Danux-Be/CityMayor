@@ -204,6 +204,11 @@ pub fn encode(command: &Command) -> String {
         Command::RemoveLine { id } => join("remove-line", &[i64::from(*id)]),
         Command::BuildTaxiStand { at } => join("taxi-stand", &point_fields(*at)),
         Command::SetTaxiFare { km_cents } => join("taxi-fare", &[i64::from(*km_cents)]),
+        Command::LayTramTracks { at, on } => {
+            let [x, y] = point_fields(*at);
+            join("tram-tracks", &[x, y, i64::from(*on)])
+        }
+        Command::BuildTramStop { at } => join("tram-stop", &point_fields(*at)),
         Command::SetCoaches { station, departures, fare_cents } => join("coaches", &[i64::from(*station), i64::from(*departures), i64::from(*fare_cents)]),
     }
 }
@@ -336,6 +341,14 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(1)?;
             Command::RemoveLine { id: u32_of(f[0])? }
         }
+        "tram-tracks" => {
+            need(3)?;
+            Command::LayTramTracks { at: point(&f[0..2]), on: f[2] != 0 }
+        }
+        "tram-stop" => {
+            need(2)?;
+            Command::BuildTramStop { at: point(&f[0..2]) }
+        }
         "taxi-stand" => {
             need(2)?;
             Command::BuildTaxiStand { at: point(&f[0..2]) }
@@ -415,6 +428,9 @@ mod tests {
             Command::RemoveLine { id: 1 },
             Command::BuildTaxiStand { at: p(65_536 * 30, 65_536 * 7 / 2) },
             Command::SetTaxiFare { km_cents: 175 },
+            Command::LayTramTracks { at: p(65_536 * 12, 65_536 * 5), on: true },
+            Command::LayTramTracks { at: p(65_536 * 3, 65_536 * 7), on: false },
+            Command::BuildTramStop { at: p(65_536 * 40, 65_536 * 9) },
             Command::SetCoaches { station: 4, departures: 6, fare_cents: 2_250 },
         ]
     }

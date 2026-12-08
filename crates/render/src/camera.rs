@@ -369,6 +369,7 @@ mod tests {
             progress: 1.0,
             ring_center: None,
             structure: vec![structure; 2],
+            tram: false,
         };
         for (structure, top) in [(Structure::Ground, 5.0), (Structure::Bridge, f32::NEG_INFINITY)] {
             let mut patch = SolidPatch::default();

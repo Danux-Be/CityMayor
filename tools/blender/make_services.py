@@ -1012,26 +1012,11 @@ def bus_flag(m, x, y, z, size=0.62, icon=None, frame=NAVY):
                [(u + e, v + e), (u + 0.25 - e, v + e), (u + 0.25 - e, v + 0.25 - e), (u + e, v + 0.25 - e)], SERVICE, W, (s, 0, 0), False)
 
 
-def bus_stop_props():
-    """Mobilier d'un arrêt de bus (lu à part par le jeu : pas un service).
-
-    Repère : X le long de la rue (sens des bus), Y vers le trottoir depuis la
-    bordure de la chaussée (Y = 0), sol du trottoir à Z = 0."""
-    # Poteau d'arrêt : mât, plaque en drapeau, horaires, poubelle.
-    m = Service("stop.bus_pole")
-    cat.MODELS.append(m)
-    m.cyl(0, 0.45, 0.05, -0.3, 3.0, PAINT, (0.32, 0.34, 0.37), 8, far=False)
-    bus_flag(m, 0, 0.45, 2.3)
-    m.box((-0.2, 0.2, 0.39, 0.42), 1.2, 1.75, PAINT, (0.94, 0.94, 0.9), far=False, bottom=True)
-    m.box((-0.17, 0.17, 0.375, 0.39), 1.25, 1.7, SIGNS, (0.9, 0.92, 0.95), far=False)
-    m.cyl(0.55, 0.65, 0.2, 0.0, 0.85, PAINT, (0.18, 0.36, 0.26), 10, far=False)
-    m.cyl(0.55, 0.65, 0.22, 0.85, 0.9, PAINT, DARK, 10, far=False)
-
-    # Abribus : dalle, verrière (fond et joues), toit en débord, banc,
-    # panneau publicitaire, poteau et plaque.
-    m = Service("stop.bus_shelter")
-    cat.MODELS.append(m)
-    x0, x1, y0, y1, h = -2.4, 2.4, 0.55, 2.05, 2.45
+def glass_shelter(m, dx=0.0):
+    """Abribus : dalle, verrière (fond et joues), toit en débord, banc,
+    panneau publicitaire, bandeau du nom ; décalé de `dx` le long de la rue.
+    Renvoie (x0, x1, y0, y1, h)."""
+    x0, x1, y0, y1, h = -2.4 + dx, 2.4 + dx, 0.55, 2.05, 2.45
     glass = (0.72, 0.84, 0.88)
     frame = (0.22, 0.24, 0.27)
     m.box((x0 - 0.3, x1 + 0.3, 0.3, y1 + 0.25), -0.2, 0.02, PAVING, (0.86, 0.85, 0.82), far=False)
@@ -1061,8 +1046,29 @@ def bus_stop_props():
     # Panneau publicitaire lumineux, à l'extrémité aval.
     m.box((x1 - 1.15, x1 - 0.15, y1 - 0.32, y1 - 0.12), 0.1, 2.05, PAINT, frame, far=False)
     m.box((x1 - 1.08, x1 - 0.22, y1 - 0.34, y1 - 0.32), 0.25, 1.95, SIGNS, (0.98, 0.96, 0.9), far=False)
-    # Bandeau du nom au-dessus de l'entrée, et le poteau avec sa plaque.
     m.box((x0 + 0.3, x0 + 1.9, y0 - 0.33, y0 - 0.27), h - 0.25, h - 0.02, PAINT, NAVY, far=False, bottom=True)
+    return x0, x1, y0, y1, h
+
+
+def bus_stop_props():
+    """Mobilier d'un arrêt de bus (lu à part par le jeu : pas un service).
+
+    Repère : X le long de la rue (sens des bus), Y vers le trottoir depuis la
+    bordure de la chaussée (Y = 0), sol du trottoir à Z = 0."""
+    # Poteau d'arrêt : mât, plaque en drapeau, horaires, poubelle.
+    m = Service("stop.bus_pole")
+    cat.MODELS.append(m)
+    m.cyl(0, 0.45, 0.05, -0.3, 3.0, PAINT, (0.32, 0.34, 0.37), 8, far=False)
+    bus_flag(m, 0, 0.45, 2.3)
+    m.box((-0.2, 0.2, 0.39, 0.42), 1.2, 1.75, PAINT, (0.94, 0.94, 0.9), far=False, bottom=True)
+    m.box((-0.17, 0.17, 0.375, 0.39), 1.25, 1.7, SIGNS, (0.9, 0.92, 0.95), far=False)
+    m.cyl(0.55, 0.65, 0.2, 0.0, 0.85, PAINT, (0.18, 0.36, 0.26), 10, far=False)
+    m.cyl(0.55, 0.65, 0.22, 0.85, 0.9, PAINT, DARK, 10, far=False)
+
+    # Abribus, le poteau et sa plaque.
+    m = Service("stop.bus_shelter")
+    cat.MODELS.append(m)
+    x0, x1, y0, y1, h = glass_shelter(m)
     m.cyl(x1 + 0.9, 0.45, 0.05, -0.3, 3.0, PAINT, (0.32, 0.34, 0.37), 8, far=False)
     bus_flag(m, x1 + 0.9, 0.45, 2.3)
 
@@ -1091,6 +1097,20 @@ def bus_stop_props():
     for k in range(7):
         xa = x0 + 0.6 + k * 1.5
         m.box((xa, xa + 0.7, y0 + 0.9, y0 + 0.9 + w), road, mark, PAINT, yellow, far=False)
+
+    # Arrêt de tram : la rame (25 m) s'arrête l'avant 4 m après le mât ; le
+    # quai la longe. Abribus au milieu, totem à plaque « tram » (cadre vert),
+    # distributeur de titres, bande d'éveil blanche le long de la bordure.
+    m = Service("stop.tram_stop")
+    cat.MODELS.append(m)
+    green = (0.1, 0.5, 0.38)
+    glass_shelter(m, dx=-8.0)
+    m.box((-0.16, 0.16, 0.3, 0.62), 0.0, 3.3, PAINT, (0.2, 0.22, 0.25), far=False)
+    bus_flag(m, 0, 0.46, 2.55, size=0.7, icon=TRAIN, frame=green)
+    m.box((-0.18, 0.18, 0.28, 0.64), 3.3, 3.42, PAINT, green, far=False, bottom=True)
+    m.box((-3.4, -2.8, 1.55, 1.95), 0.0, 1.6, PAINT, green, far=False)
+    m.box((-3.35, -2.85, 1.53, 1.56), 0.9, 1.45, SIGNS, (0.9, 0.92, 0.95), far=False)
+    m.box((-21.5, 3.5, 0.12, 0.52), 0.0, 0.018, PAVING, (0.97, 0.97, 0.95), far=False)
 
 
 # --------------------------------------------------------------- eau

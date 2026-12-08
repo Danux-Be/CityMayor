@@ -60,6 +60,9 @@ pub(super) fn lines_content(tools: &Tools, world: &World, texts: &Texts) -> Card
             )
         };
         rows.push((texts.text("lines-taxis"), taxis));
+        if let Some(row) = tram_summary(world, texts) {
+            rows.push(row);
+        }
         let flows = world.coach_flows();
         if !transit.coaches().status().is_empty() {
             let travellers: u32 = flows.iter().map(|f| f.outbound + f.visitors).sum();
@@ -76,14 +79,14 @@ pub(super) fn lines_content(tools: &Tools, world: &World, texts: &Texts) -> Card
         let status = transit.status(i);
         let value = match status {
             Some(s) if s.state == LineState::Running => texts.format(
-                "lines-row",
+                if line.tram { "lines-row-tram" } else { "lines-row" },
                 &[
                     ("riders", Arg::from(text::number(texts, i64::from(traffic.line_riders(i).0)))),
                     ("capacity", Arg::from(text::number(texts, i64::from(s.capacity)))),
                     ("buses", Arg::from(s.running)),
                 ],
             ),
-            Some(s) => texts.text(s.state.message_key()),
+            Some(s) => texts.text(state_key(line.tram, s.state)),
             None => String::new(),
         };
         rows.push((line_name(texts, line.number), value));
@@ -99,7 +102,7 @@ pub(super) fn line_card(world: &World, id: u32, texts: &Texts) -> Card {
     let status = transit.status(index)?;
     let (riders, refused) = world.traffic().line_riders(index);
     let per_month = |cents: i64| texts.format("info-per-month", &[("value", Arg::from(text::money(texts, cents)))]);
-    let mut state = texts.text(status.state.message_key());
+    let mut state = texts.text(state_key(line.tram, status.state));
     if let LineState::Unreachable(stop) = status.state {
         state = format!("{state} ({} → {})", stop + 1, (stop + 1) % line.stops.len() + 1);
     }
@@ -112,10 +115,16 @@ pub(super) fn line_card(world: &World, id: u32, texts: &Texts) -> Card {
         rows.push((texts.text("info-line-round"), texts.format("unit-minutes", &[("value", Arg::from(minutes(route.cycle_ms())))])));
     }
     rows.push((
-        texts.text("info-line-buses"),
+        texts.text(if line.tram { "info-line-trams" } else { "info-line-buses" }),
         texts.format("info-line-buses-value", &[("running", Arg::from(status.running)), ("wanted", Arg::from(line.buses))]),
     ));
-    let vehicle = if line.articulated { "line-vehicle-articulated" } else { "line-vehicle-standard" };
+    let vehicle = if line.tram {
+        "line-vehicle-tram"
+    } else if line.articulated {
+        "line-vehicle-articulated"
+    } else {
+        "line-vehicle-standard"
+    };
     rows.push((texts.text("info-line-vehicle"), texts.format(vehicle, &[("seats", Arg::from(line.seats()))])));
     if status.running > 0 {
         rows.push((texts.text("info-line-frequency"), texts.format("line-frequency-value", &[("minutes", Arg::from(minutes(status.headway_ms).max(1)))])));
@@ -154,19 +163,58 @@ pub(super) fn stop_card(world: &World, id: u32, texts: &Texts) -> Card {
             ],
         ));
     }
+    let tram = transit.stops()[index].kind == StopKind::Tram;
     let lines: Vec<String> = transit.lines_at(id).into_iter().map(|i| transit.lines()[i].number.to_string()).collect();
     let (boarding, alighting) = world.traffic().stop_use(index);
     let state = if transit.place(index).is_some() { texts.text("stop-in-service") } else { texts.text(LineState::StopOffRoad.message_key()) };
     Some((
-        texts.text("info-bus-stop"),
+        texts.text(if tram { "info-tram-stop" } else { "info-bus-stop" }),
         vec![
             (texts.text("info-status"), state),
             (texts.text("info-stop-lines"), if lines.is_empty() { texts.text("stop-no-line") } else { lines.join(", ") }),
             (texts.text("info-stop-boarding"), text::number(texts, i64::from(boarding))),
             (texts.text("info-stop-alighting"), text::number(texts, i64::from(alighting))),
-            (texts.text("info-upkeep"), texts.format("info-per-month", &[("value", Arg::from(text::money(texts, sim_core::transit::STOP_UPKEEP_CENTS)))])),
+            (
+                texts.text("info-upkeep"),
+                texts.format(
+                    "info-per-month",
+                    &[(
+                        "value",
+                        Arg::from(text::money(texts, if tram { sim_core::transit::TRAM_STOP_UPKEEP_CENTS } else { sim_core::transit::STOP_UPKEEP_CENTS })),
+                    )],
+                ),
+            ),
         ],
     ))
+}
+
+/// État d'une ligne : « pas de tram » plutôt que « pas de bus ».
+fn state_key(tram: bool, state: LineState) -> &'static str {
+    if tram && state == LineState::NoBuses { "line-state-no-trams" } else { state.message_key() }
+}
+
+/// Ligne « Trams » du panneau des lignes (règles 17 et plus) : rames en
+/// service, flotte, rails posés.
+fn tram_summary(world: &World, texts: &Texts) -> Option<(String, String)> {
+    let transit = world.transit().filter(|_| world.trams_on())?;
+    let (running, fleet) = transit.running_trams();
+    let track_m = world.roads().tram_track_m().to_f32();
+    if fleet == 0 && track_m <= 0.0 {
+        return None;
+    }
+    let km = format!("{:.1}", track_m / 1000.0);
+    Some((texts.text("lines-trams"), texts.format("lines-trams-row", &[("running", Arg::from(running)), ("fleet", Arg::from(fleet)), ("km", Arg::from(km))])))
+}
+
+/// Lignes de la fiche d'un dépôt de tram : rames, rails.
+pub(super) fn tram_rows(world: &World, texts: &Texts) -> Vec<(String, String)> {
+    let Some(transit) = world.transit().filter(|_| world.trams_on()) else { return Vec::new() };
+    let (running, fleet) = transit.running_trams();
+    let km = format!("{:.1}", world.roads().tram_track_m().to_f32() / 1000.0);
+    vec![
+        (texts.text("info-tram-fleet"), texts.format("info-tram-fleet-value", &[("running", Arg::from(running)), ("fleet", Arg::from(fleet))])),
+        (texts.text("info-tram-tracks"), texts.format("unit-kilometers", &[("value", Arg::from(km))])),
+    ]
 }
 
 /// Ligne inspectée : réglages actuels.

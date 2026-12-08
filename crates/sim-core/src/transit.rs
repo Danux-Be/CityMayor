@@ -32,6 +32,26 @@ use crate::road::{Point, RoadClass, RoadNetwork};
 use crate::service::{Service, ServiceKind};
 use crate::time::Tick;
 
+/// Rails de tram : pose (centimes par mètre : 400 $ les 100 m), entretien
+/// mensuel (centimes par km).
+pub const TRACK_CENTS_PER_M: i64 = 400;
+pub const TRACK_UPKEEP_CENTS_PER_KM: i64 = 30_000;
+/// Arrêt de tram : prix (800 $), entretien mensuel (20 $).
+pub const TRAM_STOP_COST_CENTS: i64 = 80_000;
+pub const TRAM_STOP_UPKEEP_CENTS: i64 = 2_000;
+/// Rames logées par un dépôt de tram.
+pub const TRAMS_PER_DEPOT: u32 = 10;
+/// Places d'une rame (trois caisses).
+pub const TRAM_SEATS: u32 = 200;
+/// Entretien mensuel : un dépôt de tram (4 000 $), une rame en service
+/// (900 $).
+pub const TRAM_DEPOT_UPKEEP_CENTS: i64 = 400_000;
+pub const TRAM_UPKEEP_CENTS: i64 = 90_000;
+/// Vitesse d'un tram au plus (km/h) et pénalité de carrefour (ms) : il a
+/// la priorité aux feux.
+const TRAM_KPH: u64 = 60;
+const TRAM_JUNCTION_MS: u64 = 3_000;
+
 /// Station de taxis : prix (300 $), entretien mensuel (10 $).
 pub const STAND_COST_CENTS: i64 = 30_000;
 pub const STAND_UPKEEP_CENTS: i64 = 1_000;
@@ -126,6 +146,8 @@ pub enum StopKind {
     Bus,
     /// Station de taxis (règles 16 et plus).
     Taxi,
+    /// Arrêt de tram, sur des rails (règles 17 et plus).
+    Tram,
 }
 
 /// Un arrêt de bus ou une station de taxis.
@@ -154,6 +176,8 @@ pub struct TransitLine {
     pub fare_cents: u16,
     /// Bus articulés (arbre de développement).
     pub articulated: bool,
+    /// Ligne de tram (ses arrêts sont des arrêts de tram) : rames, rails.
+    pub tram: bool,
 }
 
 impl TransitLine {
@@ -166,12 +190,21 @@ impl TransitLine {
     /// Places d'un de ses bus.
     #[must_use]
     pub const fn seats(&self) -> u32 {
-        if self.articulated { ARTICULATED_SEATS } else { BUS_SEATS }
+        if self.tram {
+            TRAM_SEATS
+        } else if self.articulated {
+            ARTICULATED_SEATS
+        } else {
+            BUS_SEATS
+        }
     }
 
     /// Entretien mensuel de `running` de ses bus (centimes).
     #[must_use]
     pub const fn bus_upkeep_cents(&self, running: u32) -> i64 {
+        if self.tram {
+            return running as i64 * TRAM_UPKEEP_CENTS;
+        }
         running as i64 * BUS_UPKEEP_CENTS * if self.articulated { 100 + ARTICULATED_UPKEEP_PERCENT } else { 100 } / 100
     }
 }
@@ -305,10 +338,16 @@ pub enum TransitError {
     NotABusStop,
     /// Réglage de cars sur autre chose qu'une gare routière.
     UnknownStation,
+    /// Arrêt de tram sans rails à portée.
+    NoTracks,
+    /// Une ligne mêle arrêts de bus et arrêts de tram.
+    MixedStops,
+    /// Rails sur une autoroute, un chemin ou un anneau de rond-point.
+    TrackRoad,
 }
 
 impl TransitError {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::Unavailable,
         Self::NoRoad,
         Self::Highway,
@@ -323,6 +362,9 @@ impl TransitError {
         Self::NotOwned,
         Self::NotABusStop,
         Self::UnknownStation,
+        Self::NoTracks,
+        Self::MixedStops,
+        Self::TrackRoad,
     ];
 
     #[must_use]
@@ -342,6 +384,9 @@ impl TransitError {
             Self::NotOwned => "error-land-not-owned",
             Self::NotABusStop => "error-line-taxi-stand",
             Self::UnknownStation => "error-coach-station",
+            Self::NoTracks => "error-stop-no-tracks",
+            Self::MixedStops => "error-line-mixed-stops",
+            Self::TrackRoad => "error-tracks-road",
         }
     }
 }
@@ -365,6 +410,8 @@ pub struct TaxiInputs {
     pub stations: Vec<(u32, Option<SegmentId>)>,
     /// Taille de la carte (m).
     pub map_m: (Fixed, Fixed),
+    /// Les trams comptent (règles 17 et plus).
+    pub trams: bool,
 }
 
 /// Un trajet en taxi possible.
@@ -410,18 +457,21 @@ pub struct Transit {
     taxi_depots: Vec<Point>,
     dispatch: bool,
     coaches: crate::coach::Coaches,
+    /// Rames logées par les dépôts de tram (règles 17 et plus).
+    tram_fleet: u32,
 }
 
 /// Temps de parcours d'un tronçon entier par un bus (ms).
-fn bus_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
+fn bus_ms(network: &RoadNetwork, segment: SegmentId, tram: bool) -> u64 {
     let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
-    part_ms(network, segment, seg.length_m) + BUS_JUNCTION_MS
+    part_ms(network, segment, seg.length_m, tram) + if tram { TRAM_JUNCTION_MS } else { BUS_JUNCTION_MS }
 }
 
-/// Temps de parcours de `meters` mètres d'un tronçon par un bus (ms).
-fn part_ms(network: &RoadNetwork, segment: SegmentId, meters: Fixed) -> u64 {
+/// Temps de parcours de `meters` mètres d'un tronçon par un bus, ou un
+/// tram (ms).
+fn part_ms(network: &RoadNetwork, segment: SegmentId, meters: Fixed, tram: bool) -> u64 {
     let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
-    let kph = u64::from(seg.spec.speed_kph.max(1)).min(BUS_KPH);
+    let kph = u64::from(seg.spec.speed_kph.max(1)).min(if tram { TRAM_KPH } else { BUS_KPH });
     // t (ms) = 3,6 × longueur (mm) / vitesse (km/h).
     let millimeters = (meters.raw().max(0) as u64 * 1000) >> FRAC_BITS;
     millimeters * 36 / (10 * kph)
@@ -485,10 +535,10 @@ impl Transit {
         self.revision
     }
 
-    /// Bus en service, toutes lignes confondues.
+    /// Bus en service, toutes lignes de bus confondues (sans les trams).
     #[must_use]
     pub fn running_buses(&self) -> u32 {
-        self.status.iter().map(|s| s.running).sum()
+        self.lines.iter().zip(&self.status).filter(|(l, _)| !l.tram).map(|(_, s)| s.running).sum()
     }
 
     /// Lignes qui passent par l'arrêt `id`.
@@ -507,9 +557,26 @@ impl Transit {
     /// Entretien mensuel : dépôts, bus en service, arrêts (centimes).
     #[must_use]
     pub fn upkeep_cents(&self, depots: u32) -> i64 {
-        let buses: i64 = self.lines.iter().zip(&self.status).map(|(l, s)| l.bus_upkeep_cents(s.running)).sum();
+        let buses: i64 = self.lines.iter().zip(&self.status).filter(|(l, _)| !l.tram).map(|(l, s)| l.bus_upkeep_cents(s.running)).sum();
         let bus_stops = self.stops.iter().filter(|s| s.kind == StopKind::Bus).count() as i64;
         i64::from(depots) * DEPOT_UPKEEP_CENTS + buses + bus_stops * STOP_UPKEEP_CENTS
+    }
+
+    /// Entretien mensuel des trams : dépôts, rames en service, arrêts, et
+    /// `track_m` mètres de rails (centimes).
+    #[must_use]
+    pub fn tram_upkeep_cents(&self, depots: u32, track_m: Fixed) -> i64 {
+        let trams: i64 = self.lines.iter().zip(&self.status).filter(|(l, _)| l.tram).map(|(l, s)| l.bus_upkeep_cents(s.running)).sum();
+        let stops = self.stops.iter().filter(|s| s.kind == StopKind::Tram).count() as i64;
+        let tracks = i64::from(track_m.floor_to_int().max(0)) * TRACK_UPKEEP_CENTS_PER_KM / 1_000;
+        i64::from(depots) * TRAM_DEPOT_UPKEEP_CENTS + trams + stops * TRAM_STOP_UPKEEP_CENTS + tracks
+    }
+
+    /// Rames en service, et logées par les dépôts.
+    #[must_use]
+    pub fn running_trams(&self) -> (u32, u32) {
+        let running = self.lines.iter().zip(&self.status).filter(|(l, _)| l.tram).map(|(_, s)| s.running).sum();
+        (running, self.tram_fleet)
     }
 
     /// Entretien mensuel des taxis : dépôts, `busy` taxis en service,
@@ -612,8 +679,23 @@ impl Transit {
     /// Pas de rue à portée, autoroute, trop près d'un carrefour ou d'un
     /// autre arrêt.
     pub fn plan_stop(&self, network: &RoadNetwork, cursor: Point) -> Result<StopPlace, TransitError> {
+        self.plan_stop_of(network, cursor, false)
+    }
+
+    /// Comme [`Self::plan_stop`], pour un arrêt de tram (`tram`) : sur la
+    /// route à rails la plus proche.
+    ///
+    /// # Errors
+    /// Comme [`Self::plan_stop`] ; pas de rails à portée.
+    pub fn plan_stop_of(&self, network: &RoadNetwork, cursor: Point, tram: bool) -> Result<StopPlace, TransitError> {
         let reach = Fixed::from_int(STOP_REACH_M);
-        let (segment, t, _) = network.nearest_on_road(cursor, reach).ok_or(TransitError::NoRoad)?;
+        let (segment, t, _) = if tram {
+            network
+                .nearest_on_road_where(cursor, reach, |s| s.tram)
+                .ok_or_else(|| if network.nearest_on_road(cursor, reach).is_some() { TransitError::NoTracks } else { TransitError::NoRoad })?
+        } else {
+            network.nearest_on_road(cursor, reach).ok_or(TransitError::NoRoad)?
+        };
         let seg = network.segment(segment).ok_or(TransitError::NoRoad)?;
         if seg.spec.class == RoadClass::Highway {
             return Err(TransitError::Highway);
@@ -706,8 +788,12 @@ impl Transit {
         if stops.iter().any(|s| self.stop_index(*s).is_none()) {
             return Err(TransitError::UnknownStop);
         }
-        if stops.iter().any(|s| self.stop_index(*s).is_some_and(|i| self.stops[i].kind == StopKind::Taxi)) {
+        let kind = |s: &u32| self.stop_index(*s).map(|i| self.stops[i].kind);
+        if stops.iter().any(|s| kind(s) == Some(StopKind::Taxi)) {
             return Err(TransitError::NotABusStop);
+        }
+        if stops.iter().any(|s| kind(s) == Some(StopKind::Tram)) && stops.iter().any(|s| kind(s) == Some(StopKind::Bus)) {
+            return Err(TransitError::MixedStops);
         }
         let mut distinct = stops.to_vec();
         distinct.sort_unstable();
@@ -728,7 +814,8 @@ impl Transit {
         // Numéro et couleur : les premiers libres.
         let number = (1..).find(|n| self.lines.iter().all(|l| l.number != *n)).unwrap_or(id + 1);
         let color = (0..LINE_COLORS.len() as u8).find(|c| self.lines.iter().all(|l| l.color != *c)).unwrap_or((id % LINE_COLORS.len() as u32) as u8);
-        self.lines.push(TransitLine { id, number, stops, color, buses: DEFAULT_LINE_BUSES, fare_cents: DEFAULT_FARE_CENTS, articulated: false });
+        let tram = stops.first().and_then(|s| self.stop_index(*s)).is_some_and(|i| self.stops[i].kind == StopKind::Tram);
+        self.lines.push(TransitLine { id, number, stops, color, buses: DEFAULT_LINE_BUSES, fare_cents: DEFAULT_FARE_CENTS, articulated: false, tram });
         self.dirty = true;
         id
     }
@@ -743,7 +830,7 @@ impl Transit {
         line.color = settings.color % LINE_COLORS.len() as u8;
         line.buses = settings.buses.clamp(1, MAX_LINE_BUSES);
         line.fare_cents = settings.fare_cents.min(MAX_FARE_CENTS);
-        line.articulated = settings.articulated;
+        line.articulated = settings.articulated && !line.tram;
         self.dirty = true;
         Ok(())
     }
@@ -764,9 +851,13 @@ impl Transit {
         let open = network.segments().filter(|(_, s)| s.is_open(now)).count() as u32;
         let depots = services.iter().filter(|s| s.kind == ServiceKind::BusDepot).count() as u32;
         // Taxis et cars : dépôts, gares, centrale (rien avant les règles 16).
+        let tram_depots = taxis.filter(|t| t.trams).map_or(0, |_| services.iter().filter(|s| s.kind == ServiceKind::TramDepot).count() as u32);
         let more = taxis.map_or(0, |t| {
             let taxi_depots = services.iter().filter(|s| s.kind == ServiceKind::TaxiDepot).count() as u64;
-            1 | (taxi_depots & 0xFF_FFFF) << 1 | (t.stations.len() as u64 & 0xFF_FFFF) << 25 | u64::from(t.dispatch) << 49
+            1 | (taxi_depots & 0xFF_FFFF) << 1
+                | (t.stations.len() as u64 & 0xFF_FFFF) << 25
+                | u64::from(t.dispatch) << 49
+                | u64::from(tram_depots & 0x3FFF) << 50
         });
         let signature = (network.live_segments(), network.segment_slots() as u32, open, depots, more);
         if !self.dirty && signature == self.signature {
@@ -781,6 +872,7 @@ impl Transit {
                 self.taxi_fleet = self.taxi_cap.map_or(self.taxi_fleet, |c| c.min(self.taxi_fleet));
             }
             self.dispatch = t.dispatch;
+            self.tram_fleet = tram_depots * TRAMS_PER_DEPOT;
             self.coaches.refresh(network, &t.stations, t.map_m, now);
         }
         self.signature = signature;
@@ -792,13 +884,14 @@ impl Transit {
             .stops
             .iter()
             .map(|s| {
-                let (segment, t, _) = network.nearest_on_road_where(s.at, snap, |seg| seg.spec.class != RoadClass::Highway)?;
+                let tram = s.kind == StopKind::Tram;
+                let (segment, t, _) = network.nearest_on_road_where(s.at, snap, |seg| seg.spec.class != RoadClass::Highway && (seg.tram || !tram))?;
                 self.locate(network, segment, t, s.heading)
             })
             .collect();
         self.places = places;
         // Tracés, puis flotte dans l'ordre des lignes.
-        let mut fleet = depots * DEPOT_BUSES;
+        let (mut fleet, mut trams) = (depots * DEPOT_BUSES, self.tram_fleet);
         let mut status = Vec::with_capacity(self.lines.len());
         for line in &self.lines {
             let route = self.trace(network, line, now);
@@ -806,8 +899,9 @@ impl Transit {
                 Ok(r) => (LineState::Running, Some(r)),
                 Err(state) => (state, None),
             };
-            let running = if state == LineState::Running { u32::from(line.buses).min(fleet) } else { 0 };
-            fleet -= running;
+            let pool = if line.tram { &mut trams } else { &mut fleet };
+            let running = if state == LineState::Running { u32::from(line.buses).min(*pool) } else { 0 };
+            *pool -= running;
             let state = if state == LineState::Running && running == 0 { LineState::NoBuses } else { state };
             let cycle = route.as_ref().map_or(0, LineRoute::cycle_ms);
             let headway_ms = if running > 0 { cycle / u64::from(running) } else { 0 };
@@ -858,9 +952,10 @@ impl Transit {
     fn trace(&self, network: &RoadNetwork, line: &TransitLine, now: Tick) -> Result<LineRoute, LineState> {
         let places: Vec<StopPlace> =
             line.stops.iter().map(|id| self.stop_index(*id).and_then(|i| self.place(i)).copied().ok_or(LineState::StopOffRoad)).collect::<Result<_, _>>()?;
-        if places.iter().any(|p| network.segment(p.segment).is_none_or(|s| !s.is_open(now))) {
+        if places.iter().any(|p| network.segment(p.segment).is_none_or(|s| !s.is_open(now) || (line.tram && !s.tram))) {
             return Err(LineState::Unreachable(0));
         }
+        let tram = line.tram;
         let first = places[0];
         let mut out = LineRoute { route: vec![(first.segment, first.forward)], stops: vec![(0, first.along_m)], arrive_ms: vec![0], length_m: Fixed::ZERO };
         let mut elapsed = 0u64;
@@ -871,19 +966,20 @@ impl Transit {
             let there = (next.segment, next.forward);
             if here == there && next.along_m > at.along_m {
                 // Plus loin sur le même tronçon.
-                elapsed += DWELL_MS + part_ms(network, at.segment, next.along_m - at.along_m);
+                elapsed += DWELL_MS + part_ms(network, at.segment, next.along_m - at.along_m, tram);
                 out.length_m += next.along_m - at.along_m;
             } else {
-                let path = shortest(network, here, there, now).ok_or(LineState::Unreachable(k - 1))?;
+                let path = shortest(network, here, there, now, tram).ok_or(LineState::Unreachable(k - 1))?;
                 let length = |s: SegmentId| network.segment(s).map_or(Fixed::ZERO, |seg| seg.length_m);
                 // Fin du tronçon de départ, tronçons entiers, début de l'arrivée.
-                elapsed += DWELL_MS + part_ms(network, at.segment, length(at.segment) - at.along_m) + BUS_JUNCTION_MS;
+                elapsed +=
+                    DWELL_MS + part_ms(network, at.segment, length(at.segment) - at.along_m, tram) + if tram { TRAM_JUNCTION_MS } else { BUS_JUNCTION_MS };
                 out.length_m = out.length_m + length(at.segment) - at.along_m;
                 for &(s, _) in &path[..path.len() - 1] {
-                    elapsed += bus_ms(network, s);
+                    elapsed += bus_ms(network, s, tram);
                     out.length_m += length(s);
                 }
-                elapsed += part_ms(network, next.segment, next.along_m);
+                elapsed += part_ms(network, next.segment, next.along_m, tram);
                 out.length_m += next.along_m;
                 out.route.extend_from_slice(&path);
             }
@@ -936,7 +1032,7 @@ impl Transit {
 /// tronçons parcourus après `from`, `to` compris. Dijkstra sur les tronçons
 /// orientés (état = segment × sens), en entiers ; à coût égal, le plus petit
 /// état d'abord.
-fn shortest(network: &RoadNetwork, from: (SegmentId, bool), to: (SegmentId, bool), now: Tick) -> Option<Vec<(SegmentId, bool)>> {
+fn shortest(network: &RoadNetwork, from: (SegmentId, bool), to: (SegmentId, bool), now: Tick, tram: bool) -> Option<Vec<(SegmentId, bool)>> {
     let slots = network.segment_slots();
     let state = |(s, f): (SegmentId, bool)| s.index() * 2 + usize::from(f);
     let end_node = |(s, f): (SegmentId, bool)| network.segment(s).map(|seg| if f { seg.b } else { seg.a });
@@ -950,11 +1046,11 @@ fn shortest(network: &RoadNetwork, from: (SegmentId, bool), to: (SegmentId, bool
                 continue; // pas de demi-tour
             }
             let Some(seg) = network.segment(edge.segment) else { continue };
-            if !seg.is_open(now) {
+            if !seg.is_open(now) || (tram && !seg.tram) {
                 continue;
             }
             let next = (edge.segment, edge.from == seg.a);
-            let cost = g + bus_ms(network, edge.segment);
+            let cost = g + bus_ms(network, edge.segment, tram);
             let k = state(next);
             if cost < dist[k] {
                 dist[k] = cost;
@@ -1181,7 +1277,7 @@ mod tests {
         let mut t = Transit::default();
         let place = t.plan_stop(&n, at(200, 6)).expect("station");
         t.add_stop(&n, place, StopKind::Taxi);
-        let inputs = TaxiInputs { dispatch: false, stations: Vec::new(), map_m: (Fixed::from_int(800), Fixed::from_int(800)) };
+        let inputs = TaxiInputs { dispatch: false, stations: Vec::new(), map_m: (Fixed::from_int(800), Fixed::from_int(800)), trams: false };
         // Sans les règles 16 : pas de taxis.
         t.refresh(&n, &taxi_depot, Tick::ZERO, (60, 60, 8), None);
         assert!(t.best_taxi(at(200, 30), 100_000, 1_000).is_none());

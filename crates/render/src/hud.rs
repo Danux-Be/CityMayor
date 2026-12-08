@@ -104,6 +104,8 @@ impl Plugin for HudPlugin {
             Ok("bus-line") => tools.controller.set_tool(Tool::BusLine),
             Ok("bus-stop") => tools.controller.set_tool(Tool::BusStop),
             Ok("taxi-stand") => tools.controller.set_tool(Tool::TaxiStand),
+            Ok("tram-tracks") => tools.controller.set_tool(Tool::TramTracks),
+            Ok("tram-stop") => tools.controller.set_tool(Tool::TramStop),
             _ => {}
         }
         // `CITYMAYOR_PANEL=progression` : panneau des paliers ouvert.
@@ -464,6 +466,8 @@ enum Action {
     Line(LineChange),
     TaxiStandTool,
     Taxi(TaxiChange),
+    TramTracksTool,
+    TramStopTool,
 }
 
 #[derive(Component)]
@@ -814,6 +818,11 @@ fn setup_hud(
         if sim.world.taxis_on() {
             let cost = text::money(&texts, sim_core::transit::STAND_COST_CENTS);
             spawn_button(p, &hud_font, texts.format("tool-taxi-stand", &[("cost", Arg::from(cost))]), Action::TaxiStandTool, 0.0);
+        }
+        if sim.world.trams_on() {
+            spawn_button(p, &hud_font, t("tool-tram-tracks"), Action::TramTracksTool, 0.0);
+            let cost = text::money(&texts, sim_core::transit::TRAM_STOP_COST_CENTS);
+            spawn_button(p, &hud_font, texts.format("tool-tram-stop", &[("cost", Arg::from(cost))]), Action::TramStopTool, 0.0);
         }
         spawn_button(p, &hud_font, t("tool-lines"), Action::ToggleLines, 0.0);
     });
@@ -1377,6 +1386,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::BusStopTool => tools.controller.tool == Tool::BusStop,
         Action::BusLineTool => tools.controller.tool == Tool::BusLine,
         Action::TaxiStandTool => tools.controller.tool == Tool::TaxiStand,
+        Action::TramTracksTool => tools.controller.tool == Tool::TramTracks,
+        Action::TramStopTool => tools.controller.tool == Tool::TramStop,
         Action::ToggleLines => tools.lines_open,
         Action::Line(LineChange::Articulated) => transit::articulated(tools, &sim.world),
         Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert | Action::LineStep(_) | Action::Line(_) | Action::Taxi(_) => false,
@@ -1491,6 +1502,8 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         Action::BusStopTool => tools.controller.set_tool(Tool::BusStop),
         Action::BusLineTool => tools.controller.set_tool(Tool::BusLine),
         Action::TaxiStandTool => tools.controller.set_tool(Tool::TaxiStand),
+        Action::TramTracksTool => tools.controller.set_tool(Tool::TramTracks),
+        Action::TramStopTool => tools.controller.set_tool(Tool::TramStop),
         Action::Taxi(change) => {
             if let Some(command) = transit::taxi_command(tools, &sim.world, change) {
                 sim.world.queue(command);
@@ -1552,6 +1565,7 @@ fn action_milestone(action: Action) -> Option<u8> {
         Action::Category(Category::Transport) | Action::BusStopTool | Action::BusLineTool => Feature::BusLines.milestone(),
         Action::TaxiStandTool | Action::Taxi(TaxiChange::Fare(_)) => Feature::TaxiStands.milestone(),
         Action::Taxi(_) => Feature::CoachLines.milestone(),
+        Action::TramTracksTool | Action::TramStopTool => Feature::TramLines.milestone(),
         Action::Tax(..) => Feature::Taxes.milestone(),
         _ => return None,
     })
@@ -2240,6 +2254,7 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
     match kind {
         ServiceKind::TaxiDepot => rows.extend(transit::taxi_rows(world, texts)),
         ServiceKind::BusStation => rows.extend(transit::coach_rows(world, id, texts)),
+        ServiceKind::TramDepot => rows.extend(transit::tram_rows(world, texts)),
         _ => {}
     }
     Some((texts.text(kind.message_key()), rows))
@@ -3175,6 +3190,7 @@ fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f
         progress: 1.0,
         ring_center: None,
         structure,
+        tram: false,
     }
 }
 
@@ -3225,6 +3241,7 @@ fn update_ghost(
                         progress: 1.0,
                         ring_center: None,
                         structure: vec![crate::profile::Structure::Ground; n],
+                        tram: false,
                     });
                 }
             }
@@ -3331,7 +3348,7 @@ fn update_ghost(
             fill_flat(&mut data);
             (data, materials.terrain.clone())
         }
-        Some(Ghost::BusStop { plan } | Ghost::TaxiStand { plan }) => {
+        Some(Ghost::BusStop { plan } | Ghost::TaxiStand { plan } | Ghost::TramStop { plan }) => {
             let mut data = urban::UrbanMesh::default();
             transit::all_stops(world, &mut data);
             if let Ok(place) = plan {
@@ -3369,6 +3386,25 @@ fn update_ghost(
             }
             fill_flat(&mut data);
             (data, materials.terrain.clone())
+        }
+        Some(Ghost::TramTracks { segment: Some(segment), remove, plan }) => {
+            // La rue visée, surélevée, avec ses rails : verte (pose),
+            // rouge (retrait, ou refus).
+            let strips: Vec<RoadStrip> = crate::scene::roads(world)
+                .into_iter()
+                .filter(|s| world.roads().segment(*segment).is_some_and(|seg| s.nodes == [seg.a.raw(), seg.b.raw()]))
+                .map(|mut s| {
+                    for p in &mut s.points {
+                        p[1] += 0.6;
+                    }
+                    s.nodes = [u32::MAX - 1, u32::MAX];
+                    s.ring_center = None;
+                    s.tram = true;
+                    s
+                })
+                .collect();
+            let handle = if *remove || plan.is_err() { materials.bulldoze.clone() } else { materials.valid.clone() };
+            (roads::road_mesh(world, &strips), handle)
         }
         Some(Ghost::RoadTarget { segment }) => {
             let strips: Vec<RoadStrip> = crate::scene::roads(world)
@@ -3528,6 +3564,28 @@ fn update_tooltip(
                 (format!("{details}\n{hint}"), false)
             }
             Err(error) => (texts.text(error.message_key()), true),
+        },
+        Some(Ghost::TramStop { plan }) => match plan {
+            Ok(_) => {
+                let details = texts.format(
+                    "tram-stop-details",
+                    &[
+                        ("cost", Arg::from(text::money(&texts, sim_core::transit::TRAM_STOP_COST_CENTS))),
+                        ("upkeep", Arg::from(text::money(&texts, sim_core::transit::TRAM_STOP_UPKEEP_CENTS))),
+                    ],
+                );
+                (format!("{details}\n{hint}"), false)
+            }
+            Err(error) => (texts.text(error.message_key()), true),
+        },
+        Some(Ghost::TramTracks { segment, remove, plan }) => match (segment, plan) {
+            (None, _) => (hint, false),
+            (Some(_), Ok(_)) if *remove => (format!("{}\n{hint}", texts.text("tram-tracks-remove")), false),
+            (Some(_), Ok(cost)) => {
+                let details = texts.format("tram-tracks-details", &[("cost", Arg::from(text::money(&texts, *cost)))]);
+                (format!("{details}\n{hint}"), false)
+            }
+            (Some(_), Err(error)) => (texts.text(error.message_key()), true),
         },
         Some(Ghost::TaxiStand { plan }) => match plan {
             Ok(_) => {
@@ -3849,7 +3907,7 @@ fn update_line_ribbons(
     let shown = tools.open == Some(Category::Transport)
         || tools.lines_open
         || focus.is_some()
-        || matches!(tools.controller.tool, Tool::BusStop | Tool::BusLine | Tool::TaxiStand)
+        || matches!(tools.controller.tool, Tool::BusStop | Tool::BusLine | Tool::TaxiStand | Tool::TramStop | Tool::TramTracks)
         || tools.overlay == Some(Overlay::Transit);
     let wanted = if shown { Visibility::Visible } else { Visibility::Hidden };
     if *visibility != wanted {

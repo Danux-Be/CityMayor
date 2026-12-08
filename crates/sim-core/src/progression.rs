@@ -112,10 +112,14 @@ pub enum Feature {
     TaxiStands,
     /// Cars interurbains des gares routières (règles 16 et plus).
     CoachLines,
+    /// Rails, arrêts et lignes de tram (règles 17 et plus), avec le dépôt
+    /// de tram.
+    TramLines,
 }
 
 impl Feature {
-    pub const ALL: [Self; 8] = [Self::Land, Self::Taxes, Self::Roundabouts, Self::PowerLines, Self::Dams, Self::BusLines, Self::TaxiStands, Self::CoachLines];
+    pub const ALL: [Self; 9] =
+        [Self::Land, Self::Taxes, Self::Roundabouts, Self::PowerLines, Self::Dams, Self::BusLines, Self::TaxiStands, Self::CoachLines, Self::TramLines];
 
     /// Palier qui la débloque.
     #[must_use]
@@ -127,6 +131,7 @@ impl Feature {
             Self::BusLines => ServiceKind::BusDepot.milestone(),
             Self::TaxiStands => ServiceKind::TaxiDepot.milestone(),
             Self::CoachLines => ServiceKind::BusStation.milestone(),
+            Self::TramLines => ServiceKind::TramDepot.milestone(),
             Self::Dams => 6,
         }
     }
@@ -142,6 +147,7 @@ impl Feature {
             Self::BusLines => "feature-bus-lines",
             Self::TaxiStands => "feature-taxi-stands",
             Self::CoachLines => "feature-coach-lines",
+            Self::TramLines => "feature-tram-lines",
         }
     }
 }
@@ -411,6 +417,9 @@ pub fn unlocks_under(milestone: u8, rules: u32) -> Unlocks {
     if rules < crate::TAXI_RULES {
         u.features.retain(|f| !matches!(f, Feature::TaxiStands | Feature::CoachLines));
         u.upgrades.retain(|g| *g != Upgrade::TaxiDispatch);
+    }
+    if rules < crate::TRAM_RULES {
+        u.features.retain(|f| *f != Feature::TramLines);
     }
     u
 }

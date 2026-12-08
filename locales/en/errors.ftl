@@ -48,3 +48,6 @@ error-line-too-many-stops = A line can serve at most 40 stops.
 error-line-articulated = Unlock articulated buses in the development tree.
 error-line-taxi-stand = Buses do not stop at taxi stands.
 error-coach-station = Coaches leave from a bus station.
+error-stop-no-tracks = Point beside a street with tram tracks.
+error-line-mixed-stops = A line serves either bus stops or tram stops, not both.
+error-tracks-road = Tram tracks go on streets, avenues and boulevards, not on roundabouts.
