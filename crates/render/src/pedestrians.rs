@@ -2358,7 +2358,16 @@ mod tests {
             traffic.step_with(&world, hour, dt, crossings);
             crowd.step(&world, hour, dt);
             driven += traffic.vehicles().iter().map(crate::vehicles::Vehicle::speed).sum::<f32>() * dt;
-            let cars: Vec<_> = traffic.vehicles().iter().map(|v| (v.pose(traffic.network()), crate::vehicles::fleet()[v.model].length())).collect();
+            // Caisse autour du milieu des essieux : porte-à-faux avant et
+            // arrière (inégaux, un bus scolaire a l'arrière long).
+            let cars: Vec<_> = traffic
+                .vehicles()
+                .iter()
+                .map(|v| {
+                    let m = &crate::vehicles::fleet()[v.model];
+                    (v.pose(traffic.network()), m.wheelbase * 0.5 + m.front, m.wheelbase * 0.5 + m.rear)
+                })
+                .collect();
             for w in crowd.walkers() {
                 let Some(on) = &w.cross else { continue };
                 if on.waiting {
@@ -2378,13 +2387,13 @@ mod tests {
                     on_green += usize::from(green(traffic.clock()) && green(traffic.clock() - 2.0));
                 }
                 // Le piéton dans la caisse (élargie de 20 cm) d'une voiture.
-                for (pose, length) in &cars {
+                for (pose, ahead, behind) in &cars {
                     let d = pose.direction;
                     let rel = [p[0] - pose.position[0], p[2] - pose.position[2]];
                     let flat = (d[0] * d[0] + d[2] * d[2]).sqrt().max(1e-3);
                     let along = (rel[0] * d[0] + rel[1] * d[2]) / flat;
                     let side = (rel[0] * d[2] - rel[1] * d[0]).abs() / flat;
-                    hits += usize::from(along.abs() < length * 0.5 + 0.2 && side < 1.1 && pose.scale > 0.5);
+                    hits += usize::from(along < ahead + 0.2 && -along < behind + 0.2 && side < 1.1 && pose.scale > 0.5);
                 }
             }
         }

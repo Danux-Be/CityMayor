@@ -1068,7 +1068,8 @@ def bus_stop_props():
 
     # Station de taxis : mât à plaque « voiture » jaune et lanterne TAXI,
     # banc, et l'emplacement des taxis peint en jaune sur la chaussée
-    # (Y < 0 ; la chaussée est 0,15 m sous le trottoir), en amont du mât.
+    # (Y < 0 ; la chaussée est 0,15 m sous le trottoir, sa peinture 3 cm
+    # au-dessus : le marquage la dépasse), en amont du mât.
     m = Service("stop.taxi_stand")
     cat.MODELS.append(m)
     yellow, dark = (0.98, 0.78, 0.1), (0.12, 0.12, 0.13)
@@ -1083,7 +1084,7 @@ def bus_stop_props():
         m.box((px - 0.04, px + 0.04, 1.1, 1.4), 0.0, 0.42, PAINT, (0.22, 0.24, 0.27), far=False)
     m.cyl(0.6, 0.7, 0.2, 0.0, 0.85, PAINT, (0.18, 0.36, 0.26), 10, far=False)
     # Emplacement : cadre jaune, croix de Saint-André en pointillé.
-    road, mark = -0.14, -0.125
+    road, mark = -0.12, -0.095
     x0, x1, y0, y1, w = -9.5, 1.5, -2.45, -0.25, 0.12
     for a, b, c, d in ((x0, x1, y0, y0 + w), (x0, x1, y1 - w, y1), (x0, x0 + w, y0, y1), (x1 - w, x1, y0, y1)):
         m.box((a, b, c, d), road, mark, PAINT, yellow, far=False)

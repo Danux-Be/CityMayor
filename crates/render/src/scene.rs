@@ -1059,7 +1059,7 @@ const FOUNDATION_DEPTH_M: f32 = 3.0;
 /// Surépaisseur de la chaussée au-dessus du terrain. Le sol est creusé sous
 /// les routes (`nature::RoadCarve`) : la chaussée reste au ras du sol, sans
 /// marche ni talus visible sur terrain plat.
-const ROAD_LIFT_M: f32 = 0.08;
+pub(crate) const ROAD_LIFT_M: f32 = 0.08;
 
 /// Deux rives où un barrage est possible chez la ville, celui qui retient le
 /// plus d'eau (captures de vérification).

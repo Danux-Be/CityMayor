@@ -2502,6 +2502,13 @@ fn refresh_alerts(sim: Res<Sim>, mut board: ResMut<AlertBoard>, mut tools: ResMu
             match panel.as_str() {
                 "lines" => tools.selected = t.lines().first().map(|l| Selected::BusLine(l.id)),
                 "stop" => tools.selected = t.stops().first().map(|s| Selected::BusStop(s.id)),
+                "stand" => {
+                    tools.selected = t.stops().iter().find(|s| s.kind == sim_core::transit::StopKind::Taxi).map(|s| Selected::BusStop(s.id));
+                }
+                "taxis" | "coaches" => {
+                    let kind = if panel == "taxis" { ServiceKind::TaxiDepot } else { ServiceKind::BusStation };
+                    tools.selected = world.services().iter().find(|s| s.kind == kind).map(|s| Selected::Service(s.id));
+                }
                 _ => {}
             }
         }
