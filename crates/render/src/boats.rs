@@ -427,6 +427,12 @@ impl Boats {
         self.place();
     }
 
+    /// Horloge des bateaux (s de jeu).
+    #[must_use]
+    pub fn clock_s(&self) -> f64 {
+        self.clock_ms / 1000.0
+    }
+
     /// Bateaux à dessiner.
     #[must_use]
     pub fn poses(&self) -> &[BoatPose] {
@@ -434,13 +440,23 @@ impl Boats {
     }
 
     fn place(&mut self) {
+        let mut out = self.sailing_at(self.clock_ms);
+        for cruise in &self.cruises {
+            out.push(cruise_at(cruise, (self.clock_ms / 1000.0) as f32));
+        }
+        self.poses = out;
+    }
+
+    /// Ferries, navires et porte-conteneurs à l'instant `clock` (ms) : ceux
+    /// qui passent sous les ponts (les promenades n'y vont pas).
+    fn sailing_at(&self, clock_ms: f64) -> Vec<BoatPose> {
         let mut out = Vec::new();
         for run in &self.runs {
             if run.cycle_ms <= 0.0 || run.legs.is_empty() {
                 continue;
             }
             for j in 0..run.running {
-                let mut t = (self.clock_ms + run.cycle_ms * f64::from(j) / f64::from(run.running)).rem_euclid(run.cycle_ms);
+                let mut t = (clock_ms + run.cycle_ms * f64::from(j) / f64::from(run.running)).rem_euclid(run.cycle_ms);
                 for leg in &run.legs {
                     let total = leg.dwell_ms + leg.travel_ms;
                     if t >= total {
@@ -453,13 +469,50 @@ impl Boats {
             }
         }
         for ship in &self.ships {
-            out.extend(ships_of(ship, self.clock_ms));
+            out.extend(ships_of(ship, clock_ms));
         }
-        for cruise in &self.cruises {
-            out.push(cruise_at(cruise, (self.clock_ms / 1000.0) as f32));
-        }
-        self.poses = out;
+        out
     }
+
+    /// Pour chaque travée levante : dans combien de secondes de jeu un
+    /// bateau sera dans son passage (0 : il y est), au plus `horizon_s`
+    /// (`None` au-delà).
+    #[must_use]
+    pub fn lift_needs(&self, spans: &[crate::lift::LiftSpan], horizon_s: f32) -> Vec<Option<f32>> {
+        let mut out = vec![None; spans.len()];
+        if spans.is_empty() {
+            return out;
+        }
+        let halves = half_lengths();
+        let mut tau = 0.0f32;
+        while tau <= horizon_s && out.iter().any(Option::is_none) {
+            let boats = self.sailing_at(self.clock_ms + f64::from(tau) * 1000.0);
+            for (need, span) in out.iter_mut().zip(spans) {
+                if need.is_none() && boats.iter().any(|b| crate::lift::blocks(span, b.position, b.yaw, halves[b.kind], LIFT_MARGIN_M)) {
+                    *need = Some(tau);
+                }
+            }
+            tau += 1.0;
+        }
+        out
+    }
+}
+
+/// Marge autour d'un pont levant (m) : un bateau plus près attend la
+/// travée en haut.
+const LIFT_MARGIN_M: f32 = 6.0;
+
+/// Demi-longueur du modèle `kind` (m).
+#[must_use]
+pub fn half_length(kind: usize) -> f32 {
+    half_lengths()[kind]
+}
+
+/// Demi-longueur de chaque modèle (m), de la poupe à la proue (axe X du
+/// modèle, tourné vers le cap).
+fn half_lengths() -> &'static [f32; 6] {
+    static HALVES: OnceLock<[f32; 6]> = OnceLock::new();
+    HALVES.get_or_init(|| std::array::from_fn(|k| models()[k].positions.iter().fold(0.0f32, |h, p| h.max(p[0].abs()))))
 }
 
 /// Un ferry à l'instant `t` (ms) de son trajet : à quai, puis en route.
@@ -542,6 +595,20 @@ fn cruise_at(c: &Cruise, t: f32) -> BoatPose {
 /// d'eau libre à quelques centaines de mètres.
 fn cruises(world: &World) -> Vec<Cruise> {
     let water = world.water_map();
+    let under = bridge_tiles(world);
+    let tile = world.config().tile_size_m as f32;
+    // Mâts et cabines ne passent pas sous un pont (règles 23 et plus).
+    let clear = |path: &[sim_core::Point]| {
+        path.windows(2).all(|w| {
+            let (a, b) = ([w[0].x.to_f32(), w[0].y.to_f32()], [w[1].x.to_f32(), w[1].y.to_f32()]);
+            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / 2.0).ceil().max(1.0) as usize;
+            (0..=n).all(|k| {
+                let t = k as f32 / n as f32;
+                let (x, z) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+                !under.contains(&((x / tile).floor() as i32, (z / tile).floor() as i32))
+            })
+        })
+    };
     let mut out = Vec::new();
     for (k, service) in world.services().iter().filter(|s| s.kind == sim_core::ServiceKind::Marina).enumerate() {
         let Some(dock) = world.dock_of(&service.plot) else { continue };
@@ -555,13 +622,33 @@ fn cruises(world: &World) -> Vec<Cruise> {
                         dock.y + sim_core::Fixed::from_int((angle.sin() * reach as f32) as i32),
                     );
                     let at = water.nearest_deep(to, 60)?;
-                    let path = water.path(dock, at)?;
+                    let path = water.path(dock, at).filter(|p| clear(p))?;
                     Some((sim_core::ferry::length_of(&path), path))
                 })
                 .max_by_key(|(l, _)| *l);
             let Some((_, path)) = target else { continue };
             let points: Vec<[f32; 2]> = path.iter().map(|p| [p.x.to_f32(), p.y.to_f32()]).collect();
             out.push(Cruise { course: Course::new(world, &points), kind, speed, offset_s: (k * 97 + j * 41) as f32 });
+        }
+    }
+    out
+}
+
+/// Tuiles d'eau sous une route (règles 23 et plus ; aucune avant).
+fn bridge_tiles(world: &World) -> std::collections::HashSet<(i32, i32)> {
+    let mut out = std::collections::HashSet::new();
+    if !world.bridges_on() {
+        return out;
+    }
+    let water = world.water_map();
+    let tile = world.config().tile_size_m;
+    let mut points = Vec::new();
+    for (_, segment) in world.roads().segments() {
+        points.clear();
+        let steps = (segment.length_m.to_f32() / 2.0).ceil().max(2.0) as u32;
+        segment.curve.sample_into(steps, &mut points);
+        for p in points.iter().filter(|p| water.deep_at(**p)) {
+            out.insert((p.x.floor_to_int().div_euclid(tile), p.y.floor_to_int().div_euclid(tile)));
         }
     }
     out

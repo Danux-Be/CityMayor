@@ -542,6 +542,9 @@ pub struct World {
     /// demande), sa révision, quais des ports, navires vers l'extérieur.
     water_map: std::sync::OnceLock<crate::ferry::WaterMap>,
     water_key: u32,
+    /// Révision des voies ferrées vue par l'eau navigable (règles 23 et
+    /// plus : les ponts ferroviaires la coupent).
+    water_rails: u32,
     ports: Vec<crate::ferry::Dock>,
     seaways: crate::ferry::Seaways,
     /// Vols des aéroports vers l'extérieur (règles 21 et plus).
@@ -608,7 +611,10 @@ pub struct World {
 /// 22. Fret : marchandises produites par l'industrie, vendues par le
 ///     commerce ; gare de fret, port de fret et terminal de fret aérien,
 ///     camions par la route ; effets sur la demande, frais de manutention.
-pub const RULES: u32 = 22;
+/// 23. Ponts et bateaux : un pont ferroviaire au-dessus de l'eau barre le
+///     passage des bateaux (ferries, navires, porte-conteneurs) ; sous un
+///     pont routier, une travée levante s'ouvre devant eux.
+pub const RULES: u32 = 23;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -669,6 +675,10 @@ pub const AIR_RULES: u32 = 21;
 /// Première version des règles où le fret (marchandises, terminaux)
 /// compte.
 pub const FREIGHT_RULES: u32 = 22;
+
+/// Première version des règles où les ponts ferroviaires barrent l'eau
+/// navigable (les ponts routiers ont une travée levante).
+pub const BRIDGE_RULES: u32 = 23;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -762,6 +772,7 @@ impl World {
             intercity: crate::rail::Intercity::default(),
             water_map: std::sync::OnceLock::new(),
             water_key: 0,
+            water_rails: 0,
             ports: Vec::new(),
             seaways: crate::ferry::Seaways::default(),
             airways: crate::air::Airways::default(),
@@ -1190,6 +1201,12 @@ impl World {
             let stations: Vec<u32> = self.services.iter().filter(|s| s.kind == ServiceKind::TrainStation).map(|s| s.id).collect();
             let map_m = self.map_m();
             self.intercity.refresh(&self.rails, &stations, map_m);
+        }
+        if self.bridges_on() && self.rails.revision() != self.water_rails {
+            // Voies posées ou retirées : les ponts ferroviaires changent l'eau
+            // navigable (avant les lignes de ferry et les navires).
+            self.water_rails = self.rails.revision();
+            self.water_changed();
         }
         if self.ferries_on() {
             let ports: Vec<(u32, Point)> = self.ports.iter().map(|p| (p.service, p.dock)).collect();
@@ -2069,6 +2086,38 @@ impl World {
 
     // ------------------------------------------------------------ bateaux
 
+    /// Les ponts ferroviaires barrent-ils l'eau navigable (règles
+    /// [`BRIDGE_RULES`] et plus) ?
+    #[must_use]
+    pub fn bridges_on(&self) -> bool {
+        self.rules >= BRIDGE_RULES
+    }
+
+    /// Tuiles d'eau sous une voie ferrée (hors tunnel) : un bateau n'y passe
+    /// pas (règles 23 et plus).
+    fn rail_barriers(&self) -> Vec<bool> {
+        let (w, h) = (self.terrain.width() as i32, self.terrain.height() as i32);
+        let tile = self.config.tile_size_m;
+        let mut out = vec![false; (w * h) as usize];
+        if !self.bridges_on() {
+            return out;
+        }
+        let mut points = Vec::new();
+        for (_, segment) in self.rails.segments().filter(|(_, s)| !s.underground) {
+            // Un point tous les 2 m : la voie marque chaque tuile traversée.
+            let steps = (segment.length_m.floor_to_int() / 2 + 2).max(2) as u32;
+            points.clear();
+            segment.curve.sample_into(steps, &mut points);
+            for p in &points {
+                let (x, y) = (p.x.floor_to_int().div_euclid(tile), p.y.floor_to_int().div_euclid(tile));
+                if (0..w).contains(&x) && (0..h).contains(&y) {
+                    out[(y * w + x) as usize] = true;
+                }
+            }
+        }
+        out
+    }
+
     /// Les bateaux comptent-ils (règles [`FERRY_RULES`] et plus) ?
     #[must_use]
     pub fn ferries_on(&self) -> bool {
@@ -2085,7 +2134,11 @@ impl World {
         let (w, h) = (self.terrain.width(), self.terrain.height());
         let heights = self.terrain.heights().as_slice();
         let ground = |i: usize| self.water_ground.get(i).copied().unwrap_or(heights[i]);
+        let barriers = self.rail_barriers();
         crate::ferry::WaterMap::new(w, h, self.config.tile_size_m, |i| {
+            if barriers[i] {
+                return None;
+            }
             let level = if self.calm_water.is_empty() {
                 (heights[i] <= crate::terrain::WATER_LEVEL_CM).then_some(crate::terrain::WATER_LEVEL_CM)
             } else {
@@ -6054,6 +6107,35 @@ mod tests {
         let transit = town.transit().unwrap();
         assert_eq!(transit.lines()[0].stops.len(), 2);
         assert_eq!(transit.status(0).unwrap().state, LineState::NoBuses);
+    }
+
+    #[test]
+    fn rail_bridges_bar_the_river_from_rules_23() {
+        use crate::ferry::SeawayState;
+        let rail = |town: &mut World, y: i32| {
+            let (from, to) = (tile_point(40, y), tile_point(90, y));
+            rejects(town, Command::BuildRail { from, via: mid(from, to), to, elevated: true })
+        };
+        for rules in [BRIDGE_RULES - 1, RULES] {
+            let mut town = harbour_town(rules);
+            assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::FerryPort, at: tile_point(55, 30) }).is_empty());
+            town.tick();
+            let port = town.ports()[0].service;
+            let end = |town: &World| town.seaways().unwrap().status_of(port).unwrap().route.last().copied();
+            // Le bord nord est le plus proche.
+            assert!(end(&town).unwrap().y < Fixed::from_int(8));
+            // Un pont ferroviaire au nord : les navires descendent au sud.
+            assert!(rail(&mut town, 15).is_empty());
+            town.tick();
+            let south = end(&town).unwrap().y > Fixed::from_int(99 * 8);
+            assert_eq!(south, rules >= BRIDGE_RULES, "règles {rules}");
+            assert!(!town.water_map().deep_at(tile_point(62, 15)) || rules < BRIDGE_RULES);
+            // Un second au sud : plus de sortie.
+            assert!(rail(&mut town, 60).is_empty());
+            town.tick();
+            let state = town.seaways().unwrap().status_of(port).unwrap().state;
+            assert_eq!(state == SeawayState::NoExit, rules >= BRIDGE_RULES, "règles {rules}");
+        }
     }
 
     #[test]

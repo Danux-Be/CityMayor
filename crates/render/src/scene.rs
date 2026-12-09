@@ -1213,6 +1213,10 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
         let (x, z) = (p.x.to_f32(), p.y.to_f32());
         marks.push(("fret-aerien", [x, altitude_at(world, x, z), z]));
     }
+    // Ponts levants (règles 23) : les deux premières travées.
+    for (name, span) in ["pont-levant", "pont-levant-2"].into_iter().zip(crate::lift::spans(world, &roads(world))) {
+        marks.push((name, span.center));
+    }
     marks
 }
 
@@ -1426,6 +1430,8 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
         });
     }
     strips.extend(done.into_iter().flatten());
+    // Ponts levants là où passent les bateaux (règles 23 et plus).
+    crate::lift::mark(world, &mut strips);
     strips
 }
 
@@ -1898,5 +1904,61 @@ mod tests {
         assert_eq!(buildings(&world), buildings(&world));
         assert_eq!(roads(&world), roads(&world));
         assert_eq!(terrain(&world), terrain(&world));
+    }
+
+    #[test]
+    fn zz_probe_crossings() {
+        let mut world = demo_city();
+        world.tick();
+        let water = world.water_map();
+        let spans = |curve: sim_core::spline::BezierCubic, len: f32| {
+            let n = (len / 2.0).ceil().max(2.0) as u32;
+            let mut pts = Vec::new();
+            curve.sample_into(n, &mut pts);
+            let wet: Vec<bool> = pts.iter().map(|p| water.deep_at(*p)).collect();
+            let first = wet.iter().position(|w| *w);
+            let last = wet.iter().rposition(|w| *w);
+            first.zip(last).map(|(a, b)| (pts[a], pts[b], wet.iter().filter(|w| **w).count()))
+        };
+        for (id, s) in world.roads().segments() {
+            if let Some((a, b, k)) = spans(s.curve, s.length_m.to_f32()) {
+                println!(
+                    "ROAD {id:?} {:?} tram={} wet {k} from ({:.0},{:.0}) to ({:.0},{:.0}) len {:.0}",
+                    s.spec.class,
+                    s.tram,
+                    a.x.to_f32(),
+                    a.y.to_f32(),
+                    b.x.to_f32(),
+                    b.y.to_f32(),
+                    s.length_m.to_f32()
+                );
+            }
+        }
+        if let Some(rails) = world.rails() {
+            for (id, s) in rails.segments() {
+                if let Some((a, b, k)) = spans(s.curve, s.length_m.to_f32()) {
+                    println!(
+                        "RAIL {id} elevated={} under={} wet {k} from ({:.0},{:.0}) to ({:.0},{:.0})",
+                        s.elevated,
+                        s.underground,
+                        a.x.to_f32(),
+                        a.y.to_f32(),
+                        b.x.to_f32(),
+                        b.y.to_f32()
+                    );
+                }
+            }
+        }
+        if let Some(sw) = world.seaways() {
+            for st in sw.status() {
+                println!("SEAWAY {:?} -> {:?} ({} pts)", st.route.first(), st.route.last(), st.route.len());
+            }
+        }
+        println!("map {}x{}", water.width(), water.height());
+        for st in world.freight().unwrap().status() {
+            if let Some(sim_core::freight::FreightRoute::Water(r)) = &st.route {
+                println!("CARGO {:?} -> {:?}", r.first(), r.last());
+            }
+        }
     }
 }

@@ -476,6 +476,24 @@ struct City {
     terrain_revision: u32,
     heights: Vec<i32>,
     strips: Vec<scene::RoadStrip>,
+    /// Ponts levants (règles 23 et plus).
+    lifts: Vec<Lift>,
+}
+
+/// Une travée levante affichée : tablier et contrepoids (entités qui
+/// bougent), hauteur (0 : baissée, 1 : levée), barrières fermées.
+struct Lift {
+    span: crate::lift::LiftSpan,
+    deck: (Entity, Handle<Mesh>),
+    weights: (Entity, Handle<Mesh>),
+    raise: f32,
+    closed: bool,
+}
+
+impl Lift {
+    fn deck_y(&self) -> f32 {
+        crate::lift::RAISE_M * self.raise
+    }
 }
 
 /// Empreintes (visuelle, occupation) d'un morceau, et ses entités (une par
@@ -564,6 +582,54 @@ fn relief_change(world: &World, revision: &mut u32, heights: &mut Vec<i32>) -> O
 }
 
 impl City {
+    /// Nouvelles travées : leurs tabliers et contrepoids ; une travée déjà
+    /// là (même route, même endroit) garde sa hauteur.
+    fn set_lifts(
+        &mut self,
+        spans: Vec<crate::lift::LiftSpan>,
+        decks: Vec<urban::UrbanMesh>,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        handles: &Handles,
+    ) {
+        let old = std::mem::take(&mut self.lifts);
+        for lift in &old {
+            for (entity, handle) in [&lift.deck, &lift.weights] {
+                commands.entity(*entity).despawn();
+                meshes.remove(handle);
+            }
+        }
+        for (span, deck) in spans.into_iter().zip(decks) {
+            let raise = old
+                .iter()
+                .find(|l| l.span.segment == span.segment && (l.span.center[0] - span.center[0]).hypot(l.span.center[2] - span.center[2]) < 1.0)
+                .map_or(0.0, |l| l.raise);
+            let mut spawn = |mesh: urban::UrbanMesh, y: f32| {
+                let handle = meshes.add(urban_mesh(mesh, RenderAssetUsages::RENDER_WORLD));
+                let entity = commands.spawn((Mesh3d(handle.clone()), MeshMaterial3d(handles.urban.clone()), Transform::from_xyz(0.0, y, 0.0))).id();
+                (entity, handle)
+            };
+            let y = crate::lift::RAISE_M * raise;
+            let deck = spawn(deck, y);
+            let weights = spawn(crate::lift::counterweights(&span), -y);
+            self.lifts.push(Lift { span, deck, weights, raise, closed: raise > 0.0 });
+        }
+    }
+
+    /// Travées fermées à la circulation, comme des passages piétons
+    /// occupés sur toute leur largeur : les voitures s'arrêtent avant.
+    fn closed_lifts(&self, lanes: &vehicles::LaneNetwork) -> Vec<pedestrians::CrossingTraffic> {
+        let mut out = Vec::new();
+        for lift in self.lifts.iter().filter(|l| l.closed) {
+            let span = &lift.span;
+            let Some((strip, s)) = lanes.strip_at(span.segment, [span.center[0], span.center[2]]) else { continue };
+            let busy = (-8..=8).flat_map(|k| [[k as f32 * 1.5, 1.0, 0.5], [k as f32 * 1.5, -1.0, 0.5]]).collect();
+            let gap = span.half + 4.0;
+            out.push(pedestrians::CrossingTraffic { strip, s: [s - gap, s + gap], busy, ..Default::default() });
+        }
+        out
+    }
+
     fn terrain_change(&mut self, world: &World) -> Option<[f32; 4]> {
         relief_change(world, &mut self.terrain_revision, &mut self.heights)
     }
@@ -585,6 +651,8 @@ impl City {
         // Rails de tram posés ou retirés : le ruban se redessine.
         let rails = world.roads().segments().filter(|(_, s)| s.tram).fold(0u32, |h, (id, _)| h.wrapping_add(id.raw().wrapping_mul(0x9E37_79B9) | 1));
         let works = works.wrapping_add(rails.rotate_left(16));
+        // Trajets des bateaux : les ponts levants changent la voirie.
+        let works = works.wrapping_add(crate::lift::routes_key(world).rotate_left(7));
         let signature = (world.roads().live_segments(), works);
         let network_changed = signature.0 != self.road_signature.0 || self.chunks.is_empty();
         if signature != self.road_signature || self.chunks.is_empty() || terrain_rect.is_some() {
@@ -595,6 +663,13 @@ impl City {
             self.roads = urban::RoadIndex::new(&strips);
             self.road_signature = signature;
             let (road_mesh, lanes, walks) = vehicles::LaneNetwork::with_mesh(world, &strips);
+            // Tablier des travées levantes : à part, il monte.
+            let spans = crate::lift::spans(world, &strips);
+            let (mut road_mesh, decks) = crate::lift::split(road_mesh, &spans);
+            for span in &spans {
+                road_mesh.append(&crate::lift::towers(world, span));
+            }
+            self.set_lifts(spans, decks, commands, meshes, handles);
             // L'avancement d'un chantier ne change rien pour les véhicules.
             let open = world.roads().segments().filter(|(_, s)| s.is_open(now)).count() as u32;
             let lane_signature = (world.roads().live_segments(), open, world.roads().node_count(), world.terrain_revision());
@@ -1151,6 +1226,12 @@ fn run_trains(time: Res<Time>, sim: Res<Sim>, handles: Res<Handles>, mut command
     railway.barriers = Some((entity, handle));
 }
 
+/// Travées levées en permanence (`CITYMAYOR_LIFTS=up`).
+fn lifts_forced() -> bool {
+    static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| std::env::var("CITYMAYOR_LIFTS").is_ok_and(|v| v == "up"))
+}
+
 /// Bateaux affichés : horaires, un maillage par modèle, entités en service
 /// par modèle (réutilisées d'une image à l'autre).
 #[derive(Resource, Default)]
@@ -1161,6 +1242,7 @@ struct Fleet {
 }
 
 /// Bateaux : horaires des ferries et des navires, promenades des marinas.
+#[allow(clippy::too_many_arguments)] // système Bevy : chaque ressource est un paramètre
 fn run_boats(
     time: Res<Time>,
     sim: Res<Sim>,
@@ -1168,11 +1250,39 @@ fn run_boats(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut fleet: ResMut<Fleet>,
+    mut city: ResMut<City>,
     mut transforms: Query<(&mut Transform, &mut Visibility)>,
 ) {
     let fleet = &mut *fleet;
     fleet.boats.refresh(&sim.world);
-    fleet.boats.step(time.delta_secs().min(0.1) * time_factor(&sim));
+    let mut dt = time.delta_secs().min(0.1) * time_factor(&sim);
+    // `CITYMAYOR_BOATS_AT=s` : les bateaux partent de cette heure (captures).
+    if fleet.boats.clock_s() == 0.0 {
+        dt += std::env::var("CITYMAYOR_BOATS_AT").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    }
+    fleet.boats.step(dt);
+    // Ponts levants : la travée monte avant qu'un bateau passe dessous,
+    // les barrières ferment avant qu'elle monte.
+    if !city.lifts.is_empty() {
+        let spans: Vec<crate::lift::LiftSpan> = city.lifts.iter().map(|l| l.span.clone()).collect();
+        let needs = fleet.boats.lift_needs(&spans, crate::lift::CLOSE_LEAD_S);
+        for (lift, need) in city.lifts.iter_mut().zip(needs) {
+            let (raise, closed) = crate::lift::step(lift.raise, need, dt);
+            // `CITYMAYOR_LIFTS=up` : travées levées (captures, réglages).
+            let raise = if lifts_forced() { 1.0 } else { raise };
+            lift.closed = closed || raise > 0.0;
+            if (raise - lift.raise).abs() < 1e-6 {
+                continue;
+            }
+            lift.raise = raise;
+            let y = lift.deck_y();
+            for (entity, dy) in [(lift.deck.0, y), (lift.weights.0, -y)] {
+                if let Ok((mut transform, _)) = transforms.get_mut(entity) {
+                    transform.translation.y = dy;
+                }
+            }
+        }
+    }
     if fleet.meshes.is_empty() {
         if fleet.boats.poses().is_empty() {
             return;
@@ -1632,7 +1742,8 @@ fn animate_traffic(
     let crossings = if disabled("pietons") { &mut [][..] } else { &mut crowd.view.crossings[..] };
     let dt = time.delta_secs().min(0.1) * time_factor(&sim);
     // Passages à niveau fermés : à la suite des passages piétons.
-    let closed = railway.closed_crossings(cars.view.network());
+    let mut closed = railway.closed_crossings(cars.view.network());
+    closed.extend(city.closed_lifts(cars.view.network()));
     if closed.is_empty() {
         cars.view.step_with(&sim.world, hour_shown(&sim), dt, crossings);
     } else {
@@ -1795,7 +1906,10 @@ fn animate_crowd(
         } else {
             2
         };
-        let visible = distance < detail * PERSON_RANGE[1];
+        // Sur une travée levée (ou qui monte), personne : on ne marche
+        // pas dans le vide.
+        let lifted = city.lifts.iter().any(|l| l.raise > 0.0 && crate::lift::blocks(&l.span, pose.position, 0.0, 0.0, 0.5));
+        let visible = distance < detail * PERSON_RANGE[1] && !lifted;
         let transform = Transform {
             translation: position,
             rotation: Quat::from_rotation_y(pose.direction[0].atan2(pose.direction[1])),
@@ -3158,7 +3272,7 @@ pub fn bench_mode() -> bool {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 25] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 27] = [
     ("pietons", 2.4, 0.3, 25.0),
     ("passages", 0.6, 0.62, 32.0),
     ("pietons-rue", 2.4, 0.4, 35.0),
@@ -3184,6 +3298,8 @@ const LANDMARK_VIEWS: [(&str, f32, f32, f32); 25] = [
     ("fret", 2.4, 0.4, 120.0),
     ("port-fret", 0.9, 0.38, 160.0),
     ("fret-aerien", 2.0, 0.45, 120.0),
+    ("pont-levant", 2.2, 0.22, 150.0),
+    ("pont-levant-2", 0.9, 0.25, 170.0),
 ];
 
 impl Tour {

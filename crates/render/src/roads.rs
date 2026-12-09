@@ -704,7 +704,7 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         let mut s = s0 + 8.0;
         let mut side = 1.0f32;
         while s < s1 - 4.0 {
-            let in_tunnel = runs.iter().any(|r| r.0 == Structure::Tunnel && s >= r.1 - 2.0 && s <= r.2 + 2.0);
+            let in_tunnel = runs.iter().any(|r| matches!(r.0, Structure::Tunnel | Structure::Lift) && s >= r.1 - 2.0 && s <= r.2 + 2.0);
             if !in_tunnel {
                 street_lamp(mesh, &path, s, (half + 0.45) * side, side);
             }
@@ -821,7 +821,7 @@ fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structu
         }
         match kind {
             Structure::Ground => {}
-            Structure::Bridge => {
+            Structure::Bridge | Structure::Lift => {
                 // Bandeau du tablier et sous-face.
                 for side in [-1.0f32, 1.0] {
                     wall(mesh, path, reach * side, a, b, -DECK_M, top, side, Layer::Concrete, concrete);
@@ -837,9 +837,10 @@ fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structu
                         [offset(pa, na, -reach, -DECK_M), offset(pb, nb, -reach, -DECK_M), offset(pb, nb, reach, -DECK_M), offset(pa, na, reach, -DECK_M)];
                     mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, [0.6, 0.6, 0.58], [0.0, -1.0, 0.0]);
                 }
-                // Piles tous les 30 m, avec chevêtre sous le tablier.
+                // Piles tous les 30 m, avec chevêtre sous le tablier ; pas
+                // sous une travée levante (le chenal), portée par ses pylônes.
                 let span = b - a;
-                let count = (span / 30.0).floor() as i32;
+                let count = if kind == Structure::Lift { 0 } else { (span / 30.0).floor() as i32 };
                 for p in 1..=count.max(0) {
                     let s = a + span * p as f32 / (count + 1) as f32;
                     let (c, n) = path.at(s);
