@@ -18,8 +18,36 @@ const COLUMNS: usize = 10;
 /// Poignée fixe de l'atlas des icônes.
 pub const ATLAS: Handle<Image> = uuid_handle!("6f1c2a4e-8d3b-4c55-9a71-3e2b0c9d4f18");
 
-/// Charge l'atlas (au démarrage, avant tout écran).
+/// Vignettes des services (`tools/ui/make_thumbnails.sh`) : cases de
+/// [`THUMB`] px, [`THUMB_COLUMNS`] par ligne, noms dans l'ordre.
+const THUMBS_JPG: &[u8] = include_bytes!("../assets/ui/services.jpg");
+const THUMB_NAMES: &str = include_str!("../assets/ui/services.txt");
+const THUMB: f32 = 160.0;
+const THUMB_COLUMNS: usize = 8;
+
+/// Poignée fixe de l'atlas des vignettes.
+pub const THUMBS: Handle<Image> = uuid_handle!("0b7d93c1-5e2a-4f6b-8c14-7a9e3d2f6b40");
+
+/// Vignette d'un service (par son nom stable), s'il y en a une.
+#[must_use]
+pub fn thumbnail(slug: &str) -> Option<ImageNode> {
+    let i = THUMB_NAMES.lines().position(|n| n == slug)?;
+    let (x, y) = ((i % THUMB_COLUMNS) as f32 * THUMB, (i / THUMB_COLUMNS) as f32 * THUMB);
+    Some(ImageNode { image: THUMBS, rect: Some(Rect::new(x, y, x + THUMB, y + THUMB)), ..default() })
+}
+
+/// Charge les atlas (au démarrage, avant tout écran).
 pub fn load(images: &mut Assets<Image>) {
+    let thumbs = Image::from_buffer(
+        THUMBS_JPG,
+        ImageType::Extension("jpg"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .expect("vignettes embarquées illisibles");
+    let _ = images.insert(&THUMBS, thumbs);
     let image =
         Image::from_buffer(ATLAS_PNG, ImageType::Extension("png"), CompressedImageFormats::NONE, true, ImageSampler::linear(), RenderAssetUsages::RENDER_WORLD)
             .expect("atlas d'icônes embarqué illisible");
@@ -77,6 +105,11 @@ mod tests {
         for name in ["roads", "population", "milestone", "transit_coverage"] {
             assert!(index(name).is_some(), "{name}");
         }
+        // Chaque vignette porte le nom d'un service.
+        for name in THUMB_NAMES.lines() {
+            assert!(sim_core::ServiceKind::from_slug(name).is_some(), "vignette inconnue : {name}");
+        }
+        assert!(thumbnail("hospital").is_some());
         let mut seen = std::collections::HashSet::new();
         for name in NAMES.lines() {
             assert!(seen.insert(name), "icône en double : {name}");

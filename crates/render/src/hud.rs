@@ -98,6 +98,8 @@ impl Plugin for HudPlugin {
         }
         // `CITYMAYOR_PANEL=alerts` : panneau des alertes ouvert (captures).
         tools.alerts_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "alerts");
+        // `CITYMAYOR_BUDGET=1` : panneau du budget ouvert (avec une fiche).
+        tools.budget_open = std::env::var_os("CITYMAYOR_BUDGET").is_some();
         tools.open = match std::env::var("CITYMAYOR_MENU").as_deref() {
             Ok("services") => Some(Category::Services),
             Ok("roads") => Some(Category::Roads),
@@ -150,7 +152,7 @@ impl Plugin for HudPlugin {
                 update_feed,
                 update_tooltip,
                 refresh_alerts,
-                update_panels,
+                (update_panels, style_panels).chain(),
                 update_line_controls,
                 update_line_ribbons,
                 update_progression,
@@ -264,7 +266,7 @@ enum Selected {
 }
 
 /// Panneaux à lignes « libellé — valeur ».
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PanelKind {
     Budget,
     Info,
@@ -369,7 +371,7 @@ const ALERT_REFRESH_TICKS: u64 = 20;
 struct AlertBadge;
 
 /// Lignes par panneau.
-const PANEL_ROWS: usize = 20;
+const PANEL_ROWS: usize = 28;
 
 #[derive(Component)]
 struct PanelRoot(PanelKind);
@@ -508,6 +510,233 @@ enum Action {
     RailTool(bool),
     /// Voie de métro, au niveau donné.
     MetroTool(TrackLevel),
+}
+
+/// Icône de l'en-tête d'un panneau.
+#[derive(Component, Clone, Copy, Debug)]
+struct PanelIcon(PanelKind);
+
+/// Icône d'une ligne de panneau (alertes).
+#[derive(Component, Clone, Copy, Debug)]
+struct RowIcon(PanelKind, usize);
+
+/// Icône d'une alerte.
+const fn alert_icon(kind: sim_core::AlertKind) -> &'static str {
+    use sim_core::{AlertKind as A, Problem as P};
+    match kind {
+        A::Problem(P::NoPower) | A::PowerShortage { .. } => "electricity",
+        A::Problem(P::NoWater | P::PollutedWater) | A::WaterShortage { .. } => "water",
+        A::Problem(P::NoSewage) | A::SewageOverflow { .. } => "sewage",
+        A::Problem(P::Garbage) | A::LandfillFull { .. } => "garbage",
+        A::Problem(P::Sick | P::Mourning) | A::CemeteryFull { .. } => "health",
+        A::Problem(P::Crime) | A::JailsFull { .. } => "police",
+        A::Problem(P::Burning) => "fire",
+        A::Problem(P::NoSchool) => "education",
+        A::Problem(P::Pollution) => "pollution",
+        A::Deficit { .. } => "budget",
+        A::LinesDown { .. } => "power_line",
+        A::LinesFull { .. } => "bus_line",
+        A::TaxisShort { .. } => "taxi",
+        A::CoachesNoExit { .. } => "transport_group",
+    }
+}
+
+/// Jauge d'une ligne de panneau (valeurs en pourcentage) et son remplissage.
+#[derive(Component, Clone, Copy, Debug)]
+struct RowGauge(PanelKind, usize);
+#[derive(Component, Clone, Copy, Debug)]
+struct RowGaugeFill(PanelKind, usize);
+
+/// Budget : texte « recettes · dépenses » et part des recettes.
+#[derive(Component, Debug)]
+struct BudgetBalance;
+#[derive(Component, Debug)]
+struct BudgetIncome;
+
+/// Allure d'une valeur de panneau.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowLook {
+    /// Ligne sans valeur : intertitre.
+    Header,
+    Percent(f32),
+    Good,
+    Bad,
+    Plain,
+}
+
+fn row_look(value: &str, texts: &Texts) -> RowLook {
+    let value = value.trim();
+    if value.is_empty() {
+        return RowLook::Header;
+    }
+    if let Some(number) = value.strip_suffix('%').and_then(|v| v.trim().parse::<f32>().ok()) {
+        return RowLook::Percent((number / 100.0).clamp(0.0, 1.0));
+    }
+    // « 264 of 500 patients/day » : une jauge aussi.
+    let of = format!(" {} ", texts.text("info-of").trim());
+    if let Some((a, b)) = value.split_once(of.as_str()) {
+        let number = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>().parse::<f32>().ok();
+        let left = a.split_whitespace().last().and_then(number);
+        let right = b.split_whitespace().next().and_then(number);
+        if let (Some(a), Some(b)) = (left, right) {
+            if b > 0.0 {
+                return RowLook::Percent((a / b).clamp(0.0, 1.0));
+            }
+        }
+    }
+    if value == texts.text("info-yes") || value.starts_with('+') {
+        return RowLook::Good;
+    }
+    if value == texts.text("info-no") || value.starts_with('−') {
+        return RowLook::Bad;
+    }
+    RowLook::Plain
+}
+
+/// Montant signé d'une ligne de budget (`+1,200` → 1200), en unités.
+fn signed_amount(value: &str) -> Option<i64> {
+    let sign = if value.starts_with('+') {
+        1
+    } else if value.starts_with('−') {
+        -1
+    } else {
+        return None;
+    };
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    digits.parse::<i64>().ok().map(|v| v * sign)
+}
+
+/// Icône de l'en-tête d'un panneau.
+fn panel_icon(kind: PanelKind, tools: &Tools, world: &World) -> &'static str {
+    match kind {
+        PanelKind::Budget => "budget",
+        PanelKind::Alerts => "alerts",
+        PanelKind::Progression => "milestone",
+        PanelKind::Lines => "lines",
+        PanelKind::Info => match tools.selected {
+            Some(Selected::Building(tile)) => match world.zoning().get(tile) {
+                Some(ZoneType::Commercial) => "zone_commercial",
+                Some(ZoneType::Industrial) => "zone_industrial",
+                _ => "zone_residential",
+            },
+            Some(Selected::Service(id)) => world.services().iter().find(|s| s.id == id).map_or("services", |s| group_icon(s.kind.group())),
+            Some(Selected::Road(_)) => "roads",
+            Some(Selected::Line(_)) => "power_line",
+            Some(Selected::BusLine(_)) => "bus_line",
+            Some(Selected::BusStop(_)) => "bus_stop",
+            None => "info_views",
+        },
+    }
+}
+
+/// Mise en forme des panneaux d'après leur contenu : icône d'en-tête,
+/// intertitres, jauges, couleurs des valeurs, bilan du budget.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // système Bevy
+fn style_panels(
+    tools: Res<Tools>,
+    sim: Res<Sim>,
+    texts: Res<Texts>,
+    mut values: Query<(&RowValue, &Text, &mut TextColor), (Without<RowLabel>, Without<BudgetBalance>)>,
+    mut labels: Query<
+        (&RowLabel, &Text, &mut TextColor, &mut TextFont, &mut Node),
+        (Without<RowValue>, Without<RowGauge>, Without<RowGaugeFill>, Without<BudgetIncome>, Without<RowIcon>),
+    >,
+    mut gauges: Query<(&RowGauge, &mut Node), (Without<RowLabel>, Without<RowGaugeFill>, Without<BudgetIncome>, Without<RowIcon>)>,
+    mut fills: Query<(&RowGaugeFill, &mut Node), (Without<RowLabel>, Without<RowGauge>, Without<BudgetIncome>, Without<RowIcon>)>,
+    mut icons: Query<(&PanelIcon, &mut ImageNode), Without<RowIcon>>,
+    mut balance: Query<&mut Text, (With<BudgetBalance>, Without<RowValue>, Without<RowLabel>)>,
+    mut income: Query<&mut Node, (With<BudgetIncome>, Without<RowLabel>, Without<RowGauge>, Without<RowGaugeFill>, Without<RowIcon>)>,
+    mut row_icons: Query<
+        (&RowIcon, &mut ImageNode, &mut Node),
+        (Without<PanelIcon>, Without<RowLabel>, Without<RowGauge>, Without<RowGaugeFill>, Without<BudgetIncome>),
+    >,
+    board: Res<AlertBoard>,
+) {
+    for (icon, mut image, mut node) in &mut row_icons {
+        let alert = (icon.0 == PanelKind::Alerts).then(|| board.alerts.get(icon.1)).flatten();
+        let display = if alert.is_some() { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+        if let Some(alert) = alert {
+            let wanted = crate::icons::image(alert_icon(alert.kind), image.color);
+            if image.rect != wanted.rect {
+                image.rect = wanted.rect;
+            }
+        }
+    }
+    let world = &sim.world;
+    let mut looks = std::collections::HashMap::new();
+    let (mut earned, mut spent) = (0i64, 0i64);
+    let summary = [texts.text("budget-net"), texts.text("budget-last-month")];
+    let budget_labels: std::collections::HashMap<usize, String> =
+        labels.iter().filter(|(l, ..)| l.0 == PanelKind::Budget).map(|(l, text, ..)| (l.1, text.0.clone())).collect();
+    for (value, text, mut color) in &mut values {
+        let look = row_look(&text.0, &texts);
+        looks.insert((value.0, value.1), look);
+        let wanted = match look {
+            RowLook::Good => Color::srgb(0.45, 0.88, 0.55),
+            RowLook::Bad => Color::srgb(1.0, 0.5, 0.45),
+            _ => TEXT,
+        };
+        if color.0 != wanted {
+            color.0 = wanted;
+        }
+        if value.0 == PanelKind::Budget && !budget_labels.get(&value.1).is_some_and(|l| summary.contains(l)) {
+            match signed_amount(&text.0) {
+                Some(v) if v > 0 => earned += v,
+                Some(v) => spent -= v,
+                None => {}
+            }
+        }
+    }
+    for (label, _, mut color, mut font, mut node) in &mut labels {
+        let header = looks.get(&(label.0, label.1)) == Some(&RowLook::Header);
+        let (wanted, size, weight, top) = if header { (ACCENT, 11.0, 800, 8.0) } else { (TEXT_DIM, 13.0, 500, 0.0) };
+        if color.0 != wanted {
+            color.0 = wanted;
+        }
+        if font.font_size != FontSize::Px(size) {
+            font.font_size = FontSize::Px(size);
+            font.weight = FontWeight(weight);
+        }
+        if node.margin.top != Val::Px(top) {
+            node.margin.top = Val::Px(top);
+        }
+    }
+    for (gauge, mut node) in &mut gauges {
+        let display = if matches!(looks.get(&(gauge.0, gauge.1)), Some(RowLook::Percent(_))) { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for (fill, mut node) in &mut fills {
+        if let Some(RowLook::Percent(share)) = looks.get(&(fill.0, fill.1)) {
+            let width = Val::Percent(share * 100.0);
+            if node.width != width {
+                node.width = width;
+            }
+        }
+    }
+    for (icon, mut image) in &mut icons {
+        let wanted = crate::icons::image(panel_icon(icon.0, &tools, world), Color::WHITE);
+        if image.rect != wanted.rect {
+            image.rect = wanted.rect;
+        }
+    }
+    if tools.budget_open {
+        let total = (earned + spent).max(1);
+        let line = texts
+            .format("budget-balance", &[("income", Arg::from(text::money(&texts, earned * 100))), ("expenses", Arg::from(text::money(&texts, spent * 100)))]);
+        for mut text in &mut balance {
+            if text.0 != line {
+                text.0.clone_from(&line);
+            }
+        }
+        for mut node in &mut income {
+            node.width = Val::Percent(earned as f32 / total as f32 * 100.0);
+        }
+    }
 }
 
 /// Ligne d'aide des commandes (cachée sous la page de progression).
@@ -1057,9 +1286,7 @@ fn setup_hud(
         // Retour à la ligne : les bâtiments de la famille choisie.
         p.spawn(Node { width: Val::Percent(100.0), height: Val::Px(0.0), ..default() });
         for kind in ServiceKind::ALL {
-            let cost = text::money(&texts, kind.cost_cents());
-            let label = texts.format("service-button", &[("name", Arg::from(t(kind.message_key()))), ("cost", Arg::from(cost))]);
-            spawn_button(p, &hud_font, label, Action::Service(*kind), 0.0);
+            spawn_service_card(p, &hud_font, t(kind.message_key()), text::money(&texts, kind.cost_cents()), *kind);
         }
     });
     sub(&mut commands, Category::Terrain, &|p| {
@@ -1233,6 +1460,23 @@ fn setup_hud(
         });
     // --- panneaux : budget (à gauche), infos (à droite), légende
     spawn_panel(&mut commands, &hud_font, PanelKind::Budget, |panel| {
+        // Recettes et dépenses du mois : barre verte et rouge.
+        panel.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), margin: UiRect::vertical(Val::Px(8.0)), ..default() }).with_children(
+            |b| {
+                b.spawn((BudgetBalance, Text::new(""), font(&hud_font, 12.0, 600), TextColor(TEXT_DIM)));
+                b.spawn((
+                    Node { height: Val::Px(8.0), border_radius: BorderRadius::all(Val::Px(4.0)), ..default() },
+                    BackgroundColor(Color::srgb(0.85, 0.32, 0.30)),
+                ))
+                .with_children(|bar| {
+                    bar.spawn((
+                        BudgetIncome,
+                        Node { width: Val::Percent(50.0), height: Val::Percent(100.0), border_radius: BorderRadius::all(Val::Px(4.0)), ..default() },
+                        BackgroundColor(Color::srgb(0.36, 0.82, 0.48)),
+                    ));
+                });
+            },
+        );
         for (i, key) in ["budget-tax-residential", "budget-tax-business"].iter().enumerate() {
             panel
                 .spawn(Node {
@@ -1503,7 +1747,37 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
                     ..default()
                 })
                 .with_children(|head| {
-                    head.spawn((PanelTitle(kind), Text::new(""), font(hud_font, 17.0, 700), TextColor(TEXT)));
+                    head.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() })
+                        .with_children(|t| {
+                            t.spawn((
+                                Node {
+                                    width: Val::Px(34.0),
+                                    height: Val::Px(34.0),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    border_radius: BorderRadius::all(Val::Px(9.0)),
+                                    ..default()
+                                },
+                                BackgroundGradient::from(LinearGradient::to_bottom_right(vec![
+                                    ColorStop::auto(Color::srgb(0.35, 0.75, 1.0)),
+                                    ColorStop::auto(Color::srgb(0.12, 0.38, 0.85)),
+                                ])),
+                            ))
+                            .with_children(|i| {
+                                i.spawn((
+                                    PanelIcon(kind),
+                                    crate::icons::image("services", Color::WHITE),
+                                    Node { width: Val::Px(22.0), height: Val::Px(22.0), ..default() },
+                                ));
+                            });
+                            t.spawn((
+                                PanelTitle(kind),
+                                Text::new(""),
+                                font(hud_font, 17.0, 700),
+                                TextColor(TEXT),
+                                Node { max_width: Val::Px(220.0), ..default() },
+                            ));
+                        });
                     let close = match kind {
                         PanelKind::Budget => Action::ToggleBudget,
                         PanelKind::Alerts => Action::ToggleAlerts,
@@ -1517,11 +1791,54 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
                 panel
                     .spawn((
                         PanelRow(kind, i),
-                        Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, display: Display::None, ..default() },
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(3.0),
+                            padding: UiRect::vertical(Val::Px(1.5)),
+                            display: Display::None,
+                            ..default()
+                        },
                     ))
                     .with_children(|row| {
-                        row.spawn((RowLabel(kind, i), Text::new(""), font(hud_font, 13.0, 500), TextColor(TEXT_DIM)));
-                        row.spawn((RowValue(kind, i), Text::new(""), font(hud_font, 13.0, 600), TextColor(TEXT)));
+                        row.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(10.0),
+                            ..default()
+                        })
+                        .with_children(|line| {
+                            // Icône de ligne (alertes) : cachée ailleurs.
+                            line.spawn((
+                                RowIcon(kind, i),
+                                crate::icons::image("alerts", Color::srgb(1.0, 0.62, 0.42)),
+                                Node { width: Val::Px(20.0), height: Val::Px(20.0), flex_shrink: 0.0, display: Display::None, ..default() },
+                            ));
+                            line.spawn((
+                                RowLabel(kind, i),
+                                Text::new(""),
+                                font(hud_font, 13.0, 500),
+                                TextColor(TEXT_DIM),
+                                Node { flex_grow: 1.0, ..default() },
+                            ));
+                            line.spawn((RowValue(kind, i), Text::new(""), font(hud_font, 13.0, 600), TextColor(TEXT)));
+                        });
+                        // Jauge des valeurs en pourcentage.
+                        row.spawn((
+                            RowGauge(kind, i),
+                            Node { height: Val::Px(4.0), border_radius: BorderRadius::all(Val::Px(2.0)), display: Display::None, ..default() },
+                            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)),
+                        ))
+                        .with_children(|track| {
+                            track.spawn((
+                                RowGaugeFill(kind, i),
+                                Node { width: Val::Percent(0.0), height: Val::Percent(100.0), border_radius: BorderRadius::all(Val::Px(2.0)), ..default() },
+                                BackgroundGradient::from(LinearGradient::to_right(vec![
+                                    ColorStop::auto(Color::srgb(0.16, 0.48, 0.92)),
+                                    ColorStop::auto(ACCENT),
+                                ])),
+                            ));
+                        });
                     });
             }
             extra(panel);
@@ -1556,6 +1873,60 @@ fn spawn_button(parent: &mut ChildSpawnerCommands, hud_font: &HudFont, label: St
             if !(bare && icon.is_some()) {
                 b.spawn((Text::new(label), font(hud_font, 13.5, 600), TextColor(TEXT)));
             }
+        });
+}
+
+/// Carte d'un service dans le sous-menu : vignette, nom, prix.
+fn spawn_service_card(parent: &mut ChildSpawnerCommands, hud_font: &HudFont, name: String, cost: String, kind: ServiceKind) {
+    let action = Action::Service(kind);
+    parent
+        .spawn((
+            HudButton { action, hovered: false },
+            Node {
+                width: Val::Px(124.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Px(4.0)),
+                row_gap: Val::Px(3.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(10.0)),
+                ..default()
+            },
+            BackgroundColor(BUTTON),
+            BorderColor::all(BUTTON_EDGE),
+        ))
+        .with_children(|card| {
+            let picture = Node { width: Val::Px(114.0), height: Val::Px(84.0), border_radius: BorderRadius::all(Val::Px(7.0)), ..default() };
+            match crate::icons::thumbnail(kind.slug()) {
+                // Recadrage 160 × 118 au centre de la vignette carrée.
+                Some(mut image) => {
+                    if let Some(rect) = image.rect.as_mut() {
+                        rect.min.y += 21.0;
+                        rect.max.y -= 21.0;
+                    }
+                    card.spawn((image, picture));
+                }
+                None => {
+                    card.spawn((picture, BackgroundColor(Color::srgba(0.42, 0.76, 1.0, 0.12))))
+                        .insert(Node {
+                            width: Val::Px(114.0),
+                            height: Val::Px(84.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border_radius: BorderRadius::all(Val::Px(7.0)),
+                            ..default()
+                        })
+                        .with_children(|i| {
+                            i.spawn(crate::icons::bundle(group_icon(kind.group()), 40.0, ACCENT));
+                        });
+                }
+            }
+            card.spawn((Text::new(name), font(hud_font, 11.5, 700), TextColor(TEXT), Node { padding: UiRect::horizontal(Val::Px(3.0)), ..default() }));
+            card.spawn((
+                Text::new(cost),
+                font(hud_font, 11.0, 600),
+                TextColor(Color::srgb(0.45, 0.88, 0.55)),
+                Node { padding: UiRect::horizontal(Val::Px(3.0)), ..default() },
+            ));
         });
 }
 
@@ -2242,6 +2613,8 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                     (texts.text("budget-net"), signed(estimate.net_cents())),
                     (texts.text("budget-last-month"), signed(last.net_cents())),
                 ])
+                // Postes nuls masqués (sauf le bilan).
+                .filter(|(label, value)| *value != signed(0) || *label == texts.text("budget-net") || *label == texts.text("budget-last-month"))
                 .collect(),
             ))
         }
