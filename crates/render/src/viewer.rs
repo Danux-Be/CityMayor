@@ -2711,6 +2711,7 @@ fn setup(
         },
         orbit,
         msaa_of(&graphics),
+        color_grading(),
         // Pré-passe de profondeur : les shaders coûteux (sol à six couches,
         // eau, feuillage) ne tournent qu'une fois par pixel visible.
         // Mesuré : +30 % d'images/s en Bas, +55 % en Haut sur puce intégrée.
@@ -2723,6 +2724,19 @@ fn setup(
                 world.entity_mut(camera).insert(bevy::core_pipeline::prepass::DepthPrepass);
             }
         });
+    }
+}
+
+/// Étalonnage : un peu plus de relief et de couleur dans les tons moyens
+/// (le mappage des tons fait pâlir façades et pelouses), ombres un peu plus
+/// denses ; les hautes lumières restent telles quelles (ciel, eau).
+fn color_grading() -> bevy::render::view::ColorGrading {
+    use bevy::render::view::{ColorGrading, ColorGradingSection};
+    ColorGrading {
+        shadows: ColorGradingSection { saturation: 1.05, contrast: 1.04, ..default() },
+        midtones: ColorGradingSection { saturation: 1.12, contrast: 1.06, ..default() },
+        highlights: ColorGradingSection { saturation: 1.02, ..default() },
+        ..default()
     }
 }
 
@@ -3278,7 +3292,7 @@ const LANDMARK_VIEWS: [(&str, f32, f32, f32); 27] = [
     ("pietons-rue", 2.4, 0.4, 35.0),
     ("voitures", 0.7, 0.45, 24.0),
     ("voitures-feux", 2.4, 0.9, 30.0),
-    ("pont", 0.6, 0.22, 110.0),
+    ("pont", 3.6, 0.22, 110.0),
     ("pont-dessous", 2.2, 0.08, 70.0),
     ("feux", 1.57, 0.32, 30.0),
     ("stop", 4.71, 0.32, 30.0),

@@ -1107,6 +1107,7 @@ pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMe
         let r = roundabout.radius_m.to_f32() - Profile::of(roundabout.spec).half_width();
         if r > 1.0 {
             disc(&mut mesh, c, r, CURB_M, Layer::Lawn, [0.85, 1.0, 0.85]);
+            island_bed(&mut mesh, c, r);
             disc(&mut mesh, c, r - 0.05, 0.0, Layer::Asphalt, WHITE);
             ring_wall(&mut mesh, c, r, CURB_M);
             skirt_disc(world, &mut mesh, c, r);
@@ -1925,6 +1926,37 @@ fn disc(mesh: &mut UrbanMesh, center: [f32; 3], radius: f32, dy: f32, layer: Lay
         })
         .collect();
     mesh.surface(&pts, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], layer, tint, UP);
+}
+
+/// Aménagement de l'îlot (assez grand) : allée de gravier en couronne,
+/// massif central plus sombre et butte arbustive (pavé feuillu bas).
+fn island_bed(mesh: &mut UrbanMesh, center: [f32; 3], radius: f32) {
+    if radius < 6.0 {
+        return;
+    }
+    let ring = radius * 0.62;
+    let n = 40;
+    for k in 0..n {
+        let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+        let at = |a: f32, rr: f32| [center[0] + rr * a.cos(), center[1] + CURB_M + 0.02, center[2] + rr * a.sin()];
+        let quad = [at(a0, ring + 0.9), at(a1, ring + 0.9), at(a1, ring), at(a0, ring)];
+        mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Gravel, [0.92, 0.86, 0.76], UP);
+    }
+    disc(mesh, center, ring - 0.05, CURB_M + 0.03, Layer::Lawn, [0.62, 0.82, 0.55]);
+    // Massif arbustif : deux gradins feuillus, flancs comme `ring_wall`.
+    let y0 = center[1] + CURB_M + 0.03;
+    for (rr, h, tint) in [(ring * 0.5, 0.5, [0.42, 0.58, 0.34]), (ring * 0.3, 1.1, [0.38, 0.54, 0.3])] {
+        let m = 24;
+        for k in 0..m {
+            let (a0, a1) = (k as f32 / m as f32 * std::f32::consts::TAU, (k + 1) as f32 / m as f32 * std::f32::consts::TAU);
+            let p0 = [center[0] + rr * a0.cos(), center[2] + rr * a0.sin()];
+            let p1 = [center[0] + rr * a1.cos(), center[2] + rr * a1.sin()];
+            let quad = [[p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p1[0], y0 + h, p1[1]], [p0[0], y0 + h, p0[1]]];
+            let mid = (a0 + a1) * 0.5;
+            mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Layer::Lawn, tint, [mid.cos(), 0.0, mid.sin()]);
+        }
+        disc(mesh, center, rr, CURB_M + 0.03 + h, Layer::Lawn, tint);
+    }
 }
 
 fn ring_wall(mesh: &mut UrbanMesh, center: [f32; 3], radius: f32, height: f32) {

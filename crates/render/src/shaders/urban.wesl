@@ -52,6 +52,7 @@ const LAYER_ASPHALT: i32 = 14;
 const LAYER_MARKING: i32 = 15;
 const LAYER_SIDEWALK: i32 = 16;
 const LAYER_ARROW: i32 = 22;
+const LAYER_LAWN: i32 = 18;
 
 const LAYER_APARTMENT: i32 = 6;
 const LAYER_SHOPFRONT: i32 = 7;
@@ -73,6 +74,18 @@ fn hash(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
 }
 
+/// Bruit de valeur lissé (plan XZ, m).
+fn value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash(vec3<f32>(i, 0.0));
+    let b = hash(vec3<f32>(i + vec2<f32>(1.0, 0.0), 0.0));
+    let c = hash(vec3<f32>(i + vec2<f32>(0.0, 1.0), 0.0));
+    let d = hash(vec3<f32>(i + vec2<f32>(1.0, 1.0), 0.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -90,6 +103,14 @@ fn fragment(
     let texel = textureSample(layers, layers_sampler, uv, layer).rgb;
     let detail = textureSample(details, details_sampler, in.uv, layer).rgb;
     var albedo = texel * in.color.rgb;
+    // Pelouses : plus proches de l'herbe du terrain (moins citron), et
+    // inégales à grande échelle (zones plus sèches, plus drues).
+    if (layer == LAYER_LAWN && in.world_normal.y > 0.5) {
+        let xz = in.world_position.xz;
+        let patchy = value_noise(xz / 9.0) * 0.6 + value_noise(xz / 2.7) * 0.4;
+        albedo *= vec3<f32>(0.8, 0.76, 0.6) * mix(0.8, 1.06, patchy);
+        albedo = mix(albedo, albedo * vec3<f32>(1.18, 1.02, 0.7), smoothstep(0.55, 0.85, value_noise(xz / 23.0)) * 0.6);
+    }
     // Neige sur ce qui regarde le ciel ; les chaussées sont déneigées.
     var cover = mix(params.season.x, params.season.y, clamp(in.world_position.y / 300.0, 0.0, 1.0));
     cover *= smoothstep(0.45, 0.8, in.world_normal.y);

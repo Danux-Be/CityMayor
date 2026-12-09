@@ -345,28 +345,68 @@ fn deck_end(mesh: &mut UrbanMesh, span: &LiftSpan, t: f32, facing: f32) {
     mesh.polygon(&quad, &[[0.0, 0.0], [w / um, 0.0], [w / um, h / vm], [0.0, h / vm]], Layer::Concrete, [0.78, 0.77, 0.74], out);
 }
 
-/// Pylônes (quatre, deux à chaque bout), portiques et salles des machines
-/// d'une travée, et les tranches du pont fixe face à la travée.
+/// Pylônes (quatre, deux à chaque bout) sur leurs socles, rails de
+/// guidage du tablier, salles des machines bardées d'acier, deux portiques
+/// au-dessus de la route ; et les tranches du pont fixe face à la travée.
 #[must_use]
 pub fn towers(world: &World, span: &LiftSpan) -> UrbanMesh {
     let mut mesh = UrbanMesh::default();
     let top = span.tower_top();
+    let deck = span.center[1];
     let across = [-span.dir[1], span.dir[0]];
+    let cladding = [0.42, 0.52, 0.62];
     for end in [-1.0f32, 1.0] {
         let t = end * span.half;
         deck_end(&mut mesh, span, t + end * 0.05, -end);
         for side in [-1.0f32, 1.0] {
-            let foot = span.world(t, side * span.tower_offset(), 0.0);
-            let bottom = ground_altitude_m(world, foot[0], foot[2]).min(span.center[1] - DECK_M) - 1.0;
-            let c = [foot[0], (bottom + top) * 0.5, foot[2]];
-            slab(&mut mesh, c, span.dir, TOWER_HALF_ALONG_M, (top - bottom) * 0.5, TOWER_HALF_ACROSS_M, Layer::Concrete, CONCRETE);
-            // Salle des machines au sommet.
-            let room = span.world(t, side * span.tower_offset(), top + 2.0);
-            slab(&mut mesh, room, span.dir, TOWER_HALF_ALONG_M + 0.4, 2.0, TOWER_HALF_ACROSS_M + 0.6, Layer::Concrete, [0.9, 0.9, 0.88]);
+            let o = side * span.tower_offset();
+            let foot = span.world(t, o, 0.0);
+            let bottom = ground_altitude_m(world, foot[0], foot[2]).min(deck - DECK_M) - 1.0;
+            // Socle : plus large, jusque sous le tablier.
+            let plinth = deck - DECK_M - 0.4;
+            slab(
+                &mut mesh,
+                span.world(t, o, (bottom + plinth) * 0.5),
+                span.dir,
+                TOWER_HALF_ALONG_M + 0.7,
+                (plinth - bottom) * 0.5,
+                TOWER_HALF_ACROSS_M + 0.6,
+                Layer::Concrete,
+                [0.74, 0.73, 0.7],
+            );
+            // Fût.
+            slab(
+                &mut mesh,
+                span.world(t, o, (plinth + top) * 0.5),
+                span.dir,
+                TOWER_HALF_ALONG_M,
+                (top - plinth) * 0.5,
+                TOWER_HALF_ACROSS_M,
+                Layer::Concrete,
+                CONCRETE,
+            );
+            // Rail de guidage sur la face qui regarde la chaussée.
+            let rail = span.world(t, o - side * (TOWER_HALF_ACROSS_M + 0.12), (deck - DECK_M + top - 2.0) * 0.5);
+            slab(&mut mesh, rail, span.dir, 0.35, (top - 2.0 - deck + DECK_M) * 0.5, 0.12, Layer::Concrete, STEEL);
+            // Salle des machines, toit en débord.
+            let room = span.world(t, o, top + 2.0);
+            slab(&mut mesh, room, span.dir, TOWER_HALF_ALONG_M + 0.5, 2.0, TOWER_HALF_ACROSS_M + 0.7, Layer::Concrete, cladding);
+            slab(
+                &mut mesh,
+                span.world(t, o, top + 4.2),
+                span.dir,
+                TOWER_HALF_ALONG_M + 0.8,
+                0.2,
+                TOWER_HALF_ACROSS_M + 1.0,
+                Layer::Concrete,
+                [0.3, 0.33, 0.37],
+            );
         }
-        // Portique au-dessus de la route, d'un pylône à l'autre.
-        let beam = span.world(t, 0.0, top - 1.2);
-        slab(&mut mesh, beam, across, span.tower_offset(), 1.2, TOWER_HALF_ALONG_M * 0.8, Layer::Concrete, CONCRETE);
+        // Portiques au-dessus de la route : en tête, et juste au-dessus du
+        // tablier levé.
+        for (y, h) in [(top - 1.2, 1.2), (deck + RAISE_M + 3.2, 0.7)] {
+            slab(&mut mesh, span.world(t, 0.0, y), across, span.tower_offset(), h, TOWER_HALF_ALONG_M * 0.8, Layer::Concrete, CONCRETE);
+        }
     }
     mesh
 }
