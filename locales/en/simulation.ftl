@@ -168,6 +168,8 @@ service-taxi-depot = Taxi depot
 service-tram-depot = Tram depot
 service-subway-station = Subway station
 service-train-station = Train station
+service-ferry-port = Passenger port
+service-marina = Marina
 service-parking-hall = Parking hall
 service-automated-parking = Automated parking
 service-road-maintenance = Road maintenance depot
@@ -216,6 +218,7 @@ upgrade-taxi-dispatch = Taxi dispatch: pick-up anywhere
 feature-tram-lines = Trams: tracks, stops and lines
 feature-railways = Railways: tracks, stations and trains
 feature-metro = Metro: tunnels, subway stations and trains
+feature-ferries = Water transport: ports, piers, ferries and ships
 
 overlay-transit = Public transport
 
@@ -232,6 +235,10 @@ intercity-state-running = Running
 intercity-state-off = No departure
 intercity-state-no-exit = No track to the outside: lay a railway to the map edge
 line-state-no-trains = No train: a station brings 4 trains
+seaway-state-running = Running
+seaway-state-off = No departure
+seaway-state-no-exit = No waterway to the outside: the river or lake must reach the map edge
+line-state-no-ferries = No ferry: a passenger port brings 4 ferries
 
 event-upgrade-developed = { $name } unlocked ({ $points } development points)
 event-bus-stop-built = Bus stop built ({ $cost })
@@ -266,3 +273,5 @@ event-metro-built = { $level ->
 }
 event-metro-removed = Metro track removed ({ $length } m)
 line-state-no-metros = No metro train: a subway station brings 3 trains
+event-ferry-pier-built = Ferry pier built ({ $cost })
+event-ships-changed = Ship timetable updated

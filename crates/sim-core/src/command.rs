@@ -164,6 +164,12 @@ pub enum Command {
     BuildMetro { from: Point, via: Point, to: Point, level: crate::rail::TrackLevel },
     /// Retire le tronçon de métro le plus proche de `at` (règles 19 et plus).
     RemoveMetro { at: Point },
+    /// Pose un embarcadère sur l'eau navigable la plus proche de `at`
+    /// (règles 20 et plus) ; il se retire comme un arrêt (`RemoveBusStop`).
+    BuildFerryPier { at: Point },
+    /// Navires d'un port de voyageurs (identifiant du service) vers
+    /// l'extérieur : départs par heure (0 : aucun), prix du billet.
+    SetShips { port: u32, departures: u8, fare_cents: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

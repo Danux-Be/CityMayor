@@ -125,9 +125,18 @@ services! {
     DogPark, "dog_park", "service-dog-park", Parks, 4, 3, 200_000;
     SkatePark, "skate_park", "service-skate-park", Parks, 4, 3, 300_000;
     SportsPark, "sports_park", "service-sports-park", Parks, 8, 7, 1_400_000;
+    FerryPort, "ferry_port", "service-ferry-port", Transport, 8, 5, 3_500_000;
+    Marina, "marina", "service-marina", Parks, 6, 4, 1_400_000;
 }
 
 impl ServiceKind {
+    /// Port de voyageurs ou marina : au bord de l'eau navigable (règles 20
+    /// et plus).
+    #[must_use]
+    pub const fn on_water(self) -> bool {
+        matches!(self, Self::FerryPort | Self::Marina)
+    }
+
     #[must_use]
     pub fn from_slug(slug: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|k| k.slug() == slug)
@@ -203,11 +212,25 @@ pub enum ServiceError {
     UnderRoad,
     /// Station de pompage ou sortie d'égout loin de l'eau (règles 5 et plus).
     NoShore,
+    /// Pas encore dans ces règles (port et marina : règles 20 et plus).
+    Unavailable,
+    /// Port ou marina sans eau navigable derrière lui.
+    NoDock,
 }
 
 impl ServiceError {
-    pub const ALL: [Self; 8] =
-        [Self::NoRoad, Self::NotOwned, Self::Blocked, Self::Water, Self::TooSteep, Self::InsufficientFunds, Self::UnderRoad, Self::NoShore];
+    pub const ALL: [Self; 10] = [
+        Self::NoRoad,
+        Self::NotOwned,
+        Self::Blocked,
+        Self::Water,
+        Self::TooSteep,
+        Self::InsufficientFunds,
+        Self::UnderRoad,
+        Self::NoShore,
+        Self::Unavailable,
+        Self::NoDock,
+    ];
 
     #[must_use]
     pub const fn message_key(self) -> &'static str {
@@ -220,6 +243,8 @@ impl ServiceError {
             Self::InsufficientFunds => "error-insufficient-funds",
             Self::UnderRoad => "error-service-under-road",
             Self::NoShore => "error-service-no-shore",
+            Self::Unavailable => "error-service-unavailable",
+            Self::NoDock => "error-service-no-dock",
         }
     }
 }
@@ -399,6 +424,9 @@ impl World {
     /// # Errors
     /// Voir [`ServiceError`] ; l'emprise visée accompagne le refus.
     pub fn plan_service(&self, kind: ServiceKind, cursor: Point) -> Result<ServicePlan, ServiceRefusal> {
+        if kind.on_water() && self.rules() < crate::FERRY_RULES {
+            return Err((ServiceError::Unavailable, None));
+        }
         let mut first = None;
         let mut clear = None;
         for setback in SETBACKS_M {
@@ -429,6 +457,10 @@ impl World {
         // Station de pompage, sortie d'égout : au bord de l'eau.
         if kind.needs_shore() && self.rules() >= crate::WATER_RULES && self.shore_level_cm(&plot).is_none() {
             return refuse(ServiceError::NoShore);
+        }
+        // Port et marina : de l'eau navigable derrière eux.
+        if kind.on_water() && self.dock_of(&plot).is_none() {
+            return refuse(ServiceError::NoDock);
         }
         let half_tile = Fixed::from_ratio(size, 2);
         let taken = |tile: TileId| match self.lots().at(tile) {

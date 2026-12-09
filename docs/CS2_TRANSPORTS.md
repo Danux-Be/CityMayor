@@ -143,7 +143,8 @@ Ordre : chaque lot s'appuie sur le précédent. T1 pose tout le socle
 (lignes, arrêts, choix du mode, panneau) ; T3 à T5 ajoutent un réseau de
 voies partagé ; T6 et T7 se raccrochent aux lignes et à l'extérieur ; T8
 demande l'économie des biens. Les nœuds de l'arbre (dépôt de tram, métro,
-gare) existent déjà ; les ports, marinas et aéroports y entreront.
+gare) existent déjà ; les ports et marinas y sont (T6), les aéroports y
+entreront.
 
 ## Lot T1 : bus (fait, règles 15)
 
@@ -509,6 +510,80 @@ souterraine), `render/src/trains.rs` (rames animées), `ui/src/tools.rs`
   ne prend qu'un genre d'arrêt ; les trajets ne changent pas de ligne),
   stations en surface ou en viaduc, intérieur des stations (quais et
   couloirs modélisés), signaux et cantons.
+
+## Lot T6 : eau (fait, règles 20)
+
+Voies d'eau, port de voyageurs et embarcadères, ferries, navires vers
+l'extérieur, marinas. Code : `sim-core/src/ferry.rs` (carte de l'eau
+navigable, chemins sur l'eau, navires, marinas), `sim-core/src/world.rs`
+(commandes, quais des ports, budget, visiteurs, valeur foncière),
+`sim-core/src/transit.rs` (lignes de ferry), `render/src/boats.rs`
+(bateaux animés, pontons, passerelles), `ui/src/tools.rs` (outil
+Embarcadère), `render/src/hud/transit.rs` (fiches).
+
+- **Eau navigable** : une tuile d'eau calme de 2 m de fond au moins
+  (`WaterMap`, refaite quand l'eau ou le relief change). Les bateaux vont
+  d'un point à l'autre par A\* sur huit voisins (sans couper les angles,
+  en évitant les bords du chenal), puis le chemin est tendu en lignes
+  droites d'eau libre. Les ponts ne gênent pas.
+- **Port de voyageurs** (8 × 5 tuiles, 35 000 $, 3 000 $ par mois) et
+  **marina** (6 × 4, 14 000 $, 2 500 $ par mois) : sur la terre ferme,
+  l'arrière à 48 m au plus d'une eau navigable (« error-service-no-dock »).
+  Le port pose son quai (`StopKind::Ferry`) sur l'eau derrière lui, que
+  seule la démolition du port retire, et apporte 4 ferries.
+- **Embarcadères** : `Command::BuildFerryPier { at }`, un clic au bord de
+  l'eau (eau navigable à 40 m au plus, 120 m d'un autre quai ; 4 000 $,
+  40 $ par mois) ; le quai est sur l'eau, tourné vers la rive.
+- **Lignes de ferry** : l'outil de ligne, commencé sur un quai, ne prend
+  que des quais ; le ferry suit le chemin d'eau à 25 km/h, s'arrête 60 s,
+  porte 300 voyageurs, coûte 2 000 $ par mois en service ; billet de 3 $
+  par défaut. Deux quais sans chemin d'eau : ligne interrompue.
+- **Navires vers l'extérieur** : comme les trains intercités, chaque port
+  relié par l'eau au bord de la carte envoie ses navires (2 par port,
+  900 places, 30 km/h) : 1 à 4 départs par heure, billet de 25 $ (2,50 $
+  par cran, 80 $ au plus), 6 000 $ par mois et par navire. Les habitants
+  partent, les visiteurs arrivent et soutiennent le commerce ; un billet
+  plus cher en fait venir moins. Sans sortie : « No waterway to the
+  outside ».
+- **Marinas** : 36 anneaux loués 150 $ par mois chacun (recettes au
+  budget), des visiteurs (60 par jour, plus 2 ‰ des habitants, 240 au
+  plus) qui soutiennent le commerce, et +15 % de valeur foncière au bord,
+  nul à 400 m.
+- **Progression** : la marina au palier 7, le port au palier 8 (avec les
+  embarcadères et les lignes, `Feature::Ferries`) ; nœuds de l'arbre pour
+  les deux.
+- **Règles 20** : tout ce qui précède. Sous les règles 19, les commandes
+  sont refusées, le port et la marina ne se posent pas, et les parties se
+  rejouent à l'identique (testé : démo aux règles 19, partie avec des
+  embarcadères).
+- **Interface** : outil Embarcadère dans le menu Transports (fantôme du
+  point d'accostage, coût, raison d'un refus) ; panneau des lignes : lignes
+  Ferries et Navires ; fiche du port (ferries, navires, départs et billet
+  réglables) ; fiche de la marina (anneaux, visiteurs, loyers, valeur
+  foncière) ; fiches du quai et de la ligne de ferry ; recettes des
+  billets de bateau et des anneaux au budget ; rubans des lignes de ferry
+  sur l'eau.
+- **Rendu** : bateaux modélisés dans Blender
+  (`tools/blender/make_boats.py`, couleurs par sommet) : ferry, navire,
+  voilier (voiles ferlées ou hissées), vedette. Les ferries suivent
+  l'horaire de leur ligne (accélération, freinage, accostage le long du
+  ponton, parallèles à la rive) ; les navires descendent vers le bord de
+  la carte et en reviennent, avec une escale au port ; deux bateaux par
+  marina se promènent sur l'eau voisine. Carène aplatie sous la
+  flottaison (l'eau est transparente). Embarcadère (ponton flottant, abri,
+  mât à drapeau), passerelle jusqu'à la rive ; port (gare maritime vitrée,
+  tour de l'horloge, passerelle couverte) et marina (capitainerie en bois,
+  aire de carénage, cale, grue) dans `make_services.py` ; pontons de la
+  marina (allée, catways, voiliers et vedettes amarrés) dessinés selon
+  l'eau.
+- **Démo** : une rue de quai sur la rive ouest, le port adossé au fleuve,
+  deux embarcadères (nord-ouest, sud-est), une ligne de ferry, une marina
+  au nord du boulevard ; les navires descendent le fleuve.
+- Captures : vues `port`, `marina`, `embarcadere` (`CITYMAYOR_VIEWS`),
+  `CITYMAYOR_TOOL=ferry-pier`.
+- **Pas encore** : canaux creusés par le joueur, écluses, ports de
+  plaisance qui grandissent, bateaux qui s'évitent, ferries pour voitures,
+  correspondances entre ferry et autres lignes.
 
 ## Points d'attention
 

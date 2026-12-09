@@ -1945,6 +1945,131 @@ def sports_park():
     m.trees_row(-x + 2, x - 2, y + 1.8, 8)
 
 
+def quay(m, x, y, depth=8.0):
+    """Arrière à quai : bord de pierre, mur qui plonge jusqu'à l'eau (le
+    jeu le pose au-dessus du fleuve), bandeau jaune, bittes d'amarrage."""
+    m.box((-x, x, y, y + 1.2), -depth, 0.15, ASHLAR, (0.78, 0.76, 0.72), far=True)
+    m.top((-x + 0.5, x - 0.5, y + 0.25, y + 0.5), 0.16, PAINT, YELLOW, False)
+    n = int(2 * x / 8)
+    for k in range(n + 1):
+        bx = -x + 2 + (2 * x - 4) * k / n
+        m.cyl(bx, y + 0.6, 0.22, 0.15, 0.75, PAINT, (0.16, 0.17, 0.18), 8, far=False)
+        m.cyl(bx, y + 0.6, 0.3, 0.75, 0.85, PAINT, (0.16, 0.17, 0.18), 8, far=False)
+
+
+def ferry_port():
+    m, x, y = service("ferry_port", 8, 5, "p")
+    # Parvis : dépose des bus et taxis, places, abri.
+    m.ground((-x + 1, x - 1, -11, -0.5), ASPHALT)
+    m.parking(-x + 2, -x + 20, -0.6, 5.0)
+    for k in range(3):
+        m.vehicle(-x + 4.2 + 5.6 * k, -3.2, "car", [WHITE, (0.6, 0.12, 0.1), (0.2, 0.3, 0.5)][k])
+    m.vehicle(10, -8.4, "bus", (0.12, 0.35, 0.6), "x")
+    m.path(-x + 1, x - 1, -12.5, -11)
+    # Gare maritime : halle vitrée sous une voûte, sur deux niveaux.
+    t = (-x + 4, 12, -27, -12.5)
+    m.plinth(t)
+    m.walls(t, 0, 8.5, CURTAIN, tint=(0.78, 0.88, 0.92))
+    m.box((t[0] - 0.1, t[1] + 0.1, t[2] - 0.1, t[3] + 0.1), 4.2, 4.6, CONCRETE, (0.9, 0.9, 0.88), far=False, bottom=True)
+    m.vault((t[0] - 0.6, t[1] + 0.6, t[2] - 1.2, t[3] + 1.2), 8.5, 3.2, ZINC, (0.82, 0.86, 0.9), CURTAIN, (0.78, 0.88, 0.92), "x", 10)
+    m.entrance(-6, t[3], 9, 3.6, 2.4, NAVY, WAVES, 1.8, 3)
+    for k in range(5):
+        m.box((t[0] + 2 + 7.2 * k - 0.15, t[0] + 2 + 7.2 * k + 0.15, t[3], t[3] + 0.2), 0, 8.5, PAINT, (0.9, 0.9, 0.9), far=False)
+    # Billetterie et tour de l'horloge.
+    b = (12, x - 3, -24, -14)
+    m.block(b, 1, "enduit", roof="flat", tint=(0.96, 0.93, 0.86))
+    m.box((x - 9, x - 4, -19, -14), 0, 15, PLASTER, (0.96, 0.93, 0.86))
+    m.hip((x - 9, x - 4, -19, -14), 15, 2.4, ZINC)
+    clock(m, x - 6.5, -13.9, 12.8, 1.2)
+    m.totem(x - 2, -9.5, WAVES, 4.4, NAVY)
+    # Passerelle couverte de la halle au quai.
+    g = (-3, 3, y + 1.2, t[2])
+    m.box((g[0], g[1], g[2], g[3]), 4.2, 4.5, CONCRETE, (0.88, 0.88, 0.86), bottom=True)
+    m.walls(g, 4.5, 6.8, CURTAIN, tint=(0.78, 0.88, 0.92), far=False)
+    m.top(g, 6.8, ZINC, (0.82, 0.86, 0.9))
+    for py in (g[2] + 1, (g[2] + g[3]) / 2):
+        for px in (g[0] + 0.5, g[1] - 0.5):
+            m.cyl(px, py, 0.25, -1, 4.2, CONCRETE, (0.8, 0.8, 0.78), 8, far=False)
+    # Terre-plein du quai : pavés, lampadaires, bancs.
+    m.ground((-x + 1, x - 1, y + 1.2, t[2]), PAVING, (0.9, 0.88, 0.84))
+    for k in range(4):
+        lx = -x + 6 + (2 * x - 12) * k / 3
+        m.lamp(lx, y + 6)
+        m.bench(lx + 3, y + 4.5)
+    quay(m, x, y)
+    for k, c in enumerate((NAVY, WHITE, (0.1, 0.45, 0.5))):
+        m.flag(-x + 3 + 2.4 * k, -11.5, c, 10)
+    m.trees_row(-x + 2, -x + 18, -13.5, 3)
+
+
+def marina():
+    m, x, y = service("marina", 6, 4, "p")
+    # Capitainerie en bois, vigie vitrée.
+    c = (-x + 2, -x + 16, -17, -4)
+    m.block(c, 2, "bardage", roof="gable", rise=2.4)
+    v = (-x + 4, -x + 9, -12, -7)
+    m.walls(v, 7.6, 10.2, CURTAIN, tint=(0.75, 0.86, 0.9))
+    m.hip((v[0] - 0.4, v[1] + 0.4, v[2] - 0.4, v[3] + 0.4), 10.2, 1.4, ZINC)
+    m.awning(c[0] + 1, c[1] - 1, -4, 3.0, (0.12, 0.3, 0.55), 1.6)
+    m.flag(-x + 18, -3.5, (0.1, 0.3, 0.6), 11)
+    m.flag(-x + 20, -3.5, WHITE, 11)
+    # Parking et voitures avec remorques.
+    m.ground((-x + 17, x - 1, -15, -0.5), ASPHALT)
+    m.parking(-x + 18, x - 2, -0.6, 5.0)
+    for k, col in enumerate((WHITE, (0.3, 0.32, 0.36), (0.55, 0.1, 0.1))):
+        m.vehicle(-x + 20.2 + 5.4 * k, -3.2, "car", col)
+    # Aire de carénage : coques sur ber.
+    m.ground((-x + 1, x - 1, -24, -15), GRAVEL, (0.8, 0.78, 0.74))
+    for k in range(4):
+        hx = -x + 7 + k * 10.5
+        m.box((hx - 0.8, hx + 0.8, -22.5, -16.5), -0.1, 1.0, PAINT, (0.25, 0.26, 0.28), far=False)
+        hull = [(hx - 1.4, -22.9, 1.0), (hx + 1.4, -22.9, 1.0), (hx + 1.4, -16.1, 1.0), (hx - 1.4, -16.1, 1.0)]
+        m.box((hx - 1.4, hx + 1.4, -22.9, -16.1), 1.0, 2.6, PAINT, [WHITE, (0.2, 0.3, 0.55), WHITE, (0.6, 0.15, 0.12)][k], far=False)
+        m.box((hx - 0.9, hx + 0.9, -21.5, -18.5), 2.6, 3.4, PAINT, (0.9, 0.9, 0.88), far=False)
+    # Cale de mise à l'eau au milieu du quai.
+    m.ground((-x + 1, x - 1, y + 1.2, -24), PAVING, (0.88, 0.87, 0.84))
+    quay(m, x, y, 6.0)
+    # Elle descend vers l'arrière, sans dépasser la parcelle (le jeu pose
+    # l'arrière au bord de l'eau).
+    s = (6, 12, y + 0.1, y + 7)
+    m.poly([(s[0], s[3], 0.17), (s[1], s[3], 0.17), (s[1], s[2], -2.5), (s[0], s[2], -2.5)], CONCRETE, (0.7, 0.7, 0.68), (0, 1, 1))
+    # Pompe à carburant, grue à potence.
+    m.box((-x + 3, -x + 5, y + 2, y + 3.5), 0, 2.4, PAINT, (0.9, 0.2, 0.15))
+    # (La potence s'arrête au bord du quai : le modèle reste sur sa parcelle.)
+    m.pipe((x - 6, y + 4.0, 0), (x - 6, y + 4.0, 6.0), 0.18, tint=YELLOW, n=6)
+    m.pipe((x - 6, y + 4.0, 6.0), (x - 6, y - 0.4, 6.0), 0.14, tint=YELLOW, n=6)
+    m.pipe((x - 6, y - 0.4, 6.0), (x - 6, y - 0.4, 3.0), 0.02, tint=DARK, n=3)
+    for k in range(3):
+        m.bench(-x + 22 + 5 * k, y + 3, "x")
+    m.trees += [(-x + 2.2, -2.2), (x - 2.2, -17.5)]
+
+
+def ferry_pier_props():
+    """Embarcadère (lu à part par le jeu : pas un service).
+
+    Repère : ponton flottant, X le long de la rive, Y vers la rive depuis le
+    bord où accoste le ferry (Y = 0), pont du ponton à Z = 0 ; le jeu pose la
+    passerelle de la rive au ponton."""
+    m = Service("stop.ferry_pier")
+    cat.MODELS.append(m)
+    wood, float_tint = (0.62, 0.48, 0.34), (0.3, 0.32, 0.34)
+    m.box((-9, 9, 0, 4.2), -0.9, -0.35, PAINT, float_tint, far=True, bottom=True)
+    m.box((-9, 9, 0, 4.2), -0.35, 0.0, CEDAR, wood, far=True)
+    m.top((-8.8, 8.8, 0.1, 0.3), 0.01, PAINT, YELLOW, False)
+    glass_shelter(m, dx=-3.0)
+    # Mât à drapeau « vague », bouée, bittes, garde-corps côté rive.
+    m.box((3.6, 3.9, 1.2, 1.5), 0.0, 3.3, PAINT, (0.2, 0.22, 0.25), far=False)
+    bus_flag(m, 3.75, 1.35, 2.55, size=0.7, icon=WAVES, frame=(0.1, 0.45, 0.5))
+    m.box((6.0, 6.2, 3.4, 3.6), 0.0, 1.4, PAINT, (0.9, 0.9, 0.88), far=False)
+    m.cyl(6.1, 3.45, 0.32, 0.9, 0.95, PAINT, ORANGE, 8, far=False)
+    for bx in (-8.0, 8.0):
+        m.cyl(bx, 0.5, 0.18, 0.0, 0.5, PAINT, (0.16, 0.17, 0.18), 8, far=False)
+    for px in (-8.8, -4.6, 0.4, 2.6, 8.8):
+        m.box((px - 0.04, px + 0.04, 4.1, 4.2), 0.0, 1.05, PAINT, (0.85, 0.86, 0.86), far=False)
+    m.box((-8.8, -2.2, 4.1, 4.2), 1.0, 1.08, PAINT, (0.85, 0.86, 0.86), far=False)
+    m.box((2.2, 8.8, 4.1, 4.2), 1.0, 1.08, PAINT, (0.85, 0.86, 0.86), far=False)
+
+
 # ---------------------------------------------------------- catalogue
 
 BUILDERS = [
@@ -1961,6 +2086,7 @@ BUILDERS = [
     bus_depot, bus_station, taxi_depot, tram_depot, subway_station, train_station, parking_hall, automated_parking,
     road_maintenance, park_maintenance,
     small_park, city_park, playground, dog_park, skate_park, sports_park,
+    ferry_port, marina, ferry_pier_props,
 ]
 
 

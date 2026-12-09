@@ -205,6 +205,8 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
         ),
         SimEvent::MetroRemoved { length_m } => loc.format("event-metro-removed", &[("length", Arg::from(length_m.to_f32().round() as i64))]),
         SimEvent::TramStopBuilt { cost_cents, .. } => loc.format("event-tram-stop-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::FerryPierBuilt { cost_cents, .. } => loc.format("event-ferry-pier-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
+        SimEvent::ShipsChanged { .. } => loc.text("event-ships-changed"),
         #[allow(unreachable_patterns)]
         _ => return None,
     })
@@ -265,6 +267,8 @@ mod tests {
         keys.extend(["event-rail-built", "event-rail-cleared", "event-rail-removed", "event-trains-changed", "line-state-no-trains"]);
         keys.extend(sim_core::rail::RailError::ALL.iter().map(|e| e.metro_message_key()));
         keys.extend(["event-metro-built", "event-metro-removed", "line-state-no-metros"]);
+        keys.extend(sim_core::ferry::SeawayState::ALL.iter().map(|s| s.message_key()));
+        keys.extend(["event-ferry-pier-built", "event-ships-changed", "line-state-no-ferries"]);
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());
         keys.extend(RoadSpec::CATALOGUE.iter().map(|(key, _)| *key));
@@ -287,6 +291,7 @@ mod tests {
             Tool::BusStop,
             Tool::BusLine,
             Tool::TaxiStand,
+            Tool::FerryPier,
             Tool::Paint { surface: None, radius_m: 16 },
             Tool::Terrain { kind: sim_core::BrushKind::Raise, radius_m: 32, strength: 1 },
             Tool::Terrain { kind: sim_core::BrushKind::Level, radius_m: 32, strength: 1 },

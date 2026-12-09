@@ -85,6 +85,9 @@ pub enum Tool {
     TramTracks,
     /// Arrêt de tram, au bord d'une rue à rails (un clic).
     TramStop,
+    /// Embarcadère de ferry (règles 20 et plus) : un clic au bord de l'eau
+    /// profonde.
+    FerryPier,
     /// Voie ferrée double (règles 18) : un clic au départ, un à l'arrivée ;
     /// la voie continue depuis l'arrivée, dans son axe. `elevated` : viaduc.
     Rail {
@@ -126,6 +129,7 @@ impl Tool {
             Tool::TaxiStand => "tool-hint-taxi-stand",
             Tool::TramTracks => "tool-hint-tram-tracks",
             Tool::TramStop => "tool-hint-tram-stop",
+            Tool::FerryPier => "tool-hint-ferry-pier",
             Tool::Rail { .. } => {
                 if step == 0 {
                     "tool-hint-rail-start"
@@ -275,6 +279,10 @@ pub enum Ghost {
     TramStop {
         plan: Result<StopPlace, TransitError>,
     },
+    /// Embarcadère : point d'accostage et point de la rive, ou pourquoi pas.
+    FerryPier {
+        plan: Result<(Point, Point), TransitError>,
+    },
     /// Ligne de bus en cours : arrêts choisis (identifiants), arrêt visé,
     /// et si le clic fermerait la boucle.
     BusLine {
@@ -408,6 +416,7 @@ impl ToolController {
             Tool::BusStop => Ghost::BusStop { plan: world.plan_bus_stop(point(cursor)) },
             Tool::TaxiStand => Ghost::TaxiStand { plan: world.plan_taxi_stand(point(cursor)) },
             Tool::TramStop => Ghost::TramStop { plan: world.plan_tram_stop(point(cursor)) },
+            Tool::FerryPier => Ghost::FerryPier { plan: world.plan_ferry_pier(point(cursor)) },
             Tool::TramTracks => match world.tram_segment_at(point(cursor)) {
                 Some(segment) if world.roads().segment(segment).is_some_and(|s| s.tram) => {
                     Ghost::TramTracks { segment: Some(segment), remove: true, plan: Ok(0) }
@@ -614,6 +623,11 @@ impl ToolController {
             Tool::TramStop => {
                 if let Ghost::TramStop { plan: Ok(_) } = ghost {
                     commands.push(Command::BuildTramStop { at: point(cursor) });
+                }
+            }
+            Tool::FerryPier => {
+                if let Ghost::FerryPier { plan: Ok(_) } = ghost {
+                    commands.push(Command::BuildFerryPier { at: point(cursor) });
                 }
             }
             Tool::TramTracks => {
@@ -1280,6 +1294,17 @@ mod tests {
         assert!(matches!(t.ghost(&w, tram_at), Ghost::BusLine { hover: Some(id), .. } if id == ids[0]));
         let _ = t.release(&w, tram_at);
         assert!(matches!(t.ghost(&w, bus_at), Ghost::BusLine { hover: None, .. }));
+    }
+
+    #[test]
+    fn ferry_piers_need_deep_water() {
+        let w = world();
+        let mut t = ToolController::default();
+        t.set_tool(Tool::FerryPier);
+        assert_eq!(Tool::FerryPier.hint_key(0), "tool-hint-ferry-pier");
+        // Sans eau : refusé, aucun ordre.
+        assert!(matches!(t.ghost(&w, Some([300.0, 300.0])), Ghost::FerryPier { plan: Err(_) }));
+        assert!(t.release(&w, Some([300.0, 300.0])).is_empty());
     }
 
     #[test]

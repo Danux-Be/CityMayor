@@ -516,3 +516,35 @@ intercity-departures-value = { $departures } per hour
 info-intercity-outbound = Leaving per day
 info-intercity-visitors = Visitors per day
 info-intercity-fare = Ticket
+tool-ferry-pier = Ferry pier ({ $cost })
+tool-hint-ferry-pier = Click on a shore beside deep water: ferries berth along the pontoon.
+ferry-pier-details = Ferry pier · { $cost } · { $upkeep } / month
+budget-ferry-fares = Ferry and ship tickets
+budget-marina-income = Marina berths
+lines-ferries = Ferries
+lines-ferries-row = { $running } / { $fleet } ferries running · { $quays } quays
+lines-ships = Ships
+lines-ships-row = { $travellers } travellers / day · { $ports ->
+    [one] 1 port
+   *[other] { $ports } ports
+}
+lines-row-ferry = { $riders } / { $capacity } per hour · { $buses } ferries
+info-line-ferries = Ferries
+line-vehicle-ferry = Passenger ferry, { $seats } seats
+info-ferry-pier = Ferry pier
+info-port-quay = Port quay
+info-ferry-fleet = Ferries
+info-ships = Ships to the outside
+info-ship-route = To the map edge
+info-ship-ships = Ships
+info-ship-seats = Seats per day
+info-ship-departures = Departures
+ship-departures-value = { $departures } per hour
+info-ship-outbound = Leaving per day
+info-ship-visitors = Visitors per day
+info-ship-fare = Ticket
+info-marina-berths = Berths
+info-marina-visitors = Visitors per day
+info-marina-rent = Berth rents
+info-marina-value = Land value
+marina-value-value = Higher within { $reach } m
