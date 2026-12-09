@@ -337,7 +337,7 @@ pub fn run() {
             (
                 step_simulation,
                 tour_step,
-                trailer_step.run_if(resource_exists::<Trailer>.and(in_state(screens::AppState::InGame))),
+                trailer_step.run_if(resource_exists::<Trailer>).run_if(in_state(screens::AppState::InGame)),
                 camera_controls,
                 follow_sky,
                 day_night,
@@ -3687,7 +3687,8 @@ const TRAILER_PREROLL: u32 = 24;
 
 /// Plans : repère (`scene::demo_landmarks`, ou « ville » : le centre),
 /// lacet, inclinaison et distance au début et à la fin, durée (s).
-const TRAILER_SHOTS: [(&str, [f32; 2], [f32; 2], [f32; 2], f32); 13] = [
+type Shot = (&'static str, [f32; 2], [f32; 2], [f32; 2], f32);
+const TRAILER_SHOTS: [Shot; 13] = [
     ("ville", [0.2, 0.75], [0.8, 0.62], [1_500.0, 950.0], 6.0),
     ("rond-point", [0.2, 1.1], [0.72, 0.55], [170.0, 115.0], 5.0),
     ("boulevard", [1.0, 1.5], [0.32, 0.28], [95.0, 65.0], 4.5),
