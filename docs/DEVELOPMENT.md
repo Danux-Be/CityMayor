@@ -51,6 +51,13 @@ Publier une version : pousser une étiquette `vX.Y.Z` ; le workflow
 `.github/workflows/release.yml` compile Linux et Windows et joint les
 archives (jeu + lanceur) à la version GitHub.
 
+Bande-annonce : `tools/trailer/make_trailer.sh X.Y.Z`. Le viewer
+(`CITYMAYOR_TRAILER=dossier`) enchaîne des plans en mouvement sur les repères
+de la démo et enregistre une image par pas de temps fixe de 1/30 s. La
+musique, originale, est synthétisée par `tools/trailer/compose_music.py`, et
+ffmpeg rogne le HUD, ajoute les titres et monte la vidéo dans
+`target/trailer/`.
+
 ## Décisions verrouillées
 
 | Sujet | Choix | Conséquence |
