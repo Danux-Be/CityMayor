@@ -103,13 +103,30 @@ fn fragment(
     let texel = textureSample(layers, layers_sampler, uv, layer).rgb;
     let detail = textureSample(details, details_sampler, in.uv, layer).rgb;
     var albedo = texel * in.color.rgb;
+    let xz = in.world_position.xz;
     // Pelouses : plus proches de l'herbe du terrain (moins citron), et
     // inégales à grande échelle (zones plus sèches, plus drues).
     if (layer == LAYER_LAWN && in.world_normal.y > 0.5) {
-        let xz = in.world_position.xz;
         let patchy = value_noise(xz / 9.0) * 0.6 + value_noise(xz / 2.7) * 0.4;
         albedo *= vec3<f32>(0.8, 0.76, 0.6) * mix(0.8, 1.06, patchy);
         albedo = mix(albedo, albedo * vec3<f32>(1.18, 1.02, 0.7), smoothstep(0.55, 0.85, value_noise(xz / 23.0)) * 0.6);
+    }
+    // Chaussée : usure inégale (plaques plus claires, rapiéçages sombres
+    // aux bords nets) : les grands carrefours ne sont plus des aplats.
+    if (layer == LAYER_ASPHALT && in.world_normal.y > 0.5) {
+        let wear = value_noise(xz / 14.0) * 0.6 + value_noise(xz / 4.5) * 0.4;
+        albedo *= mix(0.8, 1.12, wear);
+        let patch_cell = floor(xz / 7.0);
+        let local = fract(xz / 7.0);
+        let size = 0.25 + 0.4 * hash(vec3<f32>(patch_cell, 3.0));
+        let inside = step(abs(local.x - 0.5), size * 0.5) * step(abs(local.y - 0.5), size * 0.35);
+        albedo *= 1.0 - 0.24 * inside * step(0.72, hash(vec3<f32>(patch_cell, 1.0)));
+    }
+    // Façades : coulures verticales discrètes (pluie, salissures).
+    if (in.world_normal.y < 0.3 && layer != LAYER_LAMP && layer != LAYER_SIGNAL && layer != LAYER_SIGNS && layer != LAYER_SERVICE_SIGNS) {
+        let along = dot(xz, vec2<f32>(-in.world_normal.z, in.world_normal.x));
+        let streak = value_noise(vec2<f32>(along / 0.9, in.world_position.y / 9.0));
+        albedo *= mix(1.0, 0.9, smoothstep(0.55, 0.95, streak));
     }
     // Neige sur ce qui regarde le ciel ; les chaussées sont déneigées.
     var cover = mix(params.season.x, params.season.y, clamp(in.world_position.y / 300.0, 0.0, 1.0));
