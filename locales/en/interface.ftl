@@ -35,7 +35,7 @@ hud-speed-label-pause = II
 hud-speed-label-normal = 1×
 hud-speed-label-fast = 2×
 hud-speed-label-fastest = 3×
-hud-help = Right-drag: rotate · Middle-drag: pan · Wheel: zoom · Space: pause · Ctrl+Z: undo · Esc: cancel
+hud-help = Right-drag: rotate · Middle-drag: pan · Wheel: zoom · Space: pause · M: mute · Ctrl+Z: undo · Esc: cancel
 
 ## Tools
 

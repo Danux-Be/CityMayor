@@ -25,6 +25,8 @@ gltf = { version = "1.4", default-features = false, features = ["utils", "names"
 # on n'a pas besoin. `x11` + `wayland` couvrent les deux serveurs graphiques.
 bevy = { version = "0.20.1", optional = true, default-features = false, features = [
     "bevy_asset",
+    "bevy_audio",
+    "vorbis",
     "bevy_core_pipeline",
     "bevy_log",
     "bevy_pbr",

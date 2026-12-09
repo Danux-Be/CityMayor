@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use city_i18n::{Arg, Localizer};
 use city_render::progress::{Bench, Stage, Verdict};
-use city_render::session::{GraphicsProfile, Quality, Settings, UI_SCALES};
+use city_render::session::{GraphicsProfile, Quality, Settings, UI_SCALES, VOLUME_STEPS};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, ResizeDirection, Sense, Ui, ViewportCommand, pos2, vec2};
 use eframe::wgpu;
 
@@ -877,6 +877,22 @@ impl App {
         });
         if day_night != self.settings.day_night {
             self.settings.day_night = day_night;
+            self.save_settings();
+        }
+        style::separator(ui);
+        style::section(ui, &self.t("launcher-sound"));
+        let volumes: Vec<String> = VOLUME_STEPS.iter().map(|v| self.f("settings-percent", &[("value", Arg::from(f64::from(*v)))])).collect();
+        let nearest = |v: u8| VOLUME_STEPS.iter().enumerate().min_by_key(|(_, s)| s.abs_diff(v)).map_or(0, |(i, _)| i);
+        let mut music = None;
+        style::row(ui, &self.t("settings-music"), None, |ui| music = style::segmented(ui, &volumes, nearest(self.settings.music_percent), None));
+        let mut ambience = None;
+        style::row(ui, &self.t("settings-ambience"), None, |ui| ambience = style::segmented(ui, &volumes, nearest(self.settings.ambience_percent), None));
+        if let Some(k) = music {
+            self.settings.music_percent = VOLUME_STEPS[k];
+            self.save_settings();
+        }
+        if let Some(k) = ambience {
+            self.settings.ambience_percent = VOLUME_STEPS[k];
             self.save_settings();
         }
         style::separator(ui);

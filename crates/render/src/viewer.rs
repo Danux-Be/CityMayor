@@ -300,6 +300,10 @@ pub fn run() {
     embedded_asset!(app, "shaders/urban.wesl");
     embedded_asset!(app, "shaders/vehicle.wesl");
     embedded_asset!(app, "shaders/person.wesl");
+    // Pas de son pendant les captures (visite, bande-annonce).
+    if trailer.is_none() && std::env::var_os("CITYMAYOR_TOUR").is_none() {
+        app.add_plugins(crate::audio::SoundPlugin);
+    }
     if let Some(trailer) = trailer {
         // Temps fixe : chaque image avance le jeu de 1/30 s.
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / TRAILER_FPS)));

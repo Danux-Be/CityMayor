@@ -443,17 +443,32 @@ pub struct Settings {
     /// Taille de l'interface (%).
     pub ui_scale_percent: u16,
     pub language: String,
+    /// Volume de la musique (%).
+    pub music_percent: u8,
+    /// Volume des ambiances (ville, nature, eau) (%).
+    pub ambience_percent: u8,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { fullscreen: false, quality: Quality::Auto, day_night: true, ui_scale_percent: 100, language: city_i18n_default_language() }
+        Self {
+            fullscreen: false,
+            quality: Quality::Auto,
+            day_night: true,
+            ui_scale_percent: 100,
+            language: city_i18n_default_language(),
+            music_percent: 50,
+            ambience_percent: 75,
+        }
     }
 }
 
 fn city_i18n_default_language() -> String {
     "en".to_owned()
 }
+
+/// Volumes proposés (%).
+pub const VOLUME_STEPS: [u8; 5] = [0, 25, 50, 75, 100];
 
 /// Tailles d'interface proposées (%).
 pub const UI_SCALES: [u16; 4] = [85, 100, 115, 130];
@@ -483,6 +498,16 @@ impl Settings {
                     }
                 }
                 "language" if !value.is_empty() => settings.language = value.to_owned(),
+                "music" => {
+                    if let Ok(v) = value.parse::<u8>() {
+                        settings.music_percent = v.min(100);
+                    }
+                }
+                "ambience" => {
+                    if let Ok(v) = value.parse::<u8>() {
+                        settings.ambience_percent = v.min(100);
+                    }
+                }
                 _ => {}
             }
         }
@@ -500,12 +525,14 @@ impl Settings {
         std::fs::write(
             path,
             format!(
-                "# CityMayor settings\nfullscreen = {}\nquality = {}\nday_night = {}\nui_scale = {}\nlanguage = {}\n",
+                "# CityMayor settings\nfullscreen = {}\nquality = {}\nday_night = {}\nui_scale = {}\nlanguage = {}\nmusic = {}\nambience = {}\n",
                 self.fullscreen,
                 self.quality.name(),
                 self.day_night,
                 self.ui_scale_percent,
-                self.language
+                self.language,
+                self.music_percent,
+                self.ambience_percent
             ),
         )
     }
@@ -723,7 +750,15 @@ mod tests {
         let dir = temp_dir("settings");
         let path = dir.join("settings.cfg");
         assert_eq!(Settings::load(&path), Settings::default());
-        let custom = Settings { fullscreen: true, quality: Quality::Medium, day_night: false, ui_scale_percent: 115, language: "en".into() };
+        let custom = Settings {
+            fullscreen: true,
+            quality: Quality::Medium,
+            day_night: false,
+            ui_scale_percent: 115,
+            language: "en".into(),
+            music_percent: 25,
+            ambience_percent: 0,
+        };
         custom.save(&path).unwrap();
         assert_eq!(Settings::load(&path), custom);
         std::fs::write(&path, "ui_scale = 9999\nnonsense\nquality = maybe\n").unwrap();
