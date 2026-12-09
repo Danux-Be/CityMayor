@@ -249,7 +249,8 @@ impl MaterialExtension for PersonExtension {
 pub fn run() {
     let tool_test = std::env::var_os("CITYMAYOR_TOOLTEST").is_some();
     crate::progress::report(crate::progress::Stage::Start);
-    let tour = std::env::var_os("CITYMAYOR_TOUR").is_some() || bench_mode();
+    let trailer = Trailer::from_env();
+    let tour = std::env::var_os("CITYMAYOR_TOUR").is_some() || bench_mode() || trailer.is_some();
     let (start, request) = if tool_test {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "block".into(), ticks: 1_500 }))
     } else if let Some(name) = std::env::var_os("CITYMAYOR_NEWGAME") {
@@ -280,7 +281,7 @@ pub fn run() {
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: texts.text("window-title"),
-            resolution: (1600u32, 900u32).into(),
+            resolution: if trailer.is_some() { (1920u32, 1080u32).into() } else { (1600u32, 900u32).into() },
             // `CITYMAYOR_NOVSYNC=1` : sans synchro verticale (mesures de
             // performance au-delà de 60 i/s).
             present_mode: if std::env::var_os("CITYMAYOR_NOVSYNC").is_some() {
@@ -299,6 +300,11 @@ pub fn run() {
     embedded_asset!(app, "shaders/urban.wesl");
     embedded_asset!(app, "shaders/vehicle.wesl");
     embedded_asset!(app, "shaders/person.wesl");
+    if let Some(trailer) = trailer {
+        // Temps fixe : chaque image avance le jeu de 1/30 s.
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / TRAILER_FPS)));
+        app.insert_resource(trailer);
+    }
     app.insert_resource(Texts(texts))
         .add_plugins((
             MaterialPlugin::<TerrainMaterial>::default(),
@@ -331,6 +337,7 @@ pub fn run() {
             (
                 step_simulation,
                 tour_step,
+                trailer_step.run_if(resource_exists::<Trailer>.and(in_state(screens::AppState::InGame))),
                 camera_controls,
                 follow_sky,
                 day_night,
@@ -3658,6 +3665,91 @@ fn tour_step(
         tour.elapsed = 0.0;
         tour.shot_taken = false;
         tour.positioned = false;
+    }
+}
+
+/// Bande-annonce (`CITYMAYOR_TRAILER=dossier`) : des plans de caméra en
+/// mouvement sur les repères de la démo, une image enregistrée par pas de
+/// temps fixe de 1/30 s (le temps du jeu ne dépend pas de la vitesse de
+/// rendu), puis fin du programme. Le montage se fait avec ffmpeg.
+#[derive(Resource)]
+pub(crate) struct Trailer {
+    dir: String,
+    shot: usize,
+    frame: u32,
+    saved: u32,
+}
+
+/// Images par seconde de la bande-annonce, et images de mise en place avant
+/// chaque plan (le terrain se charge autour de la caméra).
+pub(crate) const TRAILER_FPS: f64 = 30.0;
+const TRAILER_PREROLL: u32 = 24;
+
+/// Plans : repère (`scene::demo_landmarks`, ou « ville » : le centre),
+/// lacet, inclinaison et distance au début et à la fin, durée (s).
+const TRAILER_SHOTS: [(&str, [f32; 2], [f32; 2], [f32; 2], f32); 13] = [
+    ("ville", [0.2, 0.75], [0.8, 0.62], [1_500.0, 950.0], 6.0),
+    ("rond-point", [0.2, 1.1], [0.72, 0.55], [170.0, 115.0], 5.0),
+    ("boulevard", [1.0, 1.5], [0.32, 0.28], [95.0, 65.0], 4.5),
+    ("pont", [0.35, 0.95], [0.2, 0.3], [150.0, 105.0], 5.0),
+    ("pietons", [2.1, 2.7], [0.32, 0.28], [34.0, 24.0], 4.0),
+    ("port", [0.7, 1.35], [0.42, 0.38], [190.0, 145.0], 5.0),
+    ("marina", [2.1, 2.8], [0.48, 0.42], [130.0, 105.0], 4.0),
+    ("fret", [1.9, 2.75], [0.42, 0.36], [150.0, 110.0], 5.0),
+    ("port-fret", [0.55, 1.3], [0.4, 0.34], [200.0, 150.0], 6.0),
+    ("aeroport", [1.85, 2.5], [0.34, 0.26], [320.0, 250.0], 6.0),
+    ("fret-aerien", [1.6, 2.3], [0.46, 0.4], [150.0, 115.0], 4.0),
+    ("autoroute", [0.9, 1.5], [0.62, 0.55], [140.0, 100.0], 4.0),
+    ("ville", [3.4, 4.3], [0.5, 0.72], [750.0, 1_450.0], 7.0),
+];
+
+impl Trailer {
+    pub(crate) fn from_env() -> Option<Self> {
+        std::env::var("CITYMAYOR_TRAILER").ok().map(|dir| Self { dir, shot: 0, frame: 0, saved: 0 })
+    }
+}
+
+fn trailer_step(
+    mut commands: Commands,
+    mut trailer: ResMut<Trailer>,
+    mut sim: ResMut<Sim>,
+    mut cameras: Query<&mut OrbitCamera>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(&(name, yaw, pitch, distance, seconds)) = TRAILER_SHOTS.get(trailer.shot) else {
+        println!("bande-annonce : {} images dans {}", trailer.saved, trailer.dir);
+        exit.write(AppExit::Success);
+        return;
+    };
+    sim.speed = 1;
+    let focus = if name == "ville" {
+        Some(Vec3::from(scene::start_focus(&sim.world)))
+    } else {
+        scene::demo_landmarks(&sim.world).into_iter().find(|(n, _)| *n == name).map(|(_, p)| Vec3::from(p))
+    };
+    let Some(focus) = focus else {
+        trailer.shot += 1;
+        trailer.frame = 0;
+        return;
+    };
+    let total = (f64::from(seconds) * TRAILER_FPS) as u32;
+    let k = trailer.frame.saturating_sub(TRAILER_PREROLL);
+    // Douce au départ et à l'arrivée.
+    let t = k as f32 / total.max(1) as f32;
+    let t = t * t * (3.0 - 2.0 * t);
+    let lerp = |a: [f32; 2]| a[0] + (a[1] - a[0]) * t;
+    for mut camera in &mut cameras {
+        camera.look_at(focus, lerp(yaw), lerp(pitch), lerp(distance));
+    }
+    if trailer.frame >= TRAILER_PREROLL {
+        let path = format!("{}/{:05}.png", trailer.dir, trailer.saved);
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        trailer.saved += 1;
+    }
+    trailer.frame += 1;
+    if trailer.frame >= TRAILER_PREROLL + total {
+        trailer.shot += 1;
+        trailer.frame = 0;
     }
 }
 
