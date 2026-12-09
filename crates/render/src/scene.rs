@@ -1607,10 +1607,11 @@ mod tests {
         std::thread::scope(|scope| {
             for map in MapType::ALL {
                 scope.spawn(move || {
-                    // L'entrée est entièrement chez la ville : rien n'est refusé.
+                    // Grande carte : l'autoroute traversante et ses échangeurs,
+                    // rien de refusé (détail : `motorway::tests`).
                     let mut world = large_map_world(map, 4);
                     assert_eq!(world.tick().rejects().count(), 0, "{map:?}");
-                    assert_eq!(world.roads().live_segments(), 2, "{map:?}");
+                    assert!(world.roads().live_segments() > 40, "{map:?}");
                     assert_eq!(world.territory().map(Territory::count), Some(16));
                 });
             }
