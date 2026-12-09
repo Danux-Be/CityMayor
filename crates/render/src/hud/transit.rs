@@ -344,6 +344,44 @@ pub(super) fn ship_rows(world: &World, port: u32, texts: &Texts) -> Vec<(String,
     rows
 }
 
+/// Lignes de la fiche d'un aéroport : vols vers l'extérieur, voyageurs,
+/// billet, zones d'approche.
+pub(super) fn airport_rows(world: &World, airport: u32, texts: &Texts) -> Vec<(String, String)> {
+    use sim_core::air::{AirportClass, AirwayState};
+    let Some(airways) = world.airways() else { return Vec::new() };
+    let Some(class) = world.services().iter().find(|s| s.id == airport).and_then(|s| AirportClass::of(s.kind)) else { return Vec::new() };
+    let spec = class.spec();
+    let settings = airways.settings(airport, class);
+    let mut rows = vec![(texts.text("info-runways"), spec.runways.len().to_string())];
+    if let Some(status) = airways.status_of(airport) {
+        rows.push((texts.text("info-flights"), texts.text(status.state.message_key())));
+        if status.state == AirwayState::Running {
+            rows.push((
+                texts.text("info-planes"),
+                texts.format("info-train-fleet-value", &[("running", Arg::from(status.planes)), ("fleet", Arg::from(spec.fleet))]),
+            ));
+            rows.push((texts.text("info-flight-seats"), text::number(texts, i64::from(status.seats_per_day))));
+        }
+    }
+    rows.push((texts.text("info-flight-departures"), texts.format("flight-departures-value", &[("departures", Arg::from(settings.departures))])));
+    if let Some(flow) = world.flight_flows().into_iter().find(|f| f.airport == airport) {
+        rows.push((texts.text("info-flight-outbound"), text::number(texts, i64::from(flow.outbound))));
+        rows.push((texts.text("info-flight-visitors"), text::number(texts, i64::from(flow.visitors))));
+    }
+    rows.push((texts.text("info-flight-fare"), fare(texts, settings.fare_cents)));
+    rows.push((texts.text("info-approach"), texts.format("approach-value", &[("low", Arg::from(spec.low_m)), ("length", Arg::from(spec.approach_m))])));
+    rows
+}
+
+/// Aéroport inspecté (règles 21 et plus).
+fn selected_airport(tools: &Tools, world: &World) -> Option<(u32, sim_core::air::AirportClass)> {
+    let Some(Selected::Service(id)) = tools.selected else { return None };
+    if !world.air_on() {
+        return None;
+    }
+    world.services().iter().find(|s| s.id == id).and_then(|s| sim_core::air::AirportClass::of(s.kind).map(|c| (id, c)))
+}
+
 /// Lignes de la fiche d'une marina : anneaux, visiteurs, loyers.
 pub(super) fn marina_rows(world: &World, texts: &Texts) -> Vec<(String, String)> {
     use sim_core::ferry::{BERTH_FEE_CENTS, MARINA_BERTHS};
@@ -617,6 +655,7 @@ pub(super) fn station_selected(tools: &Tools, world: &World) -> bool {
     (world.taxis_on() && selected_service(tools, world, ServiceKind::BusStation).is_some())
         || (world.rails_on() && selected_service(tools, world, ServiceKind::TrainStation).is_some())
         || (world.ferries_on() && selected_service(tools, world, ServiceKind::FerryPort).is_some())
+        || selected_airport(tools, world).is_some()
 }
 
 /// Bouton de réglage des taxis ou des cars : la commande à envoyer.
@@ -626,6 +665,17 @@ pub(super) fn taxi_command(tools: &Tools, world: &World, change: super::TaxiChan
     let step = |value: u16, delta: i8, by: u16, max: u16| (i32::from(value) + i32::from(delta) * i32::from(by)).clamp(0, i32::from(max)) as u16;
     match change {
         TaxiChange::Fare(d) => Some(Command::SetTaxiFare { km_cents: step(transit.taxi_km_cents(), d, TAXI_KM_STEP_CENTS, MAX_TAXI_KM_CENTS) }),
+        TaxiChange::Departures(d) | TaxiChange::CoachFare(d) if selected_airport(tools, world).is_some() => {
+            let (airport, class) = selected_airport(tools, world)?;
+            let mut s = world.airways()?.settings(airport, class);
+            if matches!(change, TaxiChange::Departures(_)) {
+                s.departures = step(u16::from(s.departures), d, 1, u16::from(class.max_departures())) as u8;
+            } else {
+                let spec = class.spec();
+                s.fare_cents = step(s.fare_cents, d, spec.fare_step_cents, spec.max_fare_cents);
+            }
+            Some(Command::SetFlights { airport, departures: s.departures, fare_cents: s.fare_cents })
+        }
         TaxiChange::Departures(d) | TaxiChange::CoachFare(d) if selected_service(tools, world, ServiceKind::FerryPort).is_some() => {
             use sim_core::ferry::{MAX_SHIP_DEPARTURES, MAX_SHIP_FARE_CENTS, SHIP_FARE_STEP_CENTS};
             let port = selected_service(tools, world, ServiceKind::FerryPort)?;

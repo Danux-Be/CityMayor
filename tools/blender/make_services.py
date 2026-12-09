@@ -2070,6 +2070,233 @@ def ferry_pier_props():
     m.box((2.2, 8.8, 4.1, 4.2), 1.0, 1.08, PAINT, (0.85, 0.86, 0.86), far=False)
 
 
+# ------------------------------------------------------------ aéroports
+#
+# Repère du jeu (`sim_core::air`) : la piste suit la rue, à l'arrière de la
+# parcelle ; son axe est à `f` mètres du milieu de la parcelle vers l'avant,
+# soit y = f - profondeur / 2 ici (façade en y = 0). Les avions sont dessinés
+# par le jeu (`render/src/planes.rs`) ; les postes de stationnement et les
+# voies de circulation ci-dessous sont les mêmes que les siens.
+
+RUNWAY_TINT = (0.62, 0.63, 0.64)
+TAXI_TINT = (0.7, 0.7, 0.7)
+APRON_TINT = (0.86, 0.86, 0.84)
+MOWN = (0.66, 0.8, 0.55)
+MARK_YELLOW = (0.95, 0.75, 0.12)
+
+
+def runway(m, half, y, hw, numbers=True, grass=False):
+    """Piste le long de X, centrée en x = 0 : revêtement, bandes de seuil,
+    axe, bords ; en herbe, des balises blanches."""
+    if grass:
+        m.ground((-half, half, y - hw, y + hw), LAWN, MOWN, -0.11)
+        for k in range(int(2 * half / 30) + 1):
+            x = -half + 30 * k
+            for s in (-1, 1):
+                m.box((x - 0.6, x + 0.6, y + s * hw - 0.3, y + s * hw + 0.3), -0.2, 0.25, PAINT, WHITE, far=False)
+        for s in (-1, 1):
+            m.top((s * half - s * 6 - 0.8, s * half - s * 6 + 0.8, y - hw + 1, y + hw - 1), -0.1, PAINT, WHITE, False)
+        return
+    m.ground((-half, half, y - hw, y + hw), ASPHALT, RUNWAY_TINT, -0.11)
+    # Axe en tirets, bords.
+    m.stripes((-half + 70, half - 70, y - 0.45, y + 0.45), int((2 * half - 140) / 50), -0.1, WHITE)
+    for s in (-1, 1):
+        m.top((-half + 4, half - 4, y + s * (hw - 1.2) - 0.45, y + s * (hw - 1.2) + 0.45), -0.1, PAINT, WHITE, False)
+    # Seuils : bandes « piano », zone de toucher.
+    bars = max(4, int(hw / 2.2))
+    for end in (-1, 1):
+        x0 = end * (half - 6)
+        for k in range(bars):
+            for side in (-1, 1):
+                yy = y + side * (1.5 + (hw - 4) * (k + 0.5) / bars)
+                m.top((min(x0, x0 - end * 30), max(x0, x0 - end * 30), yy - 0.9, yy + 0.9), -0.1, PAINT, WHITE, False)
+        if numbers:
+            for d in (150, 300):
+                xa = end * (half - d)
+                for side in (-1, 1):
+                    m.top((min(xa, xa - end * 45), max(xa, xa - end * 45), y + side * hw * 0.45 - 2.5, y + side * hw * 0.45 + 2.5), -0.1, PAINT, WHITE, False)
+    # Feux de bord, bas.
+    for k in range(int(2 * half / 60) + 1):
+        x = -half + 60 * k
+        for s in (-1, 1):
+            m.box((x - 0.3, x + 0.3, y + s * (hw + 1.5) - 0.3, y + s * (hw + 1.5) + 0.3), -0.2, 0.35, LAMP, W, far=False)
+
+
+def taxiway(m, r, along="x"):
+    """Voie de circulation, axe jaune."""
+    m.ground(r, ASPHALT, TAXI_TINT, -0.115)
+    x0, x1, y0, y1 = r
+    if along == "x":
+        c = (y0 + y1) / 2
+        m.top((x0 + 2, x1 - 2, c - 0.25, c + 0.25), -0.105, PAINT, MARK_YELLOW, False)
+    else:
+        c = (x0 + x1) / 2
+        m.top((c - 0.25, c + 0.25, y0 + 2, y1 - 2), -0.105, PAINT, MARK_YELLOW, False)
+
+
+def stands(m, xs, y_nose, depth, width):
+    """Postes de stationnement : ligne d'entrée jaune, cadre."""
+    for x in xs:
+        m.top((x - 0.3, x + 0.3, y_nose - depth, y_nose), -0.1, PAINT, MARK_YELLOW, False)
+        m.top((x - width / 2, x + width / 2, y_nose - 0.3, y_nose + 0.3), -0.1, PAINT, MARK_YELLOW, False)
+        for s in (-1, 1):
+            m.top((x + s * width / 2 - 0.2, x + s * width / 2 + 0.2, y_nose - depth, y_nose), -0.1, PAINT, WHITE, False)
+
+
+def control_tower(m, x, y, h, r=3.2):
+    """Tour de contrôle : fût, vigie vitrée en débord, toit, antennes."""
+    m.cyl(x, y, r, 0, h, CONCRETE, (0.88, 0.88, 0.86), 12)
+    m.cyl(x, y, r * 1.9, h, h + 0.8, PAINT, (0.9, 0.9, 0.9), 12)
+    m.cyl(x, y, r * 1.8, h + 0.8, h + 4.2, CURTAIN, (0.6, 0.78, 0.86), 12)
+    m.cyl(x, y, r * 2.05, h + 4.2, h + 4.9, PAINT, (0.25, 0.27, 0.3), 12)
+    m.cyl(x, y, 0.12, h + 4.9, h + 9.0, PAINT, WHITE, 5, far=False)
+    m.box((x - 0.9, x + 0.9, y - 0.12, y + 0.12), h + 7.8, h + 8.0, PAINT, WHITE, far=False, bottom=True)
+
+
+def hangar(m, r, h, door=(0.82, 0.84, 0.86), roof=(0.72, 0.75, 0.78), facing=1):
+    """Hangar à voûte, grande porte vers l'avion (`facing` : +1 vers la
+    rue, -1 vers les pistes)."""
+    x0, x1, y0, y1 = r
+    m.walls(r, 0, h, SANDWICH, tint=(0.9, 0.9, 0.88))
+    m.vault(r, h, (x1 - x0) * 0.12, ZINC, roof, SANDWICH, (0.9, 0.9, 0.88), axis="y")
+    y = y1 if facing > 0 else y0
+    m.box((x0 + 2, x1 - 2, y - 0.05 * facing, y + 0.15 * facing) if facing > 0 else (x0 + 2, x1 - 2, y - 0.15, y + 0.05), 0, h - 1.0, PAINT, door, far=False)
+    for k in range(1, 6):
+        xx = x0 + 2 + (x1 - x0 - 4) * k / 6
+        yy = y + 0.2 * facing
+        m.box((xx - 0.12, xx + 0.12, min(yy, yy + 0.1 * facing), max(yy, yy + 0.1 * facing)), 0, h - 1.0, PAINT, (0.6, 0.62, 0.64), far=False)
+
+
+def windsock(m, x, y):
+    m.cyl(x, y, 0.1, 0, 6.5, PAINT, (0.9, 0.9, 0.9), 5, far=False)
+    for k in range(4):
+        x0 = x + 0.1 + 0.9 * k
+        r0, r1 = 0.55 - 0.08 * k, 0.47 - 0.08 * k
+        m.box((x0, x0 + 0.9, y - r0, y + r0), 6.0 - r0, 6.0 + r0 - 0.04 * k, PAINT, ORANGE if k % 2 == 0 else WHITE, far=False)
+
+
+def terminal(m, r, h, canopy=True, roof_rise=2.4):
+    """Aérogare : façades vitrées, auvent de dépose, toit en vague."""
+    x0, x1, y0, y1 = r
+    m.walls(r, 0, h, CURTAIN, tint=(0.72, 0.84, 0.9))
+    m.box((x0 - 0.2, x1 + 0.2, y0 - 0.2, y1 + 0.2), h * 0.48, h * 0.48 + 0.7, CONCRETE, (0.92, 0.92, 0.9), far=False)
+    m.vault((x0 - 2.5, x1 + 2.5, y0 - 2.5, y1 + 2.5), h, roof_rise, ZINC, (0.86, 0.88, 0.9), CURTAIN, (0.72, 0.84, 0.9), "x", 10)
+    if canopy:
+        m.box((x0 + 6, x1 - 6, y1, y1 + 7), 4.6, 5.1, PAINT, (0.9, 0.9, 0.92), bottom=True)
+        n = max(2, int((x1 - x0 - 12) / 12))
+        for k in range(n + 1):
+            xx = x0 + 6 + (x1 - x0 - 12) * k / n
+            m.cyl(xx, y1 + 6.4, 0.18, 0, 4.6, PAINT, (0.85, 0.86, 0.88), 6, far=False)
+
+
+def jet_bridge(m, x, y_terminal, y_plane, z=4.2):
+    """Passerelle télescopique du terminal à la porte avant de l'avion."""
+    m.box((x - 1.5, x + 1.5, y_plane, y_terminal), z, z + 2.8, SANDWICH, (0.78, 0.8, 0.82), bottom=True)
+    m.box((x - 0.5, x + 0.5, y_plane + 1.5, y_plane + 2.5), -0.3, z, PAINT, (0.5, 0.52, 0.55), far=False)
+    m.box((x - 1.6, x + 1.6, y_plane - 2.2, y_plane), z - 0.1, z + 3.0, SANDWICH, (0.7, 0.72, 0.75), bottom=True)
+
+
+def airfield():
+    m, x, y = service("airfield", 40, 12, "g")
+    m.lawn((-x, x, y, 0))
+    runway(m, 130, -70, 9, grass=True)
+    # Voie en herbe tondue vers les hangars, aire en béton.
+    m.ground((-96, -84, -61, -46), LAWN, MOWN, -0.115)
+    m.ground((54, 66, -61, -52), LAWN, MOWN, -0.115)
+    m.ground((-140, 66, -60, -52), LAWN, MOWN, -0.115)
+    m.ground((-150, -40, -46, -32), CONCRETE, APRON_TINT, -0.12)
+    stands(m, [-130, -112], -40, 7, 11)
+    hangar(m, (-150, -114, -31, -6), 7.5, facing=-1)
+    hangar(m, (-106, -72, -31, -6), 7.5, facing=-1)
+    # Club-house en bois, terrasse, manche à air, parking.
+    c = (-56, -24, -26, -8)
+    m.block(c, 1, "bardage", roof="gable", rise=2.6)
+    m.box((-56, -24, -32, -26), 0, 0.35, CEDAR, (0.78, 0.62, 0.44), far=False)
+    m.walls((-30, -24, -14, -8), 3.2, 6.0, CURTAIN, tint=(0.7, 0.82, 0.9))
+    m.top((-31, -23, -15, -7), 6.0, PAINT, (0.3, 0.32, 0.35))
+    windsock(m, -10, -40)
+    m.ground((-16, 150, -24, -1), ASPHALT)
+    m.parking(-12, 60, -1.2, 5.0)
+    for k, col in enumerate((WHITE, (0.55, 0.1, 0.1), (0.2, 0.3, 0.5), (0.3, 0.32, 0.34))):
+        m.vehicle(-9.8 + 5.2 * k, -3.6, "car", col)
+    m.flag(64, -6, (0.1, 0.42, 0.5), 9)
+    m.trees_row(70, 150, -14, 6)
+    m.trees += [(-157, -3), (155, -40), (155, -88)]
+
+
+def regional_airport():
+    m, x, y = service("regional_airport", 72, 20, "g")
+    m.lawn((-x, x, y, 0))
+    runway(m, 250, -120, 15)
+    taxiway(m, (-250, 250, -96, -80))
+    for xx in (-238, 238):
+        taxiway(m, (xx - 8, xx + 8, -110, -80), "y")
+    # Aire de stationnement, postes nez vers l'aérogare.
+    m.ground((-130, 130, -78, -40), CONCRETE, APRON_TINT, -0.12)
+    stands(m, [-93, -31, 31, 93], -42, 28, 30)
+    terminal(m, (-115, 115, -36, -12), 11.0)
+    for k in range(9):
+        m.lamp(-120 + 30 * k, -40.5, 14)
+    control_tower(m, 165, -48, 26)
+    hangar(m, (190, 260, -76, -36), 14, facing=-1)
+    m.ground((190, 270, -80, -76), CONCRETE, APRON_TINT, -0.12)
+    # Parking, voie de dépose, bus.
+    m.ground((-282, -125, -34, -2), ASPHALT)
+    m.parking(-278, -130, -2, 5.0)
+    m.parking(-278, -130, -18, 5.0)
+    m.ground((-125, 125, -12, -1), ASPHALT)
+    m.vehicle(-60, -6, "bus", (0.12, 0.35, 0.6), "x")
+    for k, col in enumerate((WHITE, (0.6, 0.12, 0.1), (0.2, 0.3, 0.5), (0.85, 0.75, 0.2), (0.3, 0.32, 0.34))):
+        m.vehicle(-270 + 6 * k, -5.0, "car", col)
+    for k, col in enumerate(((0.1, 0.42, 0.5), WHITE, (0.04, 0.1, 0.24))):
+        m.flag(130 + 3 * k, -6, col, 12)
+    m.trees_row(-282, -130, -26, 10)
+    m.trees_row(140, 280, -8, 9)
+
+
+def international_airport():
+    m, x, y = service("international_airport", 110, 40, "g")
+    m.lawn((-x, x, y, 0))
+    runway(m, 400, -290, 22)
+    runway(m, 400, -215, 22)
+    taxiway(m, (-400, 400, -264, -242))
+    taxiway(m, (-400, 400, -189, -167))
+    for xx in (-385, 385):
+        taxiway(m, (xx - 11, xx + 11, -276, -167), "y")
+    for xx in (-200, 200):
+        taxiway(m, (xx - 11, xx + 11, -200, -150), "y")
+    # Aire de stationnement : huit postes au contact.
+    m.ground((-320, 320, -168, -60), CONCRETE, APRON_TINT, -0.12)
+    xs = [-262, -187, -112, -37, 37, 112, 187, 262]
+    stands(m, xs, -70, 62, 62)
+    terminal(m, (-330, 330, -58, -14), 18.0, roof_rise=4.0)
+    for xx in xs:
+        jet_bridge(m, xx + 4.6, -58, -74.5)
+    for k in range(13):
+        m.lamp(-300 + 50 * k, -66, 18)
+    control_tower(m, 372, -120, 48, 4.2)
+    # Fret et maintenance : deux hangars.
+    hangar(m, (-432, -350, -150, -70), 22, facing=-1)
+    m.ground((-436, -340, -168, -150), CONCRETE, APRON_TINT, -0.12)
+    hangar(m, (-432, -350, -60, -10), 16, facing=1)
+    # Silo à voitures, voie de dépose surélevée.
+    p = (340, 432, -54, -8)
+    for k in range(4):
+        m.box((p[0], p[1], p[2], p[3]), 3.2 * k, 3.2 * k + 0.45, CONCRETE, (0.84, 0.84, 0.82))
+        m.walls((p[0] + 0.1, p[1] - 0.1, p[2] + 0.1, p[3] - 0.1), 3.2 * k + 0.45, 3.2 * k + 1.5, CONCRETE, tint=(0.78, 0.78, 0.76), far=False)
+    m.box((p[0], p[1], p[2], p[3]), 12.8, 13.25, CONCRETE, (0.84, 0.84, 0.82))
+    m.ground((-330, 330, -14, -1), ASPHALT)
+    m.box((-300, 300, -14, -8), 6.0, 6.8, CONCRETE, (0.88, 0.88, 0.86), bottom=True)
+    for k in range(11):
+        m.cyl(-300 + 60 * k, -11, 0.6, 0, 6.0, CONCRETE, (0.84, 0.84, 0.82), 8)
+    m.vehicle(-120, -4, "bus", (0.12, 0.35, 0.6), "x")
+    m.vehicle(80, -4, "bus", (0.85, 0.4, 0.1), "x")
+    for k, col in enumerate(((0.1, 0.42, 0.5), WHITE, (0.04, 0.1, 0.24), WHITE, (0.1, 0.42, 0.5))):
+        m.flag(-20 + 10 * k, -3, col, 16)
+    m.trees_row(-330, -120, -3, 12)
+    m.trees_row(120, 330, -3, 12)
+
+
 # ---------------------------------------------------------- catalogue
 
 BUILDERS = [
@@ -2087,6 +2314,7 @@ BUILDERS = [
     road_maintenance, park_maintenance,
     small_park, city_park, playground, dog_park, skate_park, sports_park,
     ferry_port, marina, ferry_pier_props,
+    airfield, regional_airport, international_airport,
 ]
 
 

@@ -374,6 +374,9 @@ pub enum SimEvent {
     ShipsChanged {
         port: u32,
     },
+    FlightsChanged {
+        airport: u32,
+    },
 }
 
 /// Réseau de voies visé : trains ou métro.
@@ -538,6 +541,8 @@ pub struct World {
     water_key: u32,
     ports: Vec<crate::ferry::Dock>,
     seaways: crate::ferry::Seaways,
+    /// Vols des aéroports vers l'extérieur (règles 21 et plus).
+    airways: crate::air::Airways,
     /// Voies de métro (règles 19 et plus).
     metro: crate::rail::RailNetwork,
 }
@@ -592,7 +597,10 @@ pub struct World {
 /// 20. Bateaux : ports de voyageurs, embarcadères, lignes de ferry sur
 ///     l'eau navigable, navires vers l'extérieur ; marinas (loyers,
 ///     visiteurs, valeur foncière).
-pub const RULES: u32 = 20;
+/// 21. Avions : aérodromes et aéroports (pistes le long de la rue), zones
+///     d'approche qui limitent la hauteur des bâtiments neufs, bruit des
+///     pistes, vols vers l'extérieur (voyageurs, visiteurs).
+pub const RULES: u32 = 21;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -646,6 +654,9 @@ pub const METRO_RULES: u32 = 19;
 /// Première version des règles où les bateaux (ports, ferries, marinas)
 /// comptent.
 pub const FERRY_RULES: u32 = 20;
+
+/// Première version des règles où les avions (aéroports, vols) comptent.
+pub const AIR_RULES: u32 = 21;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -741,6 +752,7 @@ impl World {
             water_key: 0,
             ports: Vec::new(),
             seaways: crate::ferry::Seaways::default(),
+            airways: crate::air::Airways::default(),
             metro: crate::rail::RailNetwork::default(),
         }
     }
@@ -934,6 +946,7 @@ impl World {
         let (taxi_fares_cents, coach_fares_cents, taxi_upkeep_cents) = if self.taxis_on() { self.taxi_month_cents() } else { (0, 0, 0) };
         let (train_fares_cents, rail_upkeep_cents) = if self.rails_on() { self.rail_month_cents() } else { (0, 0) };
         let (ferry_fares_cents, marina_income_cents, ferry_upkeep_cents) = if self.ferries_on() { self.ferry_month_cents() } else { (0, 0, 0) };
+        let (air_fares_cents, air_upkeep_cents) = if self.air_on() { self.air_month_cents() } else { (0, 0) };
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -950,12 +963,14 @@ impl World {
                 + rail_upkeep_cents
                 + if self.trams_on() { self.tram_upkeep_cents() } else { 0 }
                 + if self.metro_on() { crate::metro::track_upkeep_cents(&self.metro) + self.transit.metro_upkeep_cents() } else { 0 }
-                + ferry_upkeep_cents,
+                + ferry_upkeep_cents
+                + air_upkeep_cents,
             taxi_fares_cents,
             coach_fares_cents,
             train_fares_cents,
             ferry_fares_cents,
             marina_income_cents,
+            air_fares_cents,
         }
     }
 
@@ -1166,6 +1181,10 @@ impl World {
             let water = self.water_map.get_or_init(|| self.build_water_map());
             self.seaways.refresh(water, key, &ports);
         }
+        if self.air_on() {
+            let airports = self.airports();
+            self.airways.refresh(&airports);
+        }
 
         let land_value_budget = self.config.land_value_budget_per_tick;
         // Marinas (règles 20 et plus) : plus de valeur autour d'elles.
@@ -1227,7 +1246,8 @@ impl World {
             let visitors: u32 = self.coach_flows().iter().map(|f| f.visitors).sum::<u32>()
                 + self.train_flows().iter().map(|f| f.visitors).sum::<u32>()
                 + self.ship_flows().iter().map(|f| f.visitors).sum::<u32>()
-                + self.marina_visitors();
+                + self.marina_visitors()
+                + self.flight_flows().iter().map(|f| f.visitors).sum::<u32>();
             let bonus = crate::coach::Coaches::visitor_bonus_permille(visitors, self.census.population);
             demand.commercial = (demand.commercial + Fixed::from_permille(bonus as u16)).clamp01();
         }
@@ -1308,7 +1328,7 @@ impl World {
                 Command::DevelopService { kind } => {
                     // Sans arbre (démo, règles 13 et avant), tout est permis :
                     // rien à acheter.
-                    if kind.on_water() && !self.ferries_on() {
+                    if (kind.on_water() && !self.ferries_on()) || (kind.is_airport() && !self.air_on()) {
                         self.events.push(SimEvent::CommandRejected { error: CommandError::Service(crate::service::ServiceError::Unavailable) });
                     } else if self.development_on() {
                         match self.progression.develop(kind) {
@@ -1367,6 +1387,7 @@ impl World {
                 Command::RemoveMetro { at } => self.remove_track(Net::Metro, at),
                 Command::BuildFerryPier { at } => self.build_ferry_pier(at),
                 Command::SetShips { port, departures, fare_cents } => self.set_ships(port, departures, fare_cents),
+                Command::SetFlights { airport, departures, fare_cents } => self.set_flights(airport, departures, fare_cents),
                 Command::SetTaxiFare { km_cents } => {
                     if self.taxis_on() {
                         self.transit.set_taxi_km_cents(km_cents);
@@ -1803,6 +1824,7 @@ impl World {
             Command::BuildRail { .. } | Command::RemoveRail { .. } | Command::SetTrains { .. } => Feature::Railways.milestone(),
             Command::BuildMetro { .. } | Command::RemoveMetro { .. } => Feature::Metro.milestone(),
             Command::BuildFerryPier { .. } | Command::SetShips { .. } => Feature::Ferries.milestone(),
+            Command::SetFlights { .. } => Feature::Flights.milestone(),
             _ => 0,
         };
         (!self.progression.reached(needed)).then_some(needed)
@@ -2155,6 +2177,78 @@ impl World {
             + self.seaways.upkeep_cents()
             + marinas * crate::ferry::MARINA_UPKEEP_CENTS;
         (fares, marinas * i64::from(crate::ferry::MARINA_BERTHS) * crate::ferry::BERTH_FEE_CENTS, upkeep)
+    }
+
+    // ------------------------------------------------------------ avions
+
+    /// Les avions comptent-ils (règles [`AIR_RULES`] et plus) ?
+    #[must_use]
+    pub fn air_on(&self) -> bool {
+        self.rules >= AIR_RULES
+    }
+
+    /// Aéroports (identifiant, taille), dans l'ordre des services.
+    #[must_use]
+    pub fn airports(&self) -> Vec<(u32, crate::air::AirportClass)> {
+        if !self.air_on() {
+            return Vec::new();
+        }
+        self.services.iter().filter_map(|s| crate::air::AirportClass::of(s.kind).map(|c| (s.id, c))).collect()
+    }
+
+    /// Vols vers l'extérieur (règles 21 et plus).
+    #[must_use]
+    pub fn airways(&self) -> Option<&crate::air::Airways> {
+        self.air_on().then_some(&self.airways)
+    }
+
+    /// Voyageurs par jour des vols des aéroports.
+    #[must_use]
+    pub fn flight_flows(&self) -> Vec<crate::air::FlightFlow> {
+        if !self.air_on() {
+            return Vec::new();
+        }
+        self.airways.flows(self.census.population, self.census.commercial_jobs)
+    }
+
+    /// Zones d'approche de tous les aéroports.
+    #[must_use]
+    pub fn approach_zones(&self) -> Vec<crate::air::ApproachZone> {
+        if !self.air_on() {
+            return Vec::new();
+        }
+        self.services.iter().filter_map(|s| crate::air::AirportClass::of(s.kind).map(|c| crate::air::approach_zones(c, &s.plot))).flatten().collect()
+    }
+
+    /// Limite de hauteur des bâtiments neufs sur une tuile.
+    #[must_use]
+    pub fn height_cap(&self, tile: TileId) -> Option<crate::air::HeightCap> {
+        let zones = self.approach_zones();
+        let (x, y) = self.zoning.grid().xy(tile)?;
+        let size = self.config.tile_size_m;
+        crate::air::height_cap(&zones, Point::new(crate::tile_center_in(x as i32, size), crate::tile_center_in(y as i32, size)))
+    }
+
+    fn set_flights(&mut self, airport: u32, departures: u8, fare_cents: u16) {
+        if !self.air_on() {
+            return self.reject_transit(crate::transit::TransitError::Unavailable);
+        }
+        let Some(class) = self.services.iter().find(|s| s.id == airport).and_then(|s| crate::air::AirportClass::of(s.kind)) else {
+            return self.reject_transit(crate::transit::TransitError::UnknownStation);
+        };
+        self.airways.set(class, crate::air::FlightSettings { airport, departures, fare_cents });
+        self.events.push(SimEvent::FlightsChanged { airport });
+    }
+
+    /// Avions pour un mois (centimes) : billets ; entretien des aéroports et
+    /// des avions en service.
+    fn air_month_cents(&self) -> (i64, i64) {
+        let days = self.config.days_per_month as i64;
+        let airports = self.airports();
+        let fare = |id: u32| airports.iter().find(|a| a.0 == id).map_or(0, |&(id, class)| i64::from(self.airways.settings(id, class).fare_cents));
+        let fares = self.flight_flows().iter().map(|f| i64::from(f.outbound + f.visitors) * days * fare(f.airport)).sum();
+        let upkeep = airports.iter().map(|(_, c)| c.spec().upkeep_cents).sum::<i64>() + self.airways.upkeep_cents();
+        (fares, upkeep)
     }
 
     // ------------------------------------------------------------ train
@@ -2953,6 +3047,9 @@ impl World {
                 let port = self.ports.remove(k);
                 self.transit.remove_stop(port.stop);
             }
+            if kind.is_airport() {
+                self.airways.forget(service.id);
+            }
             self.refresh_service_tiles();
             self.events.push(SimEvent::ServiceRemoved { kind });
         }
@@ -3415,6 +3512,9 @@ impl World {
         }
         let threshold = self.config.growth_threshold;
         let span = Fixed::ONE - threshold;
+        // Zones d'approche (règles 21 et plus) : des bâtiments plus bas.
+        let zones = self.approach_zones();
+        let tile_m = self.config.tile_size_m;
 
         for zone in ZoneType::DEVELOPABLE {
             let Some(zone_index) = zone.developable_index() else {
@@ -3457,7 +3557,15 @@ impl World {
                 }
 
                 let land_value = self.land_value.get(tile);
-                let capacity = capacity_for(kind, land_value);
+                let mut capacity = capacity_for(kind, land_value);
+                if !zones.is_empty() {
+                    let cap = self.zoning.grid().xy(tile).and_then(|(x, y)| {
+                        crate::air::height_cap(&zones, Point::new(crate::tile_center_in(x as i32, tile_m), crate::tile_center_in(y as i32, tile_m)))
+                    });
+                    if let Some(cap) = cap {
+                        capacity = capacity.min(cap.max_capacity(kind));
+                    }
+                }
                 let spawned_id = if self.config.building_construction {
                     self.buildings.spawn_construction(tile, kind, capacity, self.tick)
                 } else {
@@ -5859,5 +5967,120 @@ mod tests {
             !crate::progression::unlocks_under(ServiceKind::FerryPort.milestone(), FERRY_RULES - 1).features.contains(&crate::progression::Feature::Ferries)
         );
         assert!(!crate::progression::unlocks_under(ServiceKind::Marina.milestone(), FERRY_RULES - 1).services.contains(&ServiceKind::Marina));
+    }
+
+    /// Une plaine de 300 × 120 tuiles, une rue d'ouest en est (y = 40) et
+    /// une rue dans l'axe de la future piste, à l'est (y = 56).
+    fn airport_town(rules: u32) -> World {
+        let mut config = SimConfig {
+            road_construction: false,
+            building_construction: false,
+            power_required: false,
+            water_required: false,
+            police_required: false,
+            fire_required: false,
+            education_required: false,
+            health_required: false,
+            garbage_required: false,
+            ..SimConfig::default()
+        };
+        config.budget.start_funds_cents = 500_000_000;
+        let mut world = World::new(config, 11, Terrain::at_altitude(300, 120, 300));
+        world.set_rules(rules);
+        let street = crate::road::RoadSpec::TWO_WAY;
+        world.queue(Command::BuildRoad { from: tile_point(1, 40), to: tile_point(298, 40), spec: street });
+        world.queue(Command::BuildRoad { from: tile_point(196, 56), to: tile_point(298, 56), spec: street });
+        world.tick();
+        world
+    }
+
+    #[test]
+    fn airports_fly_out_cap_heights_and_make_noise() {
+        use crate::air::{AirportClass, AirwayState, HeightCap};
+        let mut town = airport_town(RULES);
+        let funds = town.treasury().funds_cents;
+        assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::RegionalAirport, at: tile_point(120, 48) }).is_empty());
+        assert_eq!(town.treasury().funds_cents, funds - ServiceKind::RegionalAirport.cost_cents());
+        let airport = town.services()[0];
+        assert_eq!(town.airports(), [(airport.id, AirportClass::Regional)]);
+        // La piste suit la rue ; les zones d'approche la prolongent.
+        let runway = crate::air::runways(AirportClass::Regional, &airport.plot)[0];
+        assert_eq!(runway.a.y, runway.b.y);
+        let ry = runway.a.y.floor_to_int() / 8;
+        let width = town.zoning().width();
+        let tile = |x: u32, y: i32| TileId::new(y as u32 * width + x);
+        let east = (runway.b.x.floor_to_int() / 8) as u32;
+        assert_eq!(town.height_cap(tile(east + 10, ry)), Some(HeightCap::Low));
+        assert_eq!(town.height_cap(tile(east + 80, ry)), Some(HeightCap::Mid));
+        assert_eq!(town.height_cap(tile(120, 20)), None);
+        // Les vols partent et ramènent des visiteurs.
+        town.tick();
+        let status = *town.airways().unwrap().status_of(airport.id).unwrap();
+        assert_eq!((status.state, status.departures), (AirwayState::Running, 2));
+        assert!(rejects(&mut town, Command::SetFlights { airport: airport.id, departures: 0, fare_cents: 5_000 }).is_empty());
+        town.tick();
+        assert_eq!(town.airways().unwrap().status_of(airport.id).unwrap().state, AirwayState::Off);
+        assert!(rejects(&mut town, Command::SetFlights { airport: airport.id, departures: 3, fare_cents: 9_000 }).is_empty());
+        assert_eq!(
+            rejects(&mut town, Command::SetFlights { airport: 999, departures: 1, fare_cents: 0 }),
+            [CommandError::Transit(crate::transit::TransitError::UnknownStation)]
+        );
+        // Entretien : l'aéroport et ses avions.
+        let estimate = town.budget_estimate();
+        assert!(estimate.transit_upkeep_cents >= AirportClass::Regional.spec().upkeep_cents + 6 * AirportClass::Regional.spec().plane_upkeep_cents);
+        // Des maisons poussent dans l'axe : basses près de la piste.
+        town.queue(Command::ZoneRect { rect: Rect::new(196, 53, 298, 59), zone: ZoneType::Residential });
+        town.queue(Command::ZoneRect { rect: Rect::new(200, 34, 290, 39), zone: ZoneType::Industrial });
+        town.queue(Command::ZoneRect { rect: Rect::new(200, 41, 290, 46), zone: ZoneType::Commercial });
+        for _ in 0..3_000 {
+            town.tick();
+        }
+        let capped: Vec<_> = town.buildings().iter().filter_map(|(_, b)| town.height_cap(b.tile).map(|c| (b.capacity, c))).collect();
+        let all: Vec<_> = town.buildings().iter().map(|(_, b)| (b.tile.raw() % width, b.tile.raw() / width, b.capacity)).collect();
+        assert!(!capped.is_empty(), "{all:?} ry {ry} east {east}");
+        assert!(capped.iter().all(|(capacity, cap)| *capacity <= cap.max_capacity(BuildingKind::Household)), "{capped:?}");
+        assert!(town.flight_flows().iter().map(|f| f.visitors).sum::<u32>() > 0);
+        assert!(town.budget_estimate().air_fares_cents > 0);
+        // Bruit : fort sur la piste, nul loin d'elle.
+        let noise = |town: &World, x: u32, y: i32| town.overlay_cell(Overlay::Noise, tile(x, y)).unwrap_or(Fixed::ZERO);
+        assert!(noise(&town, 120, ry) > Fixed::HALF);
+        assert_eq!(noise(&town, 40, 110), Fixed::ZERO);
+        // Démoli : plus de vols ni de zones.
+        town.queue(Command::RemoveService { id: airport.id });
+        town.tick();
+        assert!(town.airports().is_empty() && town.approach_zones().is_empty() && town.flight_flows().is_empty());
+    }
+
+    #[test]
+    fn airports_wait_for_rules_21_and_old_games_replay() {
+        let mut old = airport_town(AIR_RULES - 1);
+        for kind in [ServiceKind::Airfield, ServiceKind::RegionalAirport, ServiceKind::InternationalAirport] {
+            assert_eq!(rejects(&mut old, Command::BuildService { kind, at: tile_point(120, 48) }), [CommandError::Service(ServiceError::Unavailable)]);
+        }
+        assert_eq!(
+            rejects(&mut old, Command::SetFlights { airport: 0, departures: 1, fare_cents: 0 }),
+            [CommandError::Transit(crate::transit::TransitError::Unavailable)]
+        );
+        assert!(old.airways().is_none() && old.airports().is_empty() && old.flight_flows().is_empty());
+        let unlocks = crate::progression::unlocks_under(ServiceKind::Airfield.milestone(), AIR_RULES - 1);
+        assert!(!unlocks.features.contains(&crate::progression::Feature::Flights) && !unlocks.services.contains(&ServiceKind::Airfield));
+        // Une partie aux règles 20 se rejoue à l'identique.
+        let run = || {
+            let mut w = airport_town(AIR_RULES - 1);
+            w.queue(Command::ZoneRect { rect: Rect::new(30, 41, 80, 46), zone: ZoneType::Residential });
+            for _ in 0..300 {
+                w.tick();
+            }
+            (w.buildings().live_count(), w.treasury().funds_cents, w.census().population)
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn every_airport_fits_on_a_long_street() {
+        for kind in [ServiceKind::Airfield, ServiceKind::RegionalAirport, ServiceKind::InternationalAirport] {
+            let town = airport_town(RULES);
+            assert!(town.plan_service(kind, tile_point(80, 48)).is_ok(), "{kind:?}");
+        }
     }
 }

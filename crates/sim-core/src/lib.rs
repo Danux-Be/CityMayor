@@ -45,6 +45,7 @@
 //! - pas de sérialisation (l'état est déjà 100 % POD, un `serde` binaire
 //!   viendra en crate dédiée pour éviter d'alourdir le cœur).
 
+pub mod air;
 pub mod alerts;
 pub mod building;
 pub mod climate;
@@ -128,9 +129,9 @@ pub use transit::{BusStop, LineSettings, LineState, Transit, TransitError, Trans
 pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
 pub use world::{
-    DEVELOPMENT_RULES, EDUCATION_RULES, FERRY_RULES, FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, METRO_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES,
-    PROGRESSION_RULES, RAIL_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES,
-    World,
+    AIR_RULES, DEVELOPMENT_RULES, EDUCATION_RULES, FERRY_RULES, FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, METRO_RULES, POLICE_RULES, POLLUTION_RULES,
+    POWER_RULES, PROGRESSION_RULES, RAIL_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport,
+    WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};

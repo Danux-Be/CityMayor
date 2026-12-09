@@ -10,7 +10,8 @@
 //!   centrales à charbon (moitié moins dans les cases voisines), et se
 //!   résorbe lentement ailleurs.
 //! - **Bruit** : la charge des routes proches et les usines voisines ; moitié
-//!   moins en forêt (peinture « sol de forêt ») ou près d'un parc.
+//!   moins en forêt (peinture « sol de forêt ») ou près d'un parc. Les
+//!   pistes d'aéroport (`crate::air`) s'y ajoutent, sans atténuation.
 //!
 //! L'air et le sol sont tenus par cases de [`CELL_TILES`] × [`CELL_TILES`]
 //! tuiles, en millièmes (0 à 1 000). Tout est en entiers, et le vent est
@@ -107,6 +108,9 @@ pub struct Pollution {
     ground: Vec<u16>,
     /// Cases avec un parc (ou voisines) : air filtré, bruit atténué.
     quiet: Vec<bool>,
+    /// Bruit des pistes d'aéroport (millièmes, règles 21 et plus : sans
+    /// aéroport, tout à zéro).
+    aircraft: Vec<u16>,
     /// Exposition moyenne des habitants, `[0, 1]`.
     pub exposure: Fixed,
     /// Habitants exposés à plus de la moitié de la pleine échelle.
@@ -182,8 +186,10 @@ impl Pollution {
         let noise = (road + industry).clamp01();
         let tile = traffic.tile_at(x, y);
         let forest = tile.and_then(|t| paint.get(t)).is_some_and(|s| *s == Some(Surface::ForestFloor));
-        let quiet = self.cell(x, y).is_some_and(|c| self.quiet[c]);
-        if forest || quiet { noise.mul(Fixed::HALF) } else { noise }
+        let cell = self.cell(x, y);
+        let quiet = cell.is_some_and(|c| self.quiet[c]);
+        let aircraft = cell.and_then(|c| self.aircraft.get(c)).map_or(Fixed::ZERO, |a| Self::per_mille(u32::from(*a)));
+        (if forest || quiet { noise.mul(Fixed::HALF) } else { noise } + aircraft).clamp01()
     }
 
     /// Refait le bilan : l'air à chaque fois, le sol au changement de mois.
@@ -195,6 +201,7 @@ impl Pollution {
             self.air = vec![0; n];
             self.ground = vec![0; n];
             self.quiet = vec![false; n];
+            self.aircraft = vec![0; n];
         }
         let width = input.tiles.0;
         let tile_xy = |tile: TileId| (tile.raw() % width, tile.raw() / width);
@@ -228,6 +235,25 @@ impl Pollution {
                     if let Some(c) = self.cell_index(cx + dx, cy + dy) {
                         self.quiet[c] = true;
                     }
+                }
+            }
+        }
+
+        // --- bruit des pistes : au centre de chaque case.
+        self.aircraft.fill(0);
+        let cell_m = (CELL_TILES as i32) * input.tile_size_m;
+        for s in input.services {
+            let Some(class) = crate::air::AirportClass::of(s.kind) else { continue };
+            let spec = class.spec();
+            let reach = (spec.half_length_m + spec.noise_along_m + s.plot.half_depth.ceil_to_int()) / cell_m + 1;
+            let (x, y) = service_xy(s);
+            let (cx, cy) = ((x / CELL_TILES) as i32, (y / CELL_TILES) as i32);
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    let Some(c) = self.cell_index(cx + dx, cy + dy) else { continue };
+                    let center = |k: i32| Fixed::from_int(k * cell_m + cell_m / 2);
+                    let n = crate::air::noise_permille(class, &s.plot, crate::road::Point::new(center(cx + dx), center(cy + dy)));
+                    self.aircraft[c] = (u32::from(self.aircraft[c]) + n).min(FULL) as u16;
                 }
             }
         }
