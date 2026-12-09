@@ -63,9 +63,9 @@ const NOON: Mood = Mood {
     horizon: [0.72, 0.80, 0.88],
     zenith: [0.30, 0.50, 0.80],
     light: [1.0, 0.96, 0.88],
-    lux: 9_600.0,
+    lux: 10_400.0,
     ambient: [0.72, 0.80, 0.88],
-    ambient_brightness: 950.0,
+    ambient_brightness: 820.0,
 };
 const GOLDEN: Mood = Mood {
     horizon: [0.95, 0.78, 0.60],
