@@ -2442,7 +2442,8 @@ const fn problem_look(problem: sim_core::Problem) -> (usize, usize) {
         Problem::Crime => (0, 0),
         Problem::Burning => (1, 0),
         Problem::NoSchool => (3, 0),
-        Problem::Pollution => (14, 0),
+        // Arbre jauni : pas le cône de chantier, qui se lit « travaux ».
+        Problem::Pollution => (13, 1),
     }
 }
 
@@ -2486,12 +2487,26 @@ fn problem_icons(
             let (icon, _) = problem_look(problem);
             let (u0, v0) = ((icon % 4) as f32 / 4.0 + 0.004, (3 - icon / 4) as f32 / 4.0 + 0.004);
             let (u1, v1) = (u0 + 0.242, v0 + 0.242);
+            // Pastille ronde (le carré plein masquait trop les façades).
             let h = ICON_SIZE_M / 2.0;
+            let (cu, cv, ru, rv) = ((u0 + u1) * 0.5, (v0 + v1) * 0.5, (u1 - u0) * 0.5, (v1 - v0) * 0.5);
+            let n = 20;
+            let mut positions = vec![[0.0, 0.0, 0.0]];
+            let mut uvs = vec![[cu, cv]];
+            let mut indices = Vec::new();
+            for k in 0..n {
+                let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                let (c, s) = (a.cos(), a.sin());
+                positions.push([h * c, h * s, 0.0]);
+                // Image : v croît vers le bas.
+                uvs.push([cu + ru * c, cv - rv * s]);
+                indices.extend([0, 1 + k, 1 + (k + 1) % n]);
+            }
             let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0], [-h, h, 0.0]]);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
-            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[u0, v1], [u1, v1], [u1, v0], [u0, v0]]);
-            mesh.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; positions.len()]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+            mesh.insert_indices(bevy::mesh::Indices::U32(indices));
             state.meshes.push(meshes.add(mesh));
         }
     }
@@ -2554,6 +2569,9 @@ fn problem_icons(
         }
         let d = eye - transform.translation;
         transform.rotation = Quat::from_rotation_y(d.x.atan2(d.z));
+        // Taille apparente à peu près constante : discrète de près, encore
+        // lisible de loin.
+        transform.scale = Vec3::splat((d.length() / 260.0).clamp(0.5, 2.6));
     }
 }
 
