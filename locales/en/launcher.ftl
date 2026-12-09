@@ -63,6 +63,7 @@ launcher-detail-pedestrians = People on the sidewalks
 launcher-detail-up-to = up to { $value }
 launcher-display = Display
 launcher-world = World
+launcher-sound = Sound
 
 ## Graphics test
 

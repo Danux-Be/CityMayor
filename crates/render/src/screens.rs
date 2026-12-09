@@ -27,7 +27,7 @@ use sim_core::{MapType, SaveGame};
 use crate::hud::{self, HudFont};
 use crate::map_preview::{self, MapPreview, MapStats};
 use crate::progress::Stage;
-use crate::session::{self, Session, Settings, UI_SCALES};
+use crate::session::{self, Session, Settings, UI_SCALES, VOLUME_STEPS};
 use crate::viewer::{Graphics, Sim, Texts};
 use bevy::render::renderer::RenderAdapterInfo;
 
@@ -182,6 +182,8 @@ enum MenuAction {
     Info,
     CycleUiScale,
     CycleLanguage,
+    CycleMusic,
+    CycleAmbience,
     Resume,
     Save,
     MainMenu,
@@ -691,6 +693,8 @@ fn rebuild_page(
                 (t("settings-day-night"), on_off(s.day_night), MenuAction::ToggleDayNight),
                 (t("settings-ui-scale"), texts.format("settings-percent", &[("value", Arg::from(s.ui_scale_percent))]), MenuAction::CycleUiScale),
                 (t("settings-language"), t(&format!("language-{}", s.language)), MenuAction::CycleLanguage),
+                (t("settings-music"), texts.format("settings-percent", &[("value", Arg::from(s.music_percent))]), MenuAction::CycleMusic),
+                (t("settings-ambience"), texts.format("settings-percent", &[("value", Arg::from(s.ambience_percent))]), MenuAction::CycleAmbience),
                 (t("settings-gpu"), gpu, MenuAction::Info),
             ];
             for (label, value, action) in rows {
@@ -931,6 +935,8 @@ fn menu_clicks(
             settings.0.quality = all[(i + 1) % all.len()];
         }
         MenuAction::Info => {}
+        MenuAction::CycleMusic => settings.0.music_percent = next_volume(settings.0.music_percent),
+        MenuAction::CycleAmbience => settings.0.ambience_percent = next_volume(settings.0.ambience_percent),
         MenuAction::CycleUiScale => {
             let i = UI_SCALES.iter().position(|v| *v == settings.0.ui_scale_percent).unwrap_or(1);
             settings.0.ui_scale_percent = UI_SCALES[(i + 1) % UI_SCALES.len()];
@@ -1206,6 +1212,12 @@ fn cleanup_game(
     commands.insert_resource(hud::Tools::default());
     commands.insert_resource(hud::Feed::default());
     crate::viewer::reset_game_resources(&mut commands);
+}
+
+/// Volume suivant (cycle 0 → 25 → … → 100 → 0).
+fn next_volume(v: u8) -> u8 {
+    let i = VOLUME_STEPS.iter().position(|s| *s >= v).unwrap_or(0);
+    if VOLUME_STEPS[i] == v { VOLUME_STEPS[(i + 1) % VOLUME_STEPS.len()] } else { VOLUME_STEPS[i] }
 }
 
 #[cfg(test)]

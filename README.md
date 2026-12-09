@@ -35,6 +35,7 @@
 | 🚋 **Transport** | Buses, taxis, coaches, trams, trains, metro, ferries, cruise ships, marinas and airports |
 | 📦 **Freight** | Factories ship goods by truck, freight train, cargo ship and air cargo |
 | 🌦 **Life** | Pedestrians and traffic on their way somewhere, day and night, four seasons |
+| 🎵 **Sound** | Original music and ambient sounds that follow the camera: streets, birds, crickets, water, wind |
 
 ## Shape the land
 
@@ -106,6 +107,13 @@ night, windows and streetlights come on.
 </p>
 <p align="center"><img src="docs/media/winter.jpg" alt="People in winter coats crossing a snowy street" width="80%"></p>
 
+## Listen to the city
+
+An original soundtrack plays while you build. Around it, the city sounds
+the way it looks: traffic in the busy streets, birdsong over the parks by
+day, crickets at night, water by the river, wind when you fly high above
+it. Press **M** to mute.
+
 ## Ready to play in one click
 
 The launcher finds your graphics card and picks the right settings. It
@@ -143,6 +151,7 @@ by the same process but has been tested less.
 | Tilt | | T G |
 | Zoom | Wheel | R F |
 | Pause | | Space |
+| Mute | | M |
 | Undo | | Ctrl + Z |
 | Cancel a tool | | Esc |
 | Screenshot | | F12 |
@@ -170,5 +179,6 @@ Architecture and development notes: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 Code under the MIT or Apache-2.0 licence. Textures, people and building
 props are CC0 (Poly Haven, Poly Pizza, MakeHuman). Vehicles are adapted
 from models by comrade1280 under CC BY 4.0. Details are in the
-`CREDITS.md` files under `crates/render/assets/`. The trailer music is
-original.
+`CREDITS.md` files under `crates/render/assets/`. The music, ambient
+sounds and trailer music are original, synthesized by the scripts in
+`tools/`.
