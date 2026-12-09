@@ -119,10 +119,13 @@ pub enum Feature {
     Railways,
     /// Voies et lignes de métro (règles 19 et plus), avec la station.
     Metro,
+    /// Embarcadères, lignes de ferry et navires (règles 20 et plus), avec
+    /// le port de voyageurs.
+    Ferries,
 }
 
 impl Feature {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Land,
         Self::Taxes,
         Self::Roundabouts,
@@ -134,6 +137,7 @@ impl Feature {
         Self::TramLines,
         Self::Railways,
         Self::Metro,
+        Self::Ferries,
     ];
 
     /// Palier qui la débloque.
@@ -149,6 +153,7 @@ impl Feature {
             Self::TramLines => ServiceKind::TramDepot.milestone(),
             Self::Railways => ServiceKind::TrainStation.milestone(),
             Self::Metro => ServiceKind::SubwayStation.milestone(),
+            Self::Ferries => ServiceKind::FerryPort.milestone(),
             Self::Dams => 6,
         }
     }
@@ -167,6 +172,7 @@ impl Feature {
             Self::TramLines => "feature-tram-lines",
             Self::Railways => "feature-railways",
             Self::Metro => "feature-metro",
+            Self::Ferries => "feature-ferries",
         }
     }
 }
@@ -209,8 +215,8 @@ impl ServiceKind {
             Self::DogPark | Self::CityPark | Self::BusDepot | Self::BusStation | Self::TaxiDepot => 4,
             Self::PostOffice | Self::RadioMast | Self::RecyclingCenter | Self::WastewaterPlant | Self::RoadMaintenance | Self::ParkMaintenance => 5,
             Self::Hospital | Self::Crematorium | Self::BatteryStorage | Self::SolarStation => 6,
-            Self::FireStation | Self::FirewatchTower | Self::WelfareOffice | Self::SkatePark => 7,
-            Self::College | Self::GasPlant | Self::IncinerationPlant => 8,
+            Self::FireStation | Self::FirewatchTower | Self::WelfareOffice | Self::SkatePark | Self::Marina => 7,
+            Self::College | Self::GasPlant | Self::IncinerationPlant | Self::FerryPort => 8,
             Self::CityHall | Self::PostSorting | Self::ParkingHall => 9,
             Self::PoliceHeadquarters | Self::SportsPark | Self::TramDepot | Self::EmergencyShelter => 10,
             Self::University | Self::CoalPlant | Self::GeothermalPlant | Self::AutomatedParking => 11,
@@ -298,6 +304,8 @@ impl ServiceKind {
             Self::SkatePark => n(2),
             Self::ParkMaintenance => n(1),
             Self::SportsPark => after(4, Self::CityPark),
+            Self::FerryPort => n(2),
+            Self::Marina => n(1),
         }
     }
 
@@ -445,6 +453,10 @@ pub fn unlocks_under(milestone: u8, rules: u32) -> Unlocks {
     }
     if rules < crate::METRO_RULES {
         u.features.retain(|f| *f != Feature::Metro);
+    }
+    if rules < crate::FERRY_RULES {
+        u.features.retain(|f| *f != Feature::Ferries);
+        u.services.retain(|k| !k.on_water());
     }
     u
 }
@@ -684,7 +696,7 @@ mod tests {
     #[test]
     fn the_tree_fits_the_milestones() {
         let nodes: Vec<_> = ServiceKind::ALL.iter().copied().filter(|k| k.node().is_some()).collect();
-        assert_eq!(nodes.len(), 34);
+        assert_eq!(nodes.len(), 36);
         let total: u32 = nodes.iter().map(|k| k.node().unwrap().cost).sum();
         // Presque tout à la fin, mais pas tôt.
         assert!(total <= points_until(20) && total + 10 >= points_until(20), "{total} pour {}", points_until(20));

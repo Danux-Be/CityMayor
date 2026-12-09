@@ -577,6 +577,7 @@ mod tests {
             sim_core::TRAM_RULES - 1,
             sim_core::RAIL_RULES - 1,
             sim_core::METRO_RULES - 1,
+            sim_core::FERRY_RULES - 1,
             sim_core::RULES,
         ] {
             let mut world = scenario_with_rules("demo", rules).unwrap();
@@ -599,7 +600,8 @@ mod tests {
                 + 2 * usize::from(rules >= sim_core::TAXI_RULES)
                 + usize::from(rules >= sim_core::TRAM_RULES)
                 + 2 * usize::from(rules >= sim_core::RAIL_RULES)
-                + 3 * usize::from(rules >= sim_core::METRO_RULES);
+                + 3 * usize::from(rules >= sim_core::METRO_RULES)
+                + 2 * usize::from(rules >= sim_core::FERRY_RULES);
             assert_eq!(loaded.world.services().len(), expected, "règles {rules}");
         }
     }

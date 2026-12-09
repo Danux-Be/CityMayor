@@ -921,7 +921,7 @@ pub(crate) const BENCH_HALF_M: f32 = 0.9;
 /// Pavé orienté : centre, axe horizontal `x` (unitaire), demi-tailles le
 /// long de `x`, en hauteur et en travers.
 #[allow(clippy::too_many_arguments)]
-fn slab(mesh: &mut UrbanMesh, c: [f32; 3], x: [f32; 2], hx: f32, hy: f32, hz: f32, layer: Layer, tint: [f32; 3]) {
+pub(crate) fn slab(mesh: &mut UrbanMesh, c: [f32; 3], x: [f32; 2], hx: f32, hy: f32, hz: f32, layer: Layer, tint: [f32; 3]) {
     let z = [-x[1], x[0]];
     let p = |a: f32, b: f32, h: f32| [c[0] + x[0] * a * hx + z[0] * b * hz, c[1] + h * hy, c[2] + x[1] * a * hx + z[1] * b * hz];
     let [um, vm] = layer.size_m();

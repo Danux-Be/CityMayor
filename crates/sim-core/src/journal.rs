@@ -229,6 +229,8 @@ pub fn encode(command: &Command) -> String {
             join("metro", &fields)
         }
         Command::RemoveMetro { at } => join("remove-metro", &point_fields(*at)),
+        Command::BuildFerryPier { at } => join("ferry-pier", &point_fields(*at)),
+        Command::SetShips { port, departures, fare_cents } => join("ships", &[i64::from(*port), i64::from(*departures), i64::from(*fare_cents)]),
     }
 }
 
@@ -397,6 +399,18 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(2)?;
             Command::RemoveMetro { at: point(&f[0..2]) }
         }
+        "ferry-pier" => {
+            need(2)?;
+            Command::BuildFerryPier { at: point(&f[0..2]) }
+        }
+        "ships" => {
+            need(3)?;
+            Command::SetShips {
+                port: u32_of(f[0])?,
+                departures: u8_of(f[1])?,
+                fare_cents: u16::try_from(f[2]).map_err(|_| format!("prix hors bornes : {}", f[2]))?,
+            }
+        }
         "remove-rail" => {
             need(2)?;
             Command::RemoveRail { at: point(&f[0..2]) }
@@ -487,6 +501,8 @@ mod tests {
             },
             Command::BuildMetro { from: p(0, 0), via: p(65_536 * 50, 0), to: p(65_536 * 100, 0), level: crate::rail::TrackLevel::Elevated },
             Command::RemoveMetro { at: p(65_536 * 30, 65_536 * 2) },
+            Command::BuildFerryPier { at: p(65_536 * 12, -65_536 * 3) },
+            Command::SetShips { port: 4, departures: 2, fare_cents: 3_250 },
         ]
     }
 

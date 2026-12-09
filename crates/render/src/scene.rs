@@ -59,6 +59,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let trammed = rules >= sim_core::TRAM_RULES;
     let railed = rules >= sim_core::RAIL_RULES;
     let metro = rules >= sim_core::METRO_RULES;
+    let boats = rules >= sim_core::FERRY_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -101,6 +102,12 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     }
     if metro {
         budget.start_funds_cents += DEMO_SUBWAY.len() as i64 * sim_core::ServiceKind::SubwayStation.cost_cents() + DEMO_METRO_ALLOWANCE_CENTS;
+    }
+    if boats {
+        budget.start_funds_cents += sim_core::ServiceKind::FerryPort.cost_cents()
+            + sim_core::ServiceKind::Marina.cost_cents()
+            + DEMO_PIERS.len() as i64 * sim_core::ferry::PIER_COST_CENTS
+            + DEMO_QUAY_ALLOWANCE_CENTS;
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -295,6 +302,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     if metro {
         demo_metro(&mut world);
     }
+    if boats {
+        demo_harbour(&mut world, &mut plan);
+    }
 
     plan.zone(&mut world);
     world
@@ -352,6 +362,47 @@ fn demo_metro(world: &mut World) {
     }
     let first = stops_before as u32;
     world.queue(Command::CreateLine { stops: (first..first + DEMO_SUBWAY.len() as u32).collect() });
+}
+
+/// Rue du quai de la démo (tuiles) : de la rue est, au sud du pont du
+/// boulevard, puis le long de la rive ouest ; et ce qu'elle coûte
+/// (centimes).
+const DEMO_QUAY: [[f32; 2]; 4] = [[104.8, 64.0], [109.5, 65.0], [111.5, 71.0], [112.5, 80.0]];
+const DEMO_QUAY_ALLOWANCE_CENTS: i64 = 2_000_000;
+/// Port de voyageurs (sur la rue du quai), marina (rive est), embarcadères
+/// (au nord sur la rive ouest, au sud sur la rive est), en tuiles.
+const DEMO_PORT: [f32; 2] = [115.0, 67.0];
+const DEMO_MARINA: [f32; 2] = [114.0, 54.0];
+const DEMO_PIERS: [[f32; 2]; 2] = [[113.0, 26.0], [134.0, 96.0]];
+
+/// Eau (règles 20) : une rue de quai sur la rive ouest, un port de
+/// voyageurs adossé au fleuve, deux embarcadères, une ligne de ferry qui
+/// les relie (ses navires partent par le fleuve vers le bord de la carte),
+/// une marina au nord du boulevard. Les quais ne se connaissent qu'une fois
+/// posés : une copie de la ville les pose d'abord pour lire leurs
+/// identifiants.
+fn demo_harbour(world: &mut World, plan: &mut DemoPlan) {
+    plan.road(world, &DEMO_QUAY, RoadSpec::TWO_WAY);
+    let at = |[x, y]: [f32; 2]| Point::new(m_of(x), m_of(y));
+    let mut commands = vec![
+        Command::BuildService { kind: sim_core::ServiceKind::FerryPort, at: at(DEMO_PORT) },
+        Command::BuildService { kind: sim_core::ServiceKind::Marina, at: at(DEMO_MARINA) },
+    ];
+    commands.extend(DEMO_PIERS.iter().map(|p| Command::BuildFerryPier { at: at(*p) }));
+    let mut probe = world.clone();
+    for command in &commands {
+        probe.queue(command.clone());
+    }
+    probe.tick();
+    let quays: Vec<u32> =
+        probe.transit().map_or_else(Vec::new, |t| t.stops().iter().filter(|s| s.kind == sim_core::transit::StopKind::Ferry).map(|s| s.id).collect());
+    for command in commands {
+        world.queue(command);
+    }
+    // Quai du port, embarcadère nord, embarcadère sud-est.
+    if quays.len() == 1 + DEMO_PIERS.len() {
+        world.queue(Command::CreateLine { stops: quays });
+    }
 }
 
 /// Gares de la démo (tuiles : milieu de la façade sur sa rue droite).
@@ -876,7 +927,8 @@ pub fn service_parade() -> World {
     let (mut x, mut street, mut side) = (left, 160, -1);
     let road = |world: &mut World, y| world.queue(Command::BuildRoad { from: at(left - 30, y), to: at(right + 30, y), spec: RoadSpec::TWO_WAY });
     road(&mut world, street);
-    for kind in sim_core::ServiceKind::ALL {
+    // Port et marina demandent de l'eau derrière eux : pas sur cette carte.
+    for kind in sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water()) {
         let width = kind.cells().0 * 8;
         if x + width > right {
             x = left;
@@ -1018,6 +1070,21 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     let around = |p: [f32; 2]| places.iter().filter(|(_, q)| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) < 60.0 * 60.0).count();
     if let Some((_, p)) = places.iter().filter(|(shop, _)| *shop).max_by_key(|(_, p)| around(*p)) {
         marks.push(("pietons", [p[0], altitude_at(world, p[0], p[1]), p[1]]));
+    }
+    // Eau (règles 20) : le quai du port, la marina, un embarcadère.
+    let on_water = |p: sim_core::Point| {
+        let (x, z) = (p.x.to_f32(), p.y.to_f32());
+        [x, crate::nature::surface_altitude_m(world, x, z), z]
+    };
+    if let Some(port) = world.ports().first() {
+        marks.push(("port", on_water(port.dock)));
+    }
+    if let Some(dock) = world.services().iter().find(|s| s.kind == sim_core::ServiceKind::Marina).and_then(|s| world.dock_of(&s.plot)) {
+        marks.push(("marina", on_water(dock)));
+    }
+    let quays: Vec<u32> = world.ports().iter().map(|p| p.stop).collect();
+    if let Some(stop) = world.transit().and_then(|t| t.stops().iter().find(|s| s.kind == sim_core::transit::StopKind::Ferry && !quays.contains(&s.id))) {
+        marks.push(("embarcadere", on_water(stop.at)));
     }
     marks
 }
@@ -1397,7 +1464,8 @@ mod tests {
         let transit = world.transit().expect("transports");
         assert_eq!(
             (transit.stops().len(), transit.lines().len()),
-            (DEMO_BUS_STOPS + DEMO_TAXI_STANDS + DEMO_TRAM_STOPS + DEMO_STATIONS.len() + DEMO_SUBWAY.len(), 5)
+            // Le quai du port et les embarcadères ; la ligne de ferry.
+            (DEMO_BUS_STOPS + DEMO_TAXI_STANDS + DEMO_TRAM_STOPS + DEMO_STATIONS.len() + DEMO_SUBWAY.len() + 1 + DEMO_PIERS.len(), 6)
         );
         for i in 0..2 {
             let status = transit.status(i).unwrap();
@@ -1506,6 +1574,29 @@ mod tests {
         assert!(transit.lines()[index].stops.iter().all(|s| transit.stops().iter().any(|t| t.id == *s && t.kind == sim_core::transit::StopKind::Metro)));
     }
 
+    #[test]
+    fn the_demo_has_a_port_piers_a_ferry_line_and_a_marina() {
+        let mut world = demo_city_with_rules(sim_core::RULES);
+        let rejects: Vec<_> = world.tick().rejects().cloned().collect();
+        assert!(rejects.is_empty(), "{rejects:?}");
+        world.tick();
+        assert_eq!(world.ports().len(), 1);
+        assert!(world.services().iter().any(|s| s.kind == sim_core::ServiceKind::Marina));
+        let transit = world.transit().unwrap();
+        assert_eq!(transit.ferry_quays() as usize, 1 + DEMO_PIERS.len());
+        let index = transit.lines().iter().position(|l| l.ferry).expect("ligne de ferry");
+        let status = transit.status(index).unwrap();
+        assert_eq!(status.state, sim_core::LineState::Running, "{status:?}");
+        assert!(status.running >= 2 && status.route.as_ref().is_some_and(|r| r.water.len() >= 4), "{status:?}");
+        // Les navires du port descendent le fleuve jusqu'au bord.
+        let seaways = world.seaways().unwrap();
+        assert!(seaways.status().iter().all(|s| s.state == sim_core::ferry::SeawayState::Running), "{:?}", seaways.status());
+        // Avant les règles 20 : ni port ni rue du quai.
+        let mut old = demo_city_with_rules(sim_core::FERRY_RULES - 1);
+        old.tick();
+        assert!(old.ports().is_empty() && old.services().iter().all(|s| !s.kind.on_water()));
+    }
+
     /// Le pâté de test se peuple (les verrous du terrassement s'y vérifient).
     #[test]
     fn small_block_gets_inhabited() {
@@ -1540,7 +1631,7 @@ mod tests {
     fn the_parade_shows_every_service() {
         let mut world = service_parade();
         world.tick();
-        assert_eq!(world.services().len(), sim_core::ServiceKind::ALL.len());
+        assert_eq!(world.services().len(), sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water()).count());
         let mesh = crate::urban::buildings_in(&world, &crate::urban::RoadIndex::new(&roads(&world)), 0, 0, 192, 192, true);
         assert!(!mesh.is_empty());
         // Les arbres sont sur leur parcelle, et pas ailleurs.
@@ -1587,6 +1678,7 @@ mod tests {
                 + 1
                 + DEMO_STATIONS.len()
                 + DEMO_SUBWAY.len()
+                + 2 // port de voyageurs, marina
         );
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.

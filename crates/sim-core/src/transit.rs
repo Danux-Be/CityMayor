@@ -152,14 +152,18 @@ pub enum StopKind {
     Train,
     /// Quai d'une station de métro, posé avec elle (règles 19 et plus).
     Metro,
+    /// Quai de ferry : embarcadère, ou quai d'un port (règles 20 et plus).
+    Ferry,
 }
 
 /// Réseaux de voies que voient les lignes : voies ferrées (règles 18 et
-/// plus), métro (règles 19 et plus).
+/// plus), métro (règles 19 et plus), eau navigable et sa révision (règles
+/// 20 et plus).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Tracks<'a> {
     pub rails: Option<&'a crate::rail::RailNetwork>,
     pub metro: Option<&'a crate::rail::RailNetwork>,
+    pub water: Option<(&'a crate::ferry::WaterMap, u32)>,
 }
 
 /// Un arrêt de bus ou une station de taxis.
@@ -167,9 +171,10 @@ pub struct Tracks<'a> {
 pub struct BusStop {
     pub id: u32,
     pub kind: StopKind,
-    /// Point de l'axe de la rue à la pose.
+    /// Point de l'axe de la rue à la pose (quai de ferry : sur l'eau).
     pub at: Point,
-    /// Sens de marche des bus qui s'y arrêtent (unitaire, à la pose).
+    /// Sens de marche des bus qui s'y arrêtent (unitaire, à la pose) ; quai
+    /// de ferry : du quai à la rive (non unitaire).
     pub heading: Point,
 }
 
@@ -194,13 +199,15 @@ pub struct TransitLine {
     pub train: bool,
     /// Ligne de métro (ses arrêts sont des stations de métro).
     pub metro: bool,
+    /// Ligne de ferry (ses arrêts sont des quais de ferry), sur l'eau.
+    pub ferry: bool,
 }
 
 impl TransitLine {
     /// Ligne de bus (ni tram ni train) ?
     #[must_use]
     pub const fn bus(&self) -> bool {
-        !self.tram && !self.train && !self.metro
+        !self.tram && !self.train && !self.metro && !self.ferry
     }
 
     /// Ligne sur des voies (train ou métro) ?
@@ -220,6 +227,8 @@ impl TransitLine {
     pub const fn seats(&self) -> u32 {
         if self.train {
             crate::rail::TRAIN_SEATS
+        } else if self.ferry {
+            crate::ferry::SEATS
         } else if self.metro {
             crate::metro::SEATS
         } else if self.tram {
@@ -239,6 +248,9 @@ impl TransitLine {
         }
         if self.metro {
             return running as i64 * crate::metro::UPKEEP_CENTS;
+        }
+        if self.ferry {
+            return running as i64 * crate::ferry::UPKEEP_CENTS;
         }
         if self.tram {
             return running as i64 * TRAM_UPKEEP_CENTS;
@@ -263,6 +275,9 @@ pub struct StopPlace {
     pub curb: Point,
     /// Quai de gare : `segment` est alors un tronçon de voie ferrée.
     pub rail: bool,
+    /// Quai de ferry : `point` est sur l'eau, `curb` sur la rive ;
+    /// `segment` ne veut rien dire.
+    pub water: bool,
 }
 
 /// Pourquoi une ligne ne roule pas.
@@ -310,6 +325,9 @@ pub struct LineRoute {
     /// `b` ?), demi-tours en gare compris ; `route` est alors vide et
     /// `stops` y renvoie.
     pub rail: Vec<(u32, bool)>,
+    /// Ligne de ferry : points de passage sur l'eau, du premier quai au
+    /// retour au premier ; `route` est alors vide et `stops` y renvoie.
+    pub water: Vec<Point>,
 }
 
 impl LineRoute {
@@ -388,10 +406,14 @@ pub enum TransitError {
     MixedStops,
     /// Rails sur une autoroute, un chemin ou un anneau de rond-point.
     TrackRoad,
+    /// Embarcadère loin de l'eau navigable.
+    NoWater,
+    /// Le quai d'un port se retire avec le port.
+    PortQuay,
 }
 
 impl TransitError {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Unavailable,
         Self::NoRoad,
         Self::Highway,
@@ -409,6 +431,8 @@ impl TransitError {
         Self::NoTracks,
         Self::MixedStops,
         Self::TrackRoad,
+        Self::NoWater,
+        Self::PortQuay,
     ];
 
     #[must_use]
@@ -431,6 +455,8 @@ impl TransitError {
             Self::NoTracks => "error-stop-no-tracks",
             Self::MixedStops => "error-line-mixed-stops",
             Self::TrackRoad => "error-tracks-road",
+            Self::NoWater => "error-pier-no-water",
+            Self::PortQuay => "error-pier-port",
         }
     }
 }
@@ -483,7 +509,7 @@ pub struct Transit {
     coverage: Vec<u8>,
     coverage_width: u32,
     /// Empreinte du réseau et des dépôts pour laquelle le calcul vaut.
-    signature: (u32, u32, u32, u32, u64, u64, u64),
+    signature: (u32, u32, u32, u32, u64, u64, u64, u64),
     dirty: bool,
     /// Change à chaque nouveau calcul (le trafic et le rendu s'y fient).
     revision: u32,
@@ -507,6 +533,12 @@ pub struct Transit {
     train_fleet: u32,
     /// Rames de métro des stations.
     metro_fleet: u32,
+    /// Ferries logés par les ports (règles 20 et plus).
+    ferry_fleet: u32,
+    /// Chemins sur l'eau d'un quai à l'autre (tuiles de départ et
+    /// d'arrivée), pour la révision de l'eau `ferry_key`.
+    ferry_legs: std::collections::BTreeMap<(Point, Point), Option<Vec<Point>>>,
+    ferry_key: u32,
 }
 
 /// Temps de parcours d'un tronçon entier par un bus (ms).
@@ -644,6 +676,27 @@ impl Transit {
     pub fn running_metros(&self) -> (u32, u32) {
         let running = self.lines.iter().zip(&self.status).filter(|(l, _)| l.metro).map(|(_, s)| s.running).sum();
         (running, self.metro_fleet)
+    }
+
+    /// Entretien mensuel des ferries en service et des embarcadères
+    /// (centimes) ; `ports` des quais sont ceux des ports.
+    #[must_use]
+    pub fn ferry_upkeep_cents(&self, ports: u32) -> i64 {
+        let ferries: i64 = self.lines.iter().zip(&self.status).filter(|(l, _)| l.ferry).map(|(l, s)| l.bus_upkeep_cents(s.running)).sum();
+        ferries + i64::from(self.ferry_quays().saturating_sub(ports)) * crate::ferry::PIER_UPKEEP_CENTS
+    }
+
+    /// Quais de ferry : embarcadères et quais des ports.
+    #[must_use]
+    pub fn ferry_quays(&self) -> u32 {
+        self.stops.iter().filter(|s| s.kind == StopKind::Ferry).count() as u32
+    }
+
+    /// Ferries en service, et logés par les ports.
+    #[must_use]
+    pub fn running_ferries(&self) -> (u32, u32) {
+        let running = self.lines.iter().zip(&self.status).filter(|(l, _)| l.ferry).map(|(_, s)| s.running).sum();
+        (running, self.ferry_fleet)
     }
 
     /// Trains de ville en service, et logés par les gares.
@@ -817,7 +870,7 @@ impl Transit {
         let right = if forward { Point::new(-d.y, d.x) } else { Point::new(d.y, -d.x) };
         let reach = seg.spec.reach_m();
         let curb = Point::new(point.x + right.x.mul(reach), point.y + right.y.mul(reach));
-        Some(StopPlace { segment, t, forward, along_m, point, curb, rail: false })
+        Some(StopPlace { segment, t, forward, along_m, point, curb, rail: false, water: false })
     }
 
     /// Pose un arrêt (déjà vérifié par [`Self::plan_stop`]).
@@ -843,6 +896,17 @@ impl Transit {
         let id = self.next_stop;
         self.next_stop += 1;
         self.stops.push(BusStop { id, kind, at, heading: Point::default() });
+        self.places.push(None);
+        self.dirty = true;
+        id
+    }
+
+    /// Pose un quai de ferry : `dock` sur l'eau navigable, `shore` sur la
+    /// rive (où les voyageurs arrivent à pied).
+    pub fn add_ferry_stop(&mut self, dock: Point, shore: Point) -> u32 {
+        let id = self.next_stop;
+        self.next_stop += 1;
+        self.stops.push(BusStop { id, kind: StopKind::Ferry, at: dock, heading: Point::new(shore.x - dock.x, shore.y - dock.y) });
         self.places.push(None);
         self.dirty = true;
         id
@@ -907,14 +971,17 @@ impl Transit {
         let color = (0..LINE_COLORS.len() as u8).find(|c| self.lines.iter().all(|l| l.color != *c)).unwrap_or((id % LINE_COLORS.len() as u32) as u8);
         let kind = stops.first().and_then(|s| self.stop_index(*s)).map(|i| self.stops[i].kind);
         let (tram, train, metro) = (kind == Some(StopKind::Tram), kind == Some(StopKind::Train), kind == Some(StopKind::Metro));
+        let ferry = kind == Some(StopKind::Ferry);
         let (buses, fare_cents) = if train {
             (2, crate::rail::DEFAULT_TRAIN_FARE_CENTS / 10)
+        } else if ferry {
+            (2, crate::ferry::DEFAULT_FARE_CENTS)
         } else if metro {
             (2, DEFAULT_FARE_CENTS)
         } else {
             (DEFAULT_LINE_BUSES, DEFAULT_FARE_CENTS)
         };
-        self.lines.push(TransitLine { id, number, stops, color, buses, fare_cents, articulated: false, tram, train, metro });
+        self.lines.push(TransitLine { id, number, stops, color, buses, fare_cents, articulated: false, tram, train, metro, ferry });
         self.dirty = true;
         id
     }
@@ -947,7 +1014,7 @@ impl Transit {
     /// Replace les arrêts, trace les lignes, répartit la flotte et calcule
     /// la desserte, si quelque chose a changé.
     pub fn refresh(&mut self, network: &RoadNetwork, services: &[Service], now: Tick, size: (u32, u32, i32), taxis: Option<&TaxiInputs>, tracks: Tracks<'_>) {
-        let (rails, metro) = (tracks.rails, tracks.metro);
+        let (rails, metro, water) = (tracks.rails, tracks.metro, tracks.water);
         let open = network.segments().filter(|(_, s)| s.is_open(now)).count() as u32;
         let depots = services.iter().filter(|s| s.kind == ServiceKind::BusDepot).count() as u32;
         // Taxis et cars : dépôts, gares, centrale (rien avant les règles 16).
@@ -963,7 +1030,9 @@ impl Transit {
         let rail_key = rails.map_or(0, |r| u64::from(r.revision()) << 20 | u64::from(stations & 0xF_FFFF));
         let metro_stations = metro.map_or(0, |_| services.iter().filter(|s| s.kind == ServiceKind::SubwayStation).count() as u32);
         let metro_key = metro.map_or(0, |m| u64::from(m.revision()) << 20 | u64::from(metro_stations & 0xF_FFFF));
-        let signature = (network.live_segments(), network.segment_slots() as u32, open, depots, more, rail_key, metro_key);
+        let ports = water.map_or(0, |_| services.iter().filter(|s| s.kind == ServiceKind::FerryPort).count() as u32);
+        let ferry_key = water.map_or(0, |(_, revision)| u64::from(revision) << 20 | u64::from(ports & 0xF_FFFF));
+        let signature = (network.live_segments(), network.segment_slots() as u32, open, depots, more, rail_key, metro_key, ferry_key);
         if !self.dirty && signature == self.signature {
             return;
         }
@@ -981,6 +1050,11 @@ impl Transit {
         }
         self.train_fleet = stations * crate::rail::TRAINS_PER_STATION;
         self.metro_fleet = metro_stations * crate::metro::TRAINS_PER_STATION;
+        self.ferry_fleet = ports * crate::ferry::FERRIES_PER_PORT;
+        if let Some((_, revision)) = water.filter(|(_, r)| *r != self.ferry_key) {
+            self.ferry_legs.clear();
+            self.ferry_key = revision;
+        }
         self.signature = signature;
         self.dirty = false;
         self.revision = self.revision.wrapping_add(1);
@@ -996,6 +1070,20 @@ impl Transit {
                 if s.kind == StopKind::Metro {
                     return Self::train_place(metro?, services, s.at);
                 }
+                if s.kind == StopKind::Ferry {
+                    let shore = Point::new(s.at.x + s.heading.x, s.at.y + s.heading.y);
+                    let deep = water?.0.deep_at(s.at);
+                    return deep.then_some(StopPlace {
+                        segment: SegmentId::new(0),
+                        t: Fixed::ZERO,
+                        forward: true,
+                        along_m: Fixed::ZERO,
+                        point: s.at,
+                        curb: shore,
+                        rail: false,
+                        water: true,
+                    });
+                }
                 let tram = s.kind == StopKind::Tram;
                 let (segment, t, _) = network.nearest_on_road_where(s.at, snap, |seg| seg.spec.class != RoadClass::Highway && (seg.tram || !tram))?;
                 self.locate(network, segment, t, s.heading)
@@ -1004,11 +1092,14 @@ impl Transit {
         self.places = places;
         // Tracés, puis flotte dans l'ordre des lignes.
         let (mut fleet, mut trams, mut trains, mut metros) = (depots * DEPOT_BUSES, self.tram_fleet, self.train_fleet, self.metro_fleet);
+        let mut ferries = self.ferry_fleet;
         let mut status = Vec::with_capacity(self.lines.len());
+        let mut legs = std::mem::take(&mut self.ferry_legs);
         for line in &self.lines {
             let route = match (line.train, line.metro) {
                 (true, _) => rails.map_or(Err(LineState::StopOffRoad), |r| self.trace_train(r, line, crate::rail::TRAIN_KPH, crate::rail::TRAIN_DWELL_MS)),
                 (_, true) => metro.map_or(Err(LineState::StopOffRoad), |m| self.trace_train(m, line, crate::metro::KPH, crate::metro::DWELL_MS)),
+                _ if line.ferry => water.map_or(Err(LineState::StopOffRoad), |(w, _)| self.trace_ferry(w, line, &mut legs)),
                 _ => self.trace(network, line, now),
             };
             let (state, route) = match route {
@@ -1017,6 +1108,8 @@ impl Transit {
             };
             let pool = if line.train {
                 &mut trains
+            } else if line.ferry {
+                &mut ferries
             } else if line.metro {
                 &mut metros
             } else if line.tram {
@@ -1035,6 +1128,7 @@ impl Transit {
             let capacity = self.cap.map_or(capacity, |c| c.min(capacity));
             status.push(LineStatus { state, route, running, headway_ms, capacity });
         }
+        self.ferry_legs = legs;
         self.status = status;
         self.compute_coverage(size);
     }
@@ -1079,7 +1173,16 @@ impl Transit {
         let seg = rails.segment(rail)?;
         let station = services.iter().find(|s| Some(s.id) == seg.station)?;
         let along_m = if t >= Fixed::ONE { seg.length_m } else { seg.curve.split(t.max(Fixed::from_ratio(1, 1000))).0.length() };
-        Some(StopPlace { segment: SegmentId::new(rail), t, forward: true, along_m, point: seg.curve.eval(t), curb: station.plot.center, rail: true })
+        Some(StopPlace {
+            segment: SegmentId::new(rail),
+            t,
+            forward: true,
+            along_m,
+            point: seg.curve.eval(t),
+            curb: station.plot.center,
+            rail: true,
+            water: false,
+        })
     }
 
     /// Tracé d'une ligne de train (ou de métro) : d'une gare à la suivante
@@ -1106,6 +1209,31 @@ impl Transit {
                 path.iter().skip(1).map(|(s, _)| rails.segment(*s).map_or(Fixed::ZERO, |g| g.length_m)).fold(half_m(from), |a, b| a + b) - half_m(to);
             out.rail.extend_from_slice(&path);
             out.stops.push((out.rail.len() - 1, places[k % places.len()].along_m));
+            out.arrive_ms.push(elapsed);
+        }
+        Ok(out)
+    }
+
+    /// Tracé d'une ligne de ferry : d'un quai au suivant sur l'eau, puis
+    /// retour au premier ; `legs` garde les chemins déjà cherchés.
+    fn trace_ferry(
+        &self,
+        water: &crate::ferry::WaterMap,
+        line: &TransitLine,
+        legs: &mut std::collections::BTreeMap<(Point, Point), Option<Vec<Point>>>,
+    ) -> Result<LineRoute, LineState> {
+        let places: Vec<StopPlace> =
+            line.stops.iter().map(|id| self.stop_index(*id).and_then(|i| self.place(i)).copied().ok_or(LineState::StopOffRoad)).collect::<Result<_, _>>()?;
+        let mut out = LineRoute { water: vec![places[0].point], stops: vec![(0, Fixed::ZERO)], arrive_ms: vec![0], ..LineRoute::default() };
+        let mut elapsed = 0u64;
+        for k in 1..=places.len() {
+            let (from, to) = (places[k - 1].point, places[k % places.len()].point);
+            let leg = legs.entry((from, to)).or_insert_with(|| water.path(from, to)).as_ref().ok_or(LineState::Unreachable(k - 1))?;
+            let length = crate::ferry::length_of(leg);
+            elapsed += crate::ferry::DWELL_MS + crate::ferry::sail_ms(length, crate::ferry::KPH);
+            out.length_m += length;
+            out.water.extend_from_slice(leg.get(1..).unwrap_or_default());
+            out.stops.push((out.water.len() - 1, Fixed::ZERO));
             out.arrive_ms.push(elapsed);
         }
         Ok(out)

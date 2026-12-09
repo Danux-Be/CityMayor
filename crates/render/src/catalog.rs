@@ -261,6 +261,19 @@ pub fn tram_stop() -> &'static Part {
     })
 }
 
+/// Embarcadère (`stop.ferry_pier`) : ponton flottant, abri, mât à drapeau.
+/// Repère : X le long de la rive, Y vers la rive depuis le bord où accoste
+/// le ferry, pont du ponton à Y = 0.
+#[must_use]
+pub fn ferry_pier() -> &'static Part {
+    static PIER: OnceLock<Part> = OnceLock::new();
+    PIER.get_or_init(|| {
+        let gltf = gltf::Gltf::from_slice(include_bytes!("../assets/buildings/services.glb")).unwrap_or_else(|e| panic!("services : {e}"));
+        let mesh = gltf.meshes().find(|m| m.name() == Some("stop.ferry_pier")).unwrap_or_else(|| panic!("stop.ferry_pier absent"));
+        read_part(&mesh, gltf.blob.as_deref()).unwrap_or_else(|e| panic!("stop.ferry_pier : {e}"))
+    })
+}
+
 /// Pose une pièce debout en `at` (m, plan de la carte ; `floor` : altitude),
 /// son axe X selon `along` (unitaire).
 pub fn push_upright(mesh: &mut UrbanMesh, part: &Part, at: [f32; 2], floor: f32, along: [f32; 2]) {

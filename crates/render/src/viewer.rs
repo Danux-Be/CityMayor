@@ -317,6 +317,7 @@ pub fn run() {
         .insert_resource(Crowd::default())
         .insert_resource(Railway::default())
         .insert_resource(Subway::default())
+        .insert_resource(Fleet::default())
         .insert_resource(Tour::inactive())
         .init_resource::<Graphics>()
         .init_resource::<CurrentSky>()
@@ -337,6 +338,7 @@ pub fn run() {
                 refresh_city,
                 (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops, refresh_rails).chain(),
                 run_trains,
+                run_boats,
                 (refresh_metro, run_metro).chain(),
                 animate_traffic,
                 signal_clock,
@@ -1141,14 +1143,78 @@ fn run_trains(time: Res<Time>, sim: Res<Sim>, handles: Res<Handles>, mut command
     railway.barriers = Some((entity, handle));
 }
 
+/// Bateaux affichés : horaires, un maillage par modèle, entités en service
+/// par modèle (réutilisées d'une image à l'autre).
+#[derive(Resource, Default)]
+struct Fleet {
+    boats: crate::boats::Boats,
+    meshes: Vec<Handle<Mesh>>,
+    pool: [Vec<Entity>; 5],
+}
+
+/// Bateaux : horaires des ferries et des navires, promenades des marinas.
+fn run_boats(
+    time: Res<Time>,
+    sim: Res<Sim>,
+    handles: Res<Handles>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut fleet: ResMut<Fleet>,
+    mut transforms: Query<(&mut Transform, &mut Visibility)>,
+) {
+    let fleet = &mut *fleet;
+    fleet.boats.refresh(&sim.world);
+    fleet.boats.step(time.delta_secs().min(0.1) * time_factor(&sim));
+    if fleet.meshes.is_empty() {
+        if fleet.boats.poses().is_empty() {
+            return;
+        }
+        fleet.meshes = crate::boats::afloat()
+            .iter()
+            .map(|model| {
+                let mut data = urban::UrbanMesh::default();
+                crate::site::push_prop(&mut data, model, [0.0; 3], 0.0);
+                meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD))
+            })
+            .collect();
+    }
+    let mut used = [0usize; 5];
+    for pose in fleet.boats.poses() {
+        let k = pose.kind;
+        if used[k] == fleet.pool[k].len() {
+            let entity =
+                commands.spawn((Mesh3d(fleet.meshes[k].clone()), MeshMaterial3d(handles.urban.clone()), Transform::default(), Visibility::Hidden)).id();
+            fleet.pool[k].push(entity);
+        }
+        let entity = fleet.pool[k][used[k]];
+        used[k] += 1;
+        // `push_prop` tourne de `yaw` vers +Z : autour de Y, c'est `-yaw`.
+        let transform = Transform::from_translation(Vec3::from_array(pose.position)).with_rotation(Quat::from_rotation_y(-pose.yaw));
+        if let Ok((mut t, mut v)) = transforms.get_mut(entity) {
+            *t = transform;
+            *v = Visibility::Inherited;
+        } else {
+            commands.entity(entity).insert((transform, Visibility::Inherited));
+        }
+    }
+    for (k, pool) in fleet.pool.iter().enumerate() {
+        for entity in &pool[used[k]..] {
+            if let Ok((_, mut v)) = transforms.get_mut(*entity) {
+                *v = Visibility::Hidden;
+            }
+        }
+    }
+}
+
 /// Arrêts de bus affichés : révision des transports et du relief, entité.
-type ShownStops = (Option<(u32, u32)>, Option<(Entity, Handle<Mesh>)>);
+type ShownStops = (Option<(u32, u32, usize)>, Option<(Entity, Handle<Mesh>)>);
 
 /// Mobilier des arrêts de bus : un maillage pour tous, refait quand les
 /// arrêts (ou leurs rues) ou le relief changent.
 fn refresh_bus_stops(sim: Res<Sim>, handles: Res<Handles>, mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut shown: Local<ShownStops>) {
     let world = &sim.world;
-    let key = world.transit().map(|t| (t.revision(), world.terrain_revision()));
+    // Les marinas posent leurs pontons : le nombre de services compte aussi.
+    let key = world.transit().map(|t| (t.revision(), world.terrain_revision(), world.services().len()));
     if key == shown.0 {
         return;
     }
@@ -1157,7 +1223,8 @@ fn refresh_bus_stops(sim: Res<Sim>, handles: Res<Handles>, mut commands: Command
         commands.entity(entity).despawn();
         meshes.remove(&handle);
     }
-    let data = crate::transit::stop_props(world);
+    let mut data = crate::transit::stop_props(world);
+    data.append(&crate::boats::harbour(world));
     if data.is_empty() {
         return;
     }
@@ -3015,7 +3082,7 @@ pub fn bench_mode() -> bool {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 17] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 20] = [
     ("pietons", 2.4, 0.3, 25.0),
     ("passages", 0.6, 0.62, 32.0),
     ("pietons-rue", 2.4, 0.4, 35.0),
@@ -3033,6 +3100,9 @@ const LANDMARK_VIEWS: [(&str, f32, f32, f32); 17] = [
     ("autoroute", 1.2, 0.62, 110.0),
     ("boulevard", 1.1, 0.3, 70.0),
     ("sens-unique", 0.2, 0.75, 80.0),
+    ("port", 1.0, 0.4, 140.0),
+    ("marina", 2.4, 0.45, 110.0),
+    ("embarcadere", 0.8, 0.3, 38.0),
 ];
 
 impl Tour {

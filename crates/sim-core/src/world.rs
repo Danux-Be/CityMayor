@@ -367,6 +367,13 @@ pub enum SimEvent {
     MetroRemoved {
         length_m: Fixed,
     },
+    FerryPierBuilt {
+        id: u32,
+        cost_cents: i64,
+    },
+    ShipsChanged {
+        port: u32,
+    },
 }
 
 /// Réseau de voies visé : trains ou métro.
@@ -525,6 +532,12 @@ pub struct World {
     /// Voies ferrées et trains de l'extérieur (règles 18 et plus).
     rails: crate::rail::RailNetwork,
     intercity: crate::rail::Intercity,
+    /// Bateaux (règles 20 et plus) : eau navigable (calculée à la première
+    /// demande), sa révision, quais des ports, navires vers l'extérieur.
+    water_map: std::sync::OnceLock<crate::ferry::WaterMap>,
+    water_key: u32,
+    ports: Vec<crate::ferry::Dock>,
+    seaways: crate::ferry::Seaways,
     /// Voies de métro (règles 19 et plus).
     metro: crate::rail::RailNetwork,
 }
@@ -576,7 +589,10 @@ pub struct World {
 ///     niveau ; gares, lignes de train de ville, trains de l'extérieur.
 /// 19. Métro : voies en tunnel, au sol ou en viaduc, rampes ; quais sous
 ///     les stations de métro, lignes de métro, rames des stations.
-pub const RULES: u32 = 19;
+/// 20. Bateaux : ports de voyageurs, embarcadères, lignes de ferry sur
+///     l'eau navigable, navires vers l'extérieur ; marinas (loyers,
+///     visiteurs, valeur foncière).
+pub const RULES: u32 = 20;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -626,6 +642,10 @@ pub const RAIL_RULES: u32 = 18;
 
 /// Première version des règles où le métro compte.
 pub const METRO_RULES: u32 = 19;
+
+/// Première version des règles où les bateaux (ports, ferries, marinas)
+/// comptent.
+pub const FERRY_RULES: u32 = 20;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -717,6 +737,10 @@ impl World {
             transit: crate::transit::Transit::default(),
             rails: crate::rail::RailNetwork::default(),
             intercity: crate::rail::Intercity::default(),
+            water_map: std::sync::OnceLock::new(),
+            water_key: 0,
+            ports: Vec::new(),
+            seaways: crate::ferry::Seaways::default(),
             metro: crate::rail::RailNetwork::default(),
         }
     }
@@ -909,6 +933,7 @@ impl World {
         let (transit_fares_cents, transit_upkeep_cents) = if self.transit_on() { self.transit_month_cents() } else { (0, 0) };
         let (taxi_fares_cents, coach_fares_cents, taxi_upkeep_cents) = if self.taxis_on() { self.taxi_month_cents() } else { (0, 0, 0) };
         let (train_fares_cents, rail_upkeep_cents) = if self.rails_on() { self.rail_month_cents() } else { (0, 0) };
+        let (ferry_fares_cents, marina_income_cents, ferry_upkeep_cents) = if self.ferries_on() { self.ferry_month_cents() } else { (0, 0, 0) };
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -924,10 +949,13 @@ impl World {
                 + taxi_upkeep_cents
                 + rail_upkeep_cents
                 + if self.trams_on() { self.tram_upkeep_cents() } else { 0 }
-                + if self.metro_on() { crate::metro::track_upkeep_cents(&self.metro) + self.transit.metro_upkeep_cents() } else { 0 },
+                + if self.metro_on() { crate::metro::track_upkeep_cents(&self.metro) + self.transit.metro_upkeep_cents() } else { 0 }
+                + ferry_upkeep_cents,
             taxi_fares_cents,
             coach_fares_cents,
             train_fares_cents,
+            ferry_fares_cents,
+            marina_income_cents,
         }
     }
 
@@ -1125,32 +1153,46 @@ impl World {
             self.roads.ensure_topology();
             let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             let taxis = self.taxi_inputs();
-            self.transit.refresh(
-                &self.roads,
-                &self.services,
-                self.tick,
-                size,
-                taxis.as_ref(),
-                crate::transit::Tracks { rails: (self.rules >= RAIL_RULES).then_some(&self.rails), metro: (self.rules >= METRO_RULES).then_some(&self.metro) },
-            );
+            self.refresh_transit(size, taxis.as_ref());
         }
         if self.rails_on() {
             let stations: Vec<u32> = self.services.iter().filter(|s| s.kind == ServiceKind::TrainStation).map(|s| s.id).collect();
             let map_m = self.map_m();
             self.intercity.refresh(&self.rails, &stations, map_m);
         }
+        if self.ferries_on() {
+            let ports: Vec<(u32, Point)> = self.ports.iter().map(|p| (p.service, p.dock)).collect();
+            let key = u64::from(self.water_key);
+            let water = self.water_map.get_or_init(|| self.build_water_map());
+            self.seaways.refresh(water, key, &ports);
+        }
 
         let land_value_budget = self.config.land_value_budget_per_tick;
+        // Marinas (règles 20 et plus) : plus de valeur autour d'elles.
+        let marinas: Vec<Point> =
+            if self.ferries_on() { self.services.iter().filter(|s| s.kind == ServiceKind::Marina).map(|s| s.plot.center).collect() } else { Vec::new() };
+        let tile_m = self.config.tile_size_m;
+        let grid = self.zoning.grid();
+        let bonus = |tile: TileId| {
+            if marinas.is_empty() {
+                return Fixed::ZERO;
+            }
+            grid.xy(tile).map_or(Fixed::ZERO, |(x, y)| {
+                crate::ferry::marina_bonus(&marinas, Point::new(crate::tile_center_in(x as i32, tile_m), crate::tile_center_in(y as i32, tile_m)))
+            })
+        };
         if self.pollution_on() {
             // Décote : jusqu'à −0,4 pour l'air, la moitié du sol et du bruit.
-            let (pollution, grid, traffic, buildings, paint) = (&self.pollution, self.zoning.grid(), &self.traffic_tiles, &self.buildings, &self.paint);
+            let (pollution, traffic, buildings, paint) = (&self.pollution, &self.traffic_tiles, &self.buildings, &self.paint);
             let penalty = |tile: TileId| {
                 grid.xy(tile).map_or(Fixed::ZERO, |(x, y)| {
                     let noise = pollution.noise_at(x, y, traffic, buildings, paint);
                     (pollution.air_at(x, y) + (pollution.ground_at(x, y) + noise).mul(Fixed::HALF)).clamp01().mul(Fixed::from_permille(400))
-                })
+                }) - bonus(tile)
             };
             self.land_value.update_with(&self.zoning, &self.road_access, land_value_budget, penalty);
+        } else if !marinas.is_empty() {
+            self.land_value.update_with(&self.zoning, &self.road_access, land_value_budget, |tile| Fixed::ZERO - bonus(tile));
         } else {
             self.land_value.update(&self.zoning, &self.road_access, land_value_budget);
         }
@@ -1182,7 +1224,10 @@ impl World {
         let mut demand = demand::compute(&self.census, &self.config.demand);
         if self.taxis_on() {
             // Les visiteurs venus en car achètent dans les commerces.
-            let visitors: u32 = self.coach_flows().iter().map(|f| f.visitors).sum::<u32>() + self.train_flows().iter().map(|f| f.visitors).sum::<u32>();
+            let visitors: u32 = self.coach_flows().iter().map(|f| f.visitors).sum::<u32>()
+                + self.train_flows().iter().map(|f| f.visitors).sum::<u32>()
+                + self.ship_flows().iter().map(|f| f.visitors).sum::<u32>()
+                + self.marina_visitors();
             let bonus = crate::coach::Coaches::visitor_bonus_permille(visitors, self.census.population);
             demand.commercial = (demand.commercial + Fixed::from_permille(bonus as u16)).clamp01();
         }
@@ -1263,7 +1308,9 @@ impl World {
                 Command::DevelopService { kind } => {
                     // Sans arbre (démo, règles 13 et avant), tout est permis :
                     // rien à acheter.
-                    if self.development_on() {
+                    if kind.on_water() && !self.ferries_on() {
+                        self.events.push(SimEvent::CommandRejected { error: CommandError::Service(crate::service::ServiceError::Unavailable) });
+                    } else if self.development_on() {
                         match self.progression.develop(kind) {
                             Ok(points) => self.events.push(SimEvent::ServiceDeveloped { kind, points }),
                             Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Tree(error) }),
@@ -1282,6 +1329,9 @@ impl World {
                     }
                 }
                 Command::BuildBusStop { at } => self.build_bus_stop(at),
+                Command::RemoveBusStop { id } if self.ports.iter().any(|p| p.stop == id) => {
+                    self.reject_transit(crate::transit::TransitError::PortQuay);
+                }
                 Command::RemoveBusStop { id } => match self.transit.remove_stop(id).filter(|_| self.transit_on()) {
                     Some(lines_removed) => self.events.push(SimEvent::BusStopRemoved { lines_removed }),
                     None => self.reject_transit(crate::transit::TransitError::UnknownStop),
@@ -1315,6 +1365,8 @@ impl World {
                 Command::SetTrains { station, departures, fare_cents } => self.set_trains(station, departures, fare_cents),
                 Command::BuildMetro { from, via, to, level } => self.build_track(Net::Metro, from, via, to, level),
                 Command::RemoveMetro { at } => self.remove_track(Net::Metro, at),
+                Command::BuildFerryPier { at } => self.build_ferry_pier(at),
+                Command::SetShips { port, departures, fare_cents } => self.set_ships(port, departures, fare_cents),
                 Command::SetTaxiFare { km_cents } => {
                     if self.taxis_on() {
                         self.transit.set_taxi_km_cents(km_cents);
@@ -1453,6 +1505,7 @@ impl World {
         }
         let w = self.terrain.width() as usize;
         self.calm_water = water::settle(&self.water_ground, w, &self.resting_water);
+        self.water_changed();
         self.flood_risk = std::sync::OnceLock::new();
         self.growth_candidates_dirty = true;
         self.show_water();
@@ -1749,6 +1802,7 @@ impl World {
             Command::LayTramTracks { .. } | Command::BuildTramStop { .. } => Feature::TramLines.milestone(),
             Command::BuildRail { .. } | Command::RemoveRail { .. } | Command::SetTrains { .. } => Feature::Railways.milestone(),
             Command::BuildMetro { .. } | Command::RemoveMetro { .. } => Feature::Metro.milestone(),
+            Command::BuildFerryPier { .. } | Command::SetShips { .. } => Feature::Ferries.milestone(),
             _ => 0,
         };
         (!self.progression.reached(needed)).then_some(needed)
@@ -1875,14 +1929,7 @@ impl World {
         if self.trams_on() {
             let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             let taxis = self.taxi_inputs();
-            self.transit.refresh(
-                &self.roads,
-                &self.services,
-                self.tick,
-                size,
-                taxis.as_ref(),
-                crate::transit::Tracks { rails: (self.rules >= RAIL_RULES).then_some(&self.rails), metro: (self.rules >= METRO_RULES).then_some(&self.metro) },
-            );
+            self.refresh_transit(size, taxis.as_ref());
         }
         match self.plan_tram_stop(at) {
             Ok(place) => {
@@ -1918,14 +1965,7 @@ impl World {
         if self.taxis_on() {
             let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             let taxis = self.taxi_inputs();
-            self.transit.refresh(
-                &self.roads,
-                &self.services,
-                self.tick,
-                size,
-                taxis.as_ref(),
-                crate::transit::Tracks { rails: (self.rules >= RAIL_RULES).then_some(&self.rails), metro: (self.rules >= METRO_RULES).then_some(&self.metro) },
-            );
+            self.refresh_transit(size, taxis.as_ref());
         }
         match self.plan_taxi_stand(at) {
             Ok(place) => {
@@ -1964,6 +2004,157 @@ impl World {
 
     fn reject_transit(&mut self, error: crate::transit::TransitError) {
         self.events.push(SimEvent::CommandRejected { error: CommandError::Transit(error) });
+    }
+
+    /// Recalcule arrêts et lignes sur les réseaux d'aujourd'hui.
+    fn refresh_transit(&mut self, size: (u32, u32, i32), taxis: Option<&crate::transit::TaxiInputs>) {
+        let water = if self.ferries_on() { Some((self.water_map.get_or_init(|| self.build_water_map()), self.water_key)) } else { None };
+        let tracks = crate::transit::Tracks {
+            rails: (self.rules >= RAIL_RULES).then_some(&self.rails),
+            metro: (self.rules >= METRO_RULES).then_some(&self.metro),
+            water,
+        };
+        self.transit.refresh(&self.roads, &self.services, self.tick, size, taxis, tracks);
+    }
+
+    // ------------------------------------------------------------ bateaux
+
+    /// Les bateaux comptent-ils (règles [`FERRY_RULES`] et plus) ?
+    #[must_use]
+    pub fn ferries_on(&self) -> bool {
+        self.rules >= FERRY_RULES
+    }
+
+    /// L'eau a pu changer : carte de navigation à refaire.
+    fn water_changed(&mut self) {
+        self.water_map = std::sync::OnceLock::new();
+        self.water_key = self.water_key.wrapping_add(1);
+    }
+
+    fn build_water_map(&self) -> crate::ferry::WaterMap {
+        let (w, h) = (self.terrain.width(), self.terrain.height());
+        let heights = self.terrain.heights().as_slice();
+        let ground = |i: usize| self.water_ground.get(i).copied().unwrap_or(heights[i]);
+        crate::ferry::WaterMap::new(w, h, self.config.tile_size_m, |i| {
+            let level = if self.calm_water.is_empty() {
+                (heights[i] <= crate::terrain::WATER_LEVEL_CM).then_some(crate::terrain::WATER_LEVEL_CM)
+            } else {
+                Some(self.calm_water[i]).filter(|l| *l != crate::relief::DRY)
+            };
+            level.map(|l| l - ground(i)).filter(|d| *d > 0)
+        })
+    }
+
+    /// Eau navigable (eau au repos, sans les crues).
+    #[must_use]
+    pub fn water_map(&self) -> &crate::ferry::WaterMap {
+        self.water_map.get_or_init(|| self.build_water_map())
+    }
+
+    /// Révision de l'eau navigable (change quand l'eau ou le relief change).
+    #[must_use]
+    pub const fn water_key(&self) -> u32 {
+        self.water_key
+    }
+
+    /// Eau navigable derrière une emprise de port ou de marina (centre de
+    /// tuile), à [`crate::ferry::DOCK_REACH_M`] au plus du milieu de
+    /// l'arrière.
+    #[must_use]
+    pub fn dock_of(&self, plot: &crate::service::Plot) -> Option<Point> {
+        self.water_map().nearest_deep(plot.at(Fixed::ZERO, -plot.half_depth), crate::ferry::DOCK_REACH_M)
+    }
+
+    /// Quais des ports de voyageurs (règles 20 et plus).
+    #[must_use]
+    pub fn ports(&self) -> &[crate::ferry::Dock] {
+        if self.ferries_on() { &self.ports } else { &[] }
+    }
+
+    /// Navires vers l'extérieur (règles 20 et plus).
+    #[must_use]
+    pub fn seaways(&self) -> Option<&crate::ferry::Seaways> {
+        self.ferries_on().then_some(&self.seaways)
+    }
+
+    /// Voyageurs par jour des navires des ports.
+    #[must_use]
+    pub fn ship_flows(&self) -> Vec<crate::ferry::ShipFlow> {
+        if !self.ferries_on() {
+            return Vec::new();
+        }
+        self.seaways.flows(self.census.population, self.census.commercial_jobs)
+    }
+
+    /// Visiteurs par jour des marinas.
+    #[must_use]
+    pub fn marina_visitors(&self) -> u32 {
+        if !self.ferries_on() {
+            return 0;
+        }
+        self.services.iter().filter(|s| s.kind == ServiceKind::Marina).count() as u32 * crate::ferry::marina_visitors(self.census.population)
+    }
+
+    /// Où irait un embarcadère posé près de `at` : quai sur l'eau, rive.
+    ///
+    /// # Errors
+    /// Voir [`crate::transit::TransitError`].
+    pub fn plan_ferry_pier(&self, at: Point) -> Result<(Point, Point), crate::transit::TransitError> {
+        use crate::transit::TransitError;
+        if !self.ferries_on() {
+            return Err(TransitError::Unavailable);
+        }
+        let water = self.water_map();
+        let dock = water.nearest_deep(at, crate::ferry::PIER_REACH_M).ok_or(TransitError::NoWater)?;
+        let shore = water.nearest_shallow(dock, crate::ferry::PIER_REACH_M).ok_or(TransitError::NoWater)?;
+        if !self.owns_point(shore) {
+            return Err(TransitError::NotOwned);
+        }
+        let spacing = Fixed::from_int(crate::ferry::PIER_SPACING_M);
+        if self.transit.stops().iter().any(|s| s.kind == crate::transit::StopKind::Ferry && s.at.distance(dock) < spacing) {
+            return Err(TransitError::TooClose);
+        }
+        if crate::ferry::PIER_COST_CENTS > self.treasury.funds_cents {
+            return Err(TransitError::InsufficientFunds);
+        }
+        Ok((dock, shore))
+    }
+
+    fn build_ferry_pier(&mut self, at: Point) {
+        match self.plan_ferry_pier(at) {
+            Ok((dock, shore)) => {
+                let id = self.transit.add_ferry_stop(dock, shore);
+                self.treasury.pay_works(crate::ferry::PIER_COST_CENTS);
+                self.events.push(SimEvent::FerryPierBuilt { id, cost_cents: crate::ferry::PIER_COST_CENTS });
+            }
+            Err(error) => self.reject_transit(error),
+        }
+    }
+
+    fn set_ships(&mut self, port: u32, departures: u8, fare_cents: u16) {
+        if !self.ferries_on() {
+            return self.reject_transit(crate::transit::TransitError::Unavailable);
+        }
+        if !self.ports.iter().any(|p| p.service == port) {
+            return self.reject_transit(crate::transit::TransitError::UnknownStation);
+        }
+        self.seaways.set(crate::ferry::ShipSettings { port, departures, fare_cents });
+        self.events.push(SimEvent::ShipsChanged { port });
+    }
+
+    /// Bateaux pour un mois (centimes) : billets des navires, loyers des
+    /// marinas ; entretien des ports, embarcadères, ferries, navires et
+    /// marinas.
+    fn ferry_month_cents(&self) -> (i64, i64, i64) {
+        let days = self.config.days_per_month as i64;
+        let fares = self.ship_flows().iter().map(|f| i64::from(f.outbound + f.visitors) * days * i64::from(self.seaways.settings(f.port).fare_cents)).sum();
+        let marinas = self.services.iter().filter(|s| s.kind == ServiceKind::Marina).count() as i64;
+        let ports = self.ports.len() as u32;
+        let upkeep = i64::from(ports) * crate::ferry::PORT_UPKEEP_CENTS
+            + self.transit.ferry_upkeep_cents(ports)
+            + self.seaways.upkeep_cents()
+            + marinas * crate::ferry::MARINA_UPKEEP_CENTS;
+        (fares, marinas * i64::from(crate::ferry::MARINA_BERTHS) * crate::ferry::BERTH_FEE_CENTS, upkeep)
     }
 
     // ------------------------------------------------------------ train
@@ -2357,14 +2548,7 @@ impl World {
         let size = (self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
         if self.transit_on() {
             let taxis = self.taxi_inputs();
-            self.transit.refresh(
-                &self.roads,
-                &self.services,
-                self.tick,
-                size,
-                taxis.as_ref(),
-                crate::transit::Tracks { rails: (self.rules >= RAIL_RULES).then_some(&self.rails), metro: (self.rules >= METRO_RULES).then_some(&self.metro) },
-            );
+            self.refresh_transit(size, taxis.as_ref());
         }
         match self.plan_bus_stop(at) {
             Ok(place) => {
@@ -2731,6 +2915,13 @@ impl World {
                 if kind == ServiceKind::SubwayStation && self.metro_on() {
                     self.lay_station_track(Net::Metro, id);
                 }
+                if kind == ServiceKind::FerryPort && self.ferries_on() {
+                    if let Some(dock) = self.dock_of(&plan.plot) {
+                        let shore = plan.plot.at(Fixed::ZERO, -plan.plot.half_depth);
+                        let stop = self.transit.add_ferry_stop(dock, shore);
+                        self.ports.push(crate::ferry::Dock { service: id, stop, dock, shore });
+                    }
+                }
                 self.refresh_service_tiles();
                 // Rien ne pousse plus ici.
                 let covered: Vec<TileId> = self.service_tiles.iter().map(|t| TileId::new(*t)).collect();
@@ -2757,6 +2948,10 @@ impl World {
             }
             if kind == ServiceKind::SubwayStation && self.metro_on() {
                 self.drop_station_track(Net::Metro, service.id, service.plot);
+            }
+            if let Some(k) = self.ports.iter().position(|p| p.service == service.id) {
+                let port = self.ports.remove(k);
+                self.transit.remove_stop(port.stop);
             }
             self.refresh_service_tiles();
             self.events.push(SimEvent::ServiceRemoved { kind });
@@ -2797,6 +2992,7 @@ impl World {
         }
         self.terrain_revision = self.terrain_revision.wrapping_add(1);
         self.growth_candidates_dirty = true;
+        self.water_changed();
     }
 
     /// Annule le dernier geste, s'il est encore réversible en entier.
@@ -5522,5 +5718,146 @@ mod tests {
             (w.pollution().unwrap().clone(), w.snapshot())
         };
         assert_eq!(run(), run());
+    }
+
+    /// Un fleuve droit du nord au sud (tuiles x 60 à 67, 4 m de fond), une
+    /// rue sur chaque rive (x 50 et x 78).
+    fn harbour_town(rules: u32) -> World {
+        let (w, h) = (160u32, 100u32);
+        let heights = (0..w * h).map(|i| if (60..=67).contains(&(i % w)) { -400 } else { 300 }).collect();
+        let mut config = SimConfig {
+            road_construction: false,
+            building_construction: false,
+            power_required: false,
+            water_required: false,
+            police_required: false,
+            fire_required: false,
+            education_required: false,
+            health_required: false,
+            garbage_required: false,
+            pollution: false,
+            ..SimConfig::default()
+        };
+        config.budget.start_funds_cents = 500_000_000;
+        let mut world = World::new(config, 7, Terrain::from_heights(w, h, heights).unwrap());
+        world.set_rules(rules);
+        let street = crate::road::RoadSpec::TWO_WAY;
+        world.queue(Command::BuildRoad { from: tile_point(50, 1), to: tile_point(50, 98), spec: street });
+        world.queue(Command::BuildRoad { from: tile_point(78, 1), to: tile_point(78, 98), spec: street });
+        world.tick();
+        world
+    }
+
+    #[test]
+    fn ports_and_piers_run_ferry_lines_on_the_river() {
+        use crate::transit::{LineState, StopKind, TransitError};
+        let mut town = harbour_town(RULES);
+        let water = town.water_map();
+        assert!(water.deep_at(tile_point(62, 50)) && !water.deep_at(tile_point(58, 50)));
+        // Le port, sur la rive ouest, le dos au fleuve.
+        assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::FerryPort, at: tile_point(55, 30) }).is_empty());
+        let port = *town.ports().first().expect("quai du port");
+        assert!(town.water_map().deep_at(port.dock) && !town.water_map().deep_at(port.shore));
+        // Loin de l'eau : refusé.
+        let far = town.plan_service(ServiceKind::FerryPort, tile_point(46, 70));
+        assert_eq!(far.map(|_| ()).map_err(|e| e.0), Err(ServiceError::NoDock));
+        // Deux embarcadères, un sur chaque rive ; trop près d'un autre quai :
+        // refusé ; loin de l'eau : refusé.
+        let funds = town.treasury().funds_cents;
+        assert!(rejects(&mut town, Command::BuildFerryPier { at: tile_point(58, 60) }).is_empty());
+        assert_eq!(town.treasury().funds_cents, funds - crate::ferry::PIER_COST_CENTS);
+        assert!(rejects(&mut town, Command::BuildFerryPier { at: tile_point(70, 85) }).is_empty());
+        assert_eq!(rejects(&mut town, Command::BuildFerryPier { at: tile_point(58, 64) }), [CommandError::Transit(TransitError::TooClose)]);
+        assert_eq!(rejects(&mut town, Command::BuildFerryPier { at: tile_point(30, 60) }), [CommandError::Transit(TransitError::NoWater)]);
+        let quays: Vec<u32> = town.transit().unwrap().stops().iter().filter(|s| s.kind == StopKind::Ferry).map(|s| s.id).collect();
+        assert_eq!(quays.len(), 3);
+        // Le quai d'un port ne se retire pas seul.
+        assert_eq!(rejects(&mut town, Command::RemoveBusStop { id: port.stop }), [CommandError::Transit(TransitError::PortQuay)]);
+        // Une ligne de ferry : du port aux deux embarcadères et retour.
+        assert!(rejects(&mut town, Command::CreateLine { stops: quays.clone() }).is_empty());
+        town.tick();
+        let transit = town.transit().unwrap();
+        let (line, status) = (&transit.lines()[0], transit.status(0).unwrap());
+        assert!(line.ferry && !line.bus());
+        assert_eq!(status.state, LineState::Running);
+        assert_eq!((status.running, transit.running_ferries()), (2, (2, crate::ferry::FERRIES_PER_PORT)));
+        let route = status.route.as_ref().unwrap();
+        assert!(route.water.iter().all(|p| town.water_map().deep_at(*p)));
+        assert_eq!(route.water.first(), route.water.last());
+        assert_eq!(route.stops.len(), 4);
+        // Trois arrêts d'une minute et quelque 600 m à 25 km/h.
+        assert!(route.cycle_ms() > 3 * crate::ferry::DWELL_MS + crate::ferry::sail_ms(Fixed::from_int(500), crate::ferry::KPH), "{}", route.cycle_ms());
+        assert_eq!(status.capacity as u64, 2 * u64::from(crate::ferry::SEATS) * 3_600_000 / route.cycle_ms());
+        // Les navires du port descendent le fleuve jusqu'au bord de la carte.
+        let seaway = town.seaways().unwrap().status_of(port.service).unwrap().clone();
+        assert_eq!(seaway.state, crate::ferry::SeawayState::Running);
+        let end = *seaway.route.last().unwrap();
+        assert!(end.y < Fixed::from_int(8) || end.y > Fixed::from_int(99 * 8));
+        assert!(rejects(&mut town, Command::SetShips { port: port.service, departures: 0, fare_cents: 1_000 }).is_empty());
+        town.tick();
+        assert_eq!(town.seaways().unwrap().status_of(port.service).unwrap().state, crate::ferry::SeawayState::Off);
+        assert_eq!(rejects(&mut town, Command::SetShips { port: 99, departures: 1, fare_cents: 0 }), [CommandError::Transit(TransitError::UnknownStation)]);
+        // Entretien : le port, un embarcadère de plus que le quai du port,
+        // deux ferries.
+        let estimate = town.budget_estimate();
+        assert!(estimate.transit_upkeep_cents >= crate::ferry::PORT_UPKEEP_CENTS + 2 * crate::ferry::PIER_UPKEEP_CENTS + 2 * crate::ferry::UPKEEP_CENTS);
+        // Le port démoli emporte son quai ; la ligne garde ses deux
+        // embarcadères mais n'a plus de ferries.
+        town.queue(Command::RemoveService { id: port.service });
+        town.tick();
+        assert!(town.ports().is_empty());
+        let transit = town.transit().unwrap();
+        assert_eq!(transit.lines()[0].stops.len(), 2);
+        assert_eq!(transit.status(0).unwrap().state, LineState::NoBuses);
+    }
+
+    #[test]
+    fn marinas_rent_berths_bring_visitors_and_lift_land_value() {
+        let mut town = harbour_town(RULES);
+        town.queue(Command::ZoneRect { rect: Rect::new(40, 10, 48, 90), zone: ZoneType::Residential });
+        town.tick();
+        for _ in 0..8 {
+            town.tick();
+        }
+        let tile = |x: u32, y: u32| town.zoning().grid().tile_at(x, y).unwrap();
+        let (near, far) = (tile(46, 22), tile(46, 85));
+        assert_eq!(town.land_value().get(near), town.land_value().get(far));
+        assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::Marina, at: tile_point(55, 22) }).is_empty());
+        assert!(town.dock_of(&town.services()[0].plot).is_some());
+        for _ in 0..8 {
+            town.tick();
+        }
+        let tile = |x: u32, y: u32| town.zoning().grid().tile_at(x, y).unwrap();
+        let (near, far) = (tile(46, 22), tile(46, 85));
+        assert!(town.land_value().get(near) > town.land_value().get(far));
+        assert_eq!(town.marina_visitors(), crate::ferry::marina_visitors(town.census().population));
+        let estimate = town.budget_estimate();
+        assert_eq!(estimate.marina_income_cents, i64::from(crate::ferry::MARINA_BERTHS) * crate::ferry::BERTH_FEE_CENTS);
+        // Loin de l'eau : refusée.
+        let far = town.plan_service(ServiceKind::Marina, tile_point(46, 70));
+        assert_eq!(far.map(|_| ()).map_err(|e| e.0), Err(ServiceError::NoDock));
+    }
+
+    #[test]
+    fn boats_wait_for_rules_20_and_old_games_replay() {
+        let mut old = harbour_town(FERRY_RULES - 1);
+        assert_eq!(
+            rejects(&mut old, Command::BuildService { kind: ServiceKind::FerryPort, at: tile_point(55, 30) }),
+            [CommandError::Service(ServiceError::Unavailable)]
+        );
+        assert_eq!(
+            rejects(&mut old, Command::BuildService { kind: ServiceKind::Marina, at: tile_point(55, 22) }),
+            [CommandError::Service(ServiceError::Unavailable)]
+        );
+        assert_eq!(rejects(&mut old, Command::BuildFerryPier { at: tile_point(58, 60) }), [CommandError::Transit(crate::transit::TransitError::Unavailable)]);
+        assert_eq!(
+            rejects(&mut old, Command::SetShips { port: 0, departures: 1, fare_cents: 0 }),
+            [CommandError::Transit(crate::transit::TransitError::Unavailable)]
+        );
+        assert!(old.seaways().is_none() && old.ports().is_empty() && old.ship_flows().is_empty());
+        assert!(
+            !crate::progression::unlocks_under(ServiceKind::FerryPort.milestone(), FERRY_RULES - 1).features.contains(&crate::progression::Feature::Ferries)
+        );
+        assert!(!crate::progression::unlocks_under(ServiceKind::Marina.milestone(), FERRY_RULES - 1).services.contains(&ServiceKind::Marina));
     }
 }

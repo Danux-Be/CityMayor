@@ -28,7 +28,8 @@ pub fn stop_spot(world: &World, index: usize) -> Option<StopSpot> {
     let transit = world.transit()?;
     let place = transit.place(index)?;
     // Gare : son quai est sur une voie ferrée, pas au bord d'une rue.
-    if place.rail {
+    // Quai de ferry : sur l'eau (`boats::harbour`).
+    if place.rail || place.water {
         return None;
     }
     let segment = world.roads().segment(place.segment)?;
@@ -97,6 +98,24 @@ pub fn line_ribbons(world: &World, focus: Option<u32>) -> UrbanMesh {
             None => (1.3, 0.85),
         };
         let color = [rgb[0], rgb[1], rgb[2], alpha];
+        // Ferry : le tracé sur l'eau, redécoupé tous les 10 m (la surface
+        // suit les biefs).
+        if line.ferry {
+            let mut flat: Vec<[f32; 2]> = Vec::new();
+            for pair in route.water.windows(2) {
+                let (a, b) = ([pair[0].x.to_f32(), pair[0].y.to_f32()], [pair[1].x.to_f32(), pair[1].y.to_f32()]);
+                let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / 10.0).ceil().max(1.0) as usize;
+                flat.extend((0..n).map(|k| {
+                    let t = k as f32 / n as f32;
+                    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+                }));
+            }
+            if let Some(last) = route.water.last() {
+                flat.push([last.x.to_f32(), last.y.to_f32()]);
+            }
+            ribbon_on(world, &flat, 0.0, width * 2.0, color, &mut mesh, true);
+            continue;
+        }
         for (segment, forward) in &route.route[..route.route.len().saturating_sub(1)] {
             let Some(seg) = world.roads().segment(*segment) else { continue };
             let Some(mut points) = world.roads().segment_polyline(*segment, 12) else { continue };
@@ -118,6 +137,11 @@ pub fn line_ribbons(world: &World, focus: Option<u32>) -> UrbanMesh {
 
 /// Bande de largeur `width` décalée de `lat` à droite d'une polyligne.
 fn ribbon(world: &World, points: &[[f32; 2]], lat: f32, width: f32, color: [f32; 4], mesh: &mut UrbanMesh) {
+    ribbon_on(world, points, lat, width, color, mesh, false);
+}
+
+/// [`ribbon`], sur l'eau si `water` (lignes de ferry).
+fn ribbon_on(world: &World, points: &[[f32; 2]], lat: f32, width: f32, color: [f32; 4], mesh: &mut UrbanMesh, water: bool) {
     if points.len() < 2 {
         return;
     }
@@ -130,7 +154,8 @@ fn ribbon(world: &World, points: &[[f32; 2]], lat: f32, width: f32, color: [f32;
         let right = [-dz / len, dx / len];
         for off in [lat - width * 0.5, lat + width * 0.5] {
             let (x, z) = (p[0] + right[0] * off, p[1] + right[1] * off);
-            mesh.positions.push([x, ground_altitude_m(world, x, z) + 0.35, z]);
+            let y = if water { crate::nature::surface_altitude_m(world, x, z) } else { ground_altitude_m(world, x, z) };
+            mesh.positions.push([x, y + 0.35, z]);
             mesh.colors.push(color);
         }
     }

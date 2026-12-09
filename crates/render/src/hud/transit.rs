@@ -12,7 +12,6 @@ use sim_core::transit::{
 use sim_core::{Command, LineSettings, World};
 
 use super::{Selected, Tools};
-use crate::nature::ground_altitude_m;
 use crate::urban;
 use crate::viewer::Texts;
 
@@ -65,6 +64,7 @@ pub(super) fn lines_content(tools: &Tools, world: &World, texts: &Texts) -> Card
         }
         rows.extend(train_summary(world, texts));
         rows.extend(metro_summary(world, texts));
+        rows.extend(ferry_summary(world, texts));
         let flows = world.coach_flows();
         if !transit.coaches().status().is_empty() {
             let travellers: u32 = flows.iter().map(|f| f.outbound + f.visitors).sum();
@@ -81,7 +81,9 @@ pub(super) fn lines_content(tools: &Tools, world: &World, texts: &Texts) -> Card
         let status = transit.status(i);
         let value = match status {
             Some(s) if s.state == LineState::Running => texts.format(
-                if line.metro {
+                if line.ferry {
+                    "lines-row-ferry"
+                } else if line.metro {
                     "lines-row-metro"
                 } else if line.train {
                     "lines-row-train"
@@ -125,7 +127,9 @@ pub(super) fn line_card(world: &World, id: u32, texts: &Texts) -> Card {
         rows.push((texts.text("info-line-round"), texts.format("unit-minutes", &[("value", Arg::from(minutes(route.cycle_ms())))])));
     }
     rows.push((
-        texts.text(if line.metro {
+        texts.text(if line.ferry {
+            "info-line-ferries"
+        } else if line.metro {
             "info-line-metros"
         } else if line.train {
             "info-line-trains"
@@ -136,7 +140,9 @@ pub(super) fn line_card(world: &World, id: u32, texts: &Texts) -> Card {
         }),
         texts.format("info-line-buses-value", &[("running", Arg::from(status.running)), ("wanted", Arg::from(line.buses))]),
     ));
-    let vehicle = if line.metro {
+    let vehicle = if line.ferry {
+        "line-vehicle-ferry"
+    } else if line.metro {
         "line-vehicle-metro"
     } else if line.train {
         "line-vehicle-train"
@@ -190,6 +196,23 @@ pub(super) fn stop_card(world: &World, id: u32, texts: &Texts) -> Card {
     let lines: Vec<String> = transit.lines_at(id).into_iter().map(|i| transit.lines()[i].number.to_string()).collect();
     let (boarding, alighting) = world.traffic().stop_use(index);
     let state = if transit.place(index).is_some() { texts.text("stop-in-service") } else { texts.text(LineState::StopOffRoad.message_key()) };
+    if kind == StopKind::Ferry {
+        // Embarcadère (ou quai d'un port, entretenu par le port).
+        let port = world.ports().iter().any(|p| p.stop == id);
+        let mut rows = vec![
+            (texts.text("info-status"), state),
+            (texts.text("info-stop-lines"), if lines.is_empty() { texts.text("stop-no-line") } else { lines.join(", ") }),
+            (texts.text("info-stop-boarding"), text::number(texts, i64::from(boarding))),
+            (texts.text("info-stop-alighting"), text::number(texts, i64::from(alighting))),
+        ];
+        if !port {
+            rows.push((
+                texts.text("info-upkeep"),
+                texts.format("info-per-month", &[("value", Arg::from(text::money(texts, sim_core::ferry::PIER_UPKEEP_CENTS)))]),
+            ));
+        }
+        return Some((texts.text(if port { "info-port-quay" } else { "info-ferry-pier" }), rows));
+    }
     if matches!(kind, StopKind::Train | StopKind::Metro) {
         // Quais d'une gare : leur entretien est celui de la gare.
         return Some((
@@ -226,6 +249,7 @@ pub(super) fn stop_card(world: &World, id: u32, texts: &Texts) -> Card {
 /// État d'une ligne : « pas de tram » (ou de train) plutôt que « pas de bus ».
 fn state_key(line: &sim_core::transit::TransitLine, state: LineState) -> &'static str {
     match state {
+        LineState::NoBuses if line.ferry => "line-state-no-ferries",
         LineState::NoBuses if line.metro => "line-state-no-metros",
         LineState::NoBuses if line.train => "line-state-no-trains",
         LineState::NoBuses if line.tram => "line-state-no-trams",
@@ -259,6 +283,78 @@ fn train_summary(world: &World, texts: &Texts) -> Vec<(String, String)> {
         ));
     }
     rows
+}
+
+/// Lignes « Ferries » et « Navires » du panneau des lignes (règles 20 et
+/// plus).
+fn ferry_summary(world: &World, texts: &Texts) -> Vec<(String, String)> {
+    let (Some(transit), Some(seaways)) = (world.transit(), world.seaways()) else { return Vec::new() };
+    let (running, fleet) = transit.running_ferries();
+    let quays = transit.ferry_quays();
+    let mut rows = Vec::new();
+    if fleet > 0 || quays > 0 {
+        rows.push((
+            texts.text("lines-ferries"),
+            texts.format("lines-ferries-row", &[("running", Arg::from(running)), ("fleet", Arg::from(fleet)), ("quays", Arg::from(quays))]),
+        ));
+    }
+    if !seaways.status().is_empty() {
+        let travellers: u32 = world.ship_flows().iter().map(|f| f.outbound + f.visitors).sum();
+        rows.push((
+            texts.text("lines-ships"),
+            texts.format(
+                "lines-ships-row",
+                &[("travellers", Arg::from(text::number(texts, i64::from(travellers)))), ("ports", Arg::from(seaways.status().len()))],
+            ),
+        ));
+    }
+    rows
+}
+
+/// Lignes de la fiche d'un port de passagers : ferries, navires vers
+/// l'extérieur.
+pub(super) fn ship_rows(world: &World, port: u32, texts: &Texts) -> Vec<(String, String)> {
+    let (Some(transit), Some(seaways)) = (world.transit(), world.seaways()) else { return Vec::new() };
+    let (running, fleet) = transit.running_ferries();
+    let mut rows =
+        vec![(texts.text("info-ferry-fleet"), texts.format("info-train-fleet-value", &[("running", Arg::from(running)), ("fleet", Arg::from(fleet))]))];
+    let settings = seaways.settings(port);
+    if let Some(status) = seaways.status_of(port) {
+        rows.push((texts.text("info-ships"), texts.text(status.state.message_key())));
+        if status.state == sim_core::ferry::SeawayState::Running {
+            let km = format!("{:.1}", status.length_m.to_f32() / 1000.0);
+            rows.push((
+                texts.text("info-ship-route"),
+                format!(
+                    "{} · {}",
+                    texts.format("unit-kilometers", &[("value", Arg::from(km))]),
+                    texts.format("unit-minutes", &[("value", Arg::from(minutes(status.one_way_ms).max(1)))])
+                ),
+            ));
+            rows.push((texts.text("info-ship-ships"), status.ships.to_string()));
+            rows.push((texts.text("info-ship-seats"), text::number(texts, i64::from(status.seats_per_day))));
+        }
+    }
+    rows.push((texts.text("info-ship-departures"), texts.format("ship-departures-value", &[("departures", Arg::from(settings.departures))])));
+    if let Some(flow) = world.ship_flows().into_iter().find(|f| f.port == port) {
+        rows.push((texts.text("info-ship-outbound"), text::number(texts, i64::from(flow.outbound))));
+        rows.push((texts.text("info-ship-visitors"), text::number(texts, i64::from(flow.visitors))));
+    }
+    rows.push((texts.text("info-ship-fare"), fare(texts, settings.fare_cents)));
+    rows
+}
+
+/// Lignes de la fiche d'une marina : anneaux, visiteurs, loyers.
+pub(super) fn marina_rows(world: &World, texts: &Texts) -> Vec<(String, String)> {
+    use sim_core::ferry::{BERTH_FEE_CENTS, MARINA_BERTHS};
+    let marinas = world.services().iter().filter(|s| s.kind == ServiceKind::Marina).count().max(1) as u32;
+    let per_month = |cents: i64| texts.format("info-per-month", &[("value", Arg::from(text::money(texts, cents)))]);
+    vec![
+        (texts.text("info-marina-berths"), MARINA_BERTHS.to_string()),
+        (texts.text("info-marina-visitors"), text::number(texts, i64::from(world.marina_visitors() / marinas))),
+        (texts.text("info-marina-rent"), per_month(i64::from(MARINA_BERTHS) * BERTH_FEE_CENTS)),
+        (texts.text("info-marina-value"), texts.format("marina-value-value", &[("reach", Arg::from(sim_core::ferry::MARINA_REACH_M))])),
+    ]
 }
 
 /// Ligne « Métro » du panneau des lignes (règles 19 et plus).
@@ -394,7 +490,7 @@ pub(super) fn step_line(tools: &mut Tools, world: &World, delta: i8) {
 
 /// Pastille au sol (octogone) de rayon `r` (m).
 pub(super) fn disc(world: &World, at: [f32; 2], r: f32, color: [f32; 4], data: &mut urban::UrbanMesh) {
-    let y = ground_altitude_m(world, at[0], at[1]) + 0.7;
+    let y = crate::nature::surface_altitude_m(world, at[0], at[1]) + 0.7;
     let base = data.positions.len() as u32;
     data.positions.push([at[0], y, at[1]]);
     data.colors.push(color);
@@ -418,7 +514,7 @@ pub(super) fn dash(world: &World, a: [f32; 2], b: [f32; 2], w: f32, color: [f32;
     let (nx, nz) = (-dz / len * w * 0.5, dx / len * w * 0.5);
     let base = data.positions.len() as u32;
     for (x, z) in [(a[0] + nx, a[1] + nz), (a[0] - nx, a[1] - nz), (b[0] - nx, b[1] - nz), (b[0] + nx, b[1] + nz)] {
-        data.positions.push([x, ground_altitude_m(world, x, z) + 0.65, z]);
+        data.positions.push([x, crate::nature::surface_altitude_m(world, x, z) + 0.65, z]);
         data.colors.push(color);
     }
     data.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -520,6 +616,7 @@ pub(super) fn taxi_depot_selected(tools: &Tools, world: &World) -> bool {
 pub(super) fn station_selected(tools: &Tools, world: &World) -> bool {
     (world.taxis_on() && selected_service(tools, world, ServiceKind::BusStation).is_some())
         || (world.rails_on() && selected_service(tools, world, ServiceKind::TrainStation).is_some())
+        || (world.ferries_on() && selected_service(tools, world, ServiceKind::FerryPort).is_some())
 }
 
 /// Bouton de réglage des taxis ou des cars : la commande à envoyer.
@@ -529,6 +626,17 @@ pub(super) fn taxi_command(tools: &Tools, world: &World, change: super::TaxiChan
     let step = |value: u16, delta: i8, by: u16, max: u16| (i32::from(value) + i32::from(delta) * i32::from(by)).clamp(0, i32::from(max)) as u16;
     match change {
         TaxiChange::Fare(d) => Some(Command::SetTaxiFare { km_cents: step(transit.taxi_km_cents(), d, TAXI_KM_STEP_CENTS, MAX_TAXI_KM_CENTS) }),
+        TaxiChange::Departures(d) | TaxiChange::CoachFare(d) if selected_service(tools, world, ServiceKind::FerryPort).is_some() => {
+            use sim_core::ferry::{MAX_SHIP_DEPARTURES, MAX_SHIP_FARE_CENTS, SHIP_FARE_STEP_CENTS};
+            let port = selected_service(tools, world, ServiceKind::FerryPort)?;
+            let mut s = world.seaways()?.settings(port);
+            if matches!(change, TaxiChange::Departures(_)) {
+                s.departures = step(u16::from(s.departures), d, 1, u16::from(MAX_SHIP_DEPARTURES)) as u8;
+            } else {
+                s.fare_cents = step(s.fare_cents, d, SHIP_FARE_STEP_CENTS, MAX_SHIP_FARE_CENTS);
+            }
+            Some(Command::SetShips { port, departures: s.departures, fare_cents: s.fare_cents })
+        }
         TaxiChange::Departures(d) | TaxiChange::CoachFare(d) if selected_service(tools, world, ServiceKind::TrainStation).is_some() => {
             use sim_core::rail::{MAX_TRAIN_DEPARTURES, MAX_TRAIN_FARE_CENTS, TRAIN_FARE_STEP_CENTS};
             let station = selected_service(tools, world, ServiceKind::TrainStation)?;

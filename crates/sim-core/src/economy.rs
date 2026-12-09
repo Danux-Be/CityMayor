@@ -72,6 +72,10 @@ pub struct BudgetBreakdown {
     pub coach_fares_cents: i64,
     /// Billets des trains de l'extérieur (règles 18 et plus).
     pub train_fares_cents: i64,
+    /// Billets des navires vers l'extérieur, loyers des places de marina
+    /// (règles 20 et plus).
+    pub ferry_fares_cents: i64,
+    pub marina_income_cents: i64,
     /// Travaux déjà payés dans le mois (terrassement), remboursements déduits.
     pub works_cents: i64,
 }
@@ -92,6 +96,8 @@ pub struct NatureBudget {
     pub taxi_fares_cents: i64,
     pub coach_fares_cents: i64,
     pub train_fares_cents: i64,
+    pub ferry_fares_cents: i64,
+    pub marina_income_cents: i64,
 }
 
 impl BudgetBreakdown {
@@ -106,6 +112,8 @@ impl BudgetBreakdown {
             .saturating_add(self.taxi_fares_cents)
             .saturating_add(self.coach_fares_cents)
             .saturating_add(self.train_fares_cents)
+            .saturating_add(self.ferry_fares_cents)
+            .saturating_add(self.marina_income_cents)
     }
 
     #[must_use]
@@ -196,6 +204,8 @@ impl Treasury {
             taxi_fares_cents: nature.taxi_fares_cents,
             coach_fares_cents: nature.coach_fares_cents,
             train_fares_cents: nature.train_fares_cents,
+            ferry_fares_cents: nature.ferry_fares_cents,
+            marina_income_cents: nature.marina_income_cents,
             works_cents: self.works_cents,
         }
     }
