@@ -586,3 +586,5 @@ progress-points = +{ $points } development points
 progress-permits = { $permits } land permits
 progress-unlocks = Unlocks
 progress-column = M{ $number }
+budget-balance = Income { $income } · Expenses { $expenses }
+info-of = of
