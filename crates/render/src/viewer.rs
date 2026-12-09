@@ -269,6 +269,10 @@ pub fn run() {
     } else if std::env::var_os("CITYMAYOR_CORNERS").is_some() {
         // Quartier en damier : les bâtiments d'angle (vérification visuelle).
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "corners".into(), ticks: 4_000 }))
+    } else if let Some(map) = std::env::var_os("CITYMAYOR_MOTORWAY").filter(|_| tour) {
+        // Visite des échangeurs d'une grande carte neuve
+        // (`CITYMAYOR_MOTORWAY=valley:3:1024`).
+        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: map.to_string_lossy().into_owned(), ticks: 4 }))
     } else if tour {
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "demo".into(), ticks: PRESIMULATION_TICKS }))
     } else {
@@ -3331,6 +3335,18 @@ impl Tour {
             .iter()
             .map(|(name, fx, fz, yaw, pitch, distance)| ((*name).to_owned(), Vec3::new(w * (0.5 + fx), 0.0, h * (0.5 + fz)), *yaw, *pitch, *distance))
             .collect();
+        // Échangeurs d'autoroute (`CITYMAYOR_MOTORWAY`) : trois vues chacun.
+        if std::env::var_os("CITYMAYOR_MOTORWAY").is_some() {
+            let mut views = Vec::new();
+            for (k, p) in scene::interchange_centers(world).into_iter().enumerate() {
+                let at = Vec3::new(p[0], nature::ground_altitude_m(world, p[0], p[1]), p[1]);
+                views.push((format!("echangeur-{k}-dessus"), at, 0.0, 1.45, 620.0));
+                views.push((format!("echangeur-{k}-biais"), at, 0.7, 0.55, 560.0));
+                views.push((format!("echangeur-{k}-rasant"), at, 2.3, 0.22, 230.0));
+            }
+            views.push(("autoroute-vue".to_owned(), Vec3::new(w * 0.5, 0.0, h * 0.5), 0.0, 1.5, 6_000.0));
+            return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views, times: Vec::new() };
+        }
         // Inspection des carrefours : deux vues par nœud, et rien d'autre.
         if std::env::var_os("CITYMAYOR_NODES").is_some() {
             let views = scene::junction_nodes(world)

@@ -40,7 +40,7 @@ pub fn scenario_with_rules(name: &str, rules: u32) -> Option<World> {
             if !large {
                 return Some(scene::map_world(map, seed));
             }
-            Some(with_progression(scene::large_map_world(map, seed), free, rules))
+            Some(with_progression(scene::large_map_world_with_rules(map, seed, rules), free, rules))
         }
     }
 }
@@ -608,6 +608,7 @@ mod tests {
             sim_core::AIR_RULES - 1,
             sim_core::FREIGHT_RULES - 1,
             sim_core::BRIDGE_RULES - 1,
+            sim_core::HIGHWAY_RULES - 1,
             sim_core::RULES,
         ] {
             let mut world = scenario_with_rules("demo", rules).unwrap();
@@ -655,12 +656,12 @@ mod tests {
 
     #[test]
     fn large_maps_reload_with_their_land() {
-        let name = map_scenario(MapType::Valley, 3, true);
+        let name = map_scenario(MapType::Valley, 4, true);
         // Une carte déjà prévisualisée sert telle quelle, une seule fois,
         // avec ou sans paliers.
-        remember(map_scenario(MapType::Valley, 3, false), crate::scene::large_map_world(MapType::Valley, 3));
+        remember(map_scenario(MapType::Valley, 4, false), crate::scene::large_map_world(MapType::Valley, 4));
         let mut session = new_game(&name, "Town", 2, &mut |_| {}).unwrap();
-        assert!(remembered(&map_scenario(MapType::Valley, 3, false)).is_none());
+        assert!(remembered(&map_scenario(MapType::Valley, 4, false)).is_none());
         assert!(session.world.progression().is_none(), "tout est débloqué");
         let row = (0..16).find(|r| session.world.check_parcel(4, *r).is_ok()).unwrap();
         session.world.queue(Command::BuyLand { column: 4, row });
@@ -713,7 +714,8 @@ mod tests {
         old.set_rules(sim_core::PROGRESSION_RULES - 1);
         old.tick();
         assert!(old.progression().is_none());
-        assert_eq!(old.journal().len() + 1, scenario(&name).unwrap().journal().len());
+        let paced = scenario_with_rules(&name, sim_core::PROGRESSION_RULES).unwrap();
+        assert_eq!(old.journal().len() + 1, paced.journal().len());
         assert!(scenario("valley:3:free").is_none() && scenario("valley:3:1024:free:free").is_none());
     }
 

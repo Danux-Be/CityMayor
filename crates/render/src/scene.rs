@@ -866,9 +866,39 @@ pub const LARGE_MAP_TILES: u32 = 1_024;
 /// d'abord qu'un bloc de 2 km autour de son autoroute.
 #[must_use]
 pub fn large_map_world(map: MapType, seed: u64) -> World {
+    large_map_world_with_rules(map, seed, sim_core::RULES)
+}
+
+/// Grande carte telle qu'elle était sous les règles `rules` : avant les
+/// règles 24, une entrée d'autoroute à l'ouest ; ensuite, l'autoroute de
+/// bord à bord et ses échangeurs (`motorway`).
+#[must_use]
+pub fn large_map_world_with_rules(map: MapType, seed: u64, rules: u32) -> World {
+    if rules >= sim_core::HIGHWAY_RULES {
+        let mut world = bare_large_map(map, seed);
+        if let Some(plan) = crate::motorway::plan(&world) {
+            for command in plan.commands {
+                world.queue(command);
+            }
+            world.queue(Command::SetRoadConstruction { enabled: true });
+            // Posées avant le territoire : l'autoroute le dépasse.
+            world.tick();
+            world.set_territory(Territory::starting(LARGE_MAP_TILES, LARGE_MAP_TILES, plan.interchanges[0].row));
+            return world;
+        }
+    }
     let (mut world, row) = sized_map(WorldGenParams::large_map(map, seed), LARGE_MAP_TILES);
     world.set_territory(Territory::starting(LARGE_MAP_TILES, LARGE_MAP_TILES, row));
     world
+}
+
+/// Grande carte générée, sans route ni territoire.
+#[must_use]
+pub fn bare_large_map(map: MapType, seed: u64) -> World {
+    let params = WorldGenParams::large_map(map, seed);
+    let seed = params.seed;
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
+    World::generated(config, seed, params, LARGE_MAP_TILES, LARGE_MAP_TILES)
 }
 
 /// Monde généré avec son entrée d'autoroute, et la rangée de celle-ci.
@@ -971,6 +1001,16 @@ fn new_map(params: WorldGenParams) -> World {
 #[must_use]
 pub fn start_focus(world: &World) -> [f32; 3] {
     let roads = world.roads();
+    // Carte neuve à échangeurs : sur le trèfle (le premier tronçon d'avenue
+    // posé passe sous l'autoroute).
+    if world.buildings().live_count() == 0 {
+        if let Some((_, seg)) = roads.segments().find(|(_, s)| s.spec == RoadSpec::AVENUE) {
+            if let (Some(a), Some(b)) = (roads.node(seg.a), roads.node(seg.b)) {
+                let (x, z) = ((a.pos.x.to_f32() + b.pos.x.to_f32()) * 0.5, (a.pos.y.to_f32() + b.pos.y.to_f32()) * 0.5);
+                return [x, altitude_at(world, x, z), z];
+            }
+        }
+    }
     if world.buildings().live_count() == 0 && roads.live_segments() > 0 && roads.live_segments() <= 4 {
         if let Some((_, seg)) = roads.segments().last() {
             if let Some(node) = roads.node(seg.b) {
@@ -980,6 +1020,28 @@ pub fn start_focus(world: &World) -> [f32; 3] {
         }
     }
     map_center(world)
+}
+
+/// Centres des échangeurs d'autoroute (x, z) : nœuds où une bretelle
+/// rejoint une avenue, regroupés par avenue.
+#[must_use]
+pub fn interchange_centers(world: &World) -> Vec<[f32; 2]> {
+    let roads = world.roads();
+    let mut groups: Vec<(f32, Vec<f32>)> = Vec::new();
+    for (id, node) in roads.nodes() {
+        let arms = roads.neighbors(id);
+        let has = |spec: RoadSpec| arms.iter().any(|e| roads.segment(e.segment).is_some_and(|s| s.spec == spec));
+        if !(has(RoadSpec::HIGHWAY_RAMP) && has(RoadSpec::AVENUE)) {
+            continue;
+        }
+        let (x, z) = (node.pos.x.to_f32(), node.pos.y.to_f32());
+        match groups.iter_mut().find(|(gx, _)| (gx - x).abs() < 2.0) {
+            Some((_, zs)) => zs.push(z),
+            None => groups.push((x, vec![z])),
+        }
+    }
+    groups.sort_by(|a, b| a.0.total_cmp(&b.0));
+    groups.into_iter().map(|(x, zs)| [x, zs.iter().sum::<f32>() / zs.len() as f32]).collect()
 }
 
 /// Petit pâté de maisons pour les tests d'outils : carte de 64 × 64 tuiles
@@ -1545,10 +1607,11 @@ mod tests {
         std::thread::scope(|scope| {
             for map in MapType::ALL {
                 scope.spawn(move || {
-                    // L'entrée est entièrement chez la ville : rien n'est refusé.
+                    // Grande carte : l'autoroute traversante et ses échangeurs,
+                    // rien de refusé (détail : `motorway::tests`).
                     let mut world = large_map_world(map, 4);
                     assert_eq!(world.tick().rejects().count(), 0, "{map:?}");
-                    assert_eq!(world.roads().live_segments(), 2, "{map:?}");
+                    assert!(world.roads().live_segments() > 40, "{map:?}");
                     assert_eq!(world.territory().map(Territory::count), Some(16));
                 });
             }

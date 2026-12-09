@@ -1057,6 +1057,36 @@ pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMe
     nodes.sort_by_key(|(id, _)| *id);
     for (_, list) in &nodes {
         let arms: Vec<Arm> = list.iter().map(|&(i, start)| Arm::new(&strips[i], i, start, inner_sides[i])).collect();
+        // Musoir : une bretelle quitte (ou rejoint) une chaussée en biais.
+        // Pas de carrefour : la chaussée continue, la bretelle commence là
+        // où son bord quitte celui de la chaussée.
+        if let Some((main_a, main_b, ramp, along, core)) = gore(&arms) {
+            let (ka, kb) = (list[main_a], list[main_b]);
+            let end_normal = |k: usize, start: bool| {
+                let path = Path::new(&strips[k].points);
+                if start { path.normals[0] } else { *path.normals.last().unwrap_or(&[0.0, 1.0]) }
+            };
+            let (na, nb) = (end_normal(ka.0, ka.1), end_normal(kb.0, kb.1));
+            let flip = if ka.1 == kb.1 { -1.0 } else { 1.0 };
+            let m = [na[0] + nb[0] * flip, na[1] + nb[1] * flip];
+            let l = (m[0] * m[0] + m[1] * m[1]).sqrt();
+            if l > 1e-3 {
+                let m = [m[0] / l, m[1] / l];
+                caps[ka.0][usize::from(!ka.1)].normal = Some(m);
+                caps[kb.0][usize::from(!kb.1)].normal = Some([m[0] * flip, m[1] * flip]);
+            }
+            let kr = list[ramp];
+            caps[kr.0][usize::from(!kr.1)].core = core;
+            // Coin d'asphalte entre le bord de la chaussée et le début de
+            // la bretelle.
+            let (r, main) = (&arms[ramp], &arms[along]);
+            let (p, _) = r.track_at(core);
+            let n = main.normal();
+            let side = if (p[0] - r.node[0]) * n[0] + (p[1] - r.node[2]) * n[1] >= 0.0 { 1.0 } else { -1.0 };
+            let wedge = [main.at(core * 0.25, side * main.half, 0.0), r.at(core, r.half, 0.0), r.at(core, -r.half, 0.0)];
+            mesh.surface(&wedge, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Asphalt, WHITE, UP);
+            continue;
+        }
         if !junction_needed(&arms) {
             if let [(i, si), (j, sj)] = list.as_slice() {
                 // Continuité : normale commune aux deux bouts (moyenne).
@@ -1358,6 +1388,43 @@ fn junction_needed(arms: &[Arm]) -> bool {
         [a, b] => a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] > -0.94,
         _ => true,
     }
+}
+
+/// Musoir d'autoroute : trois bras d'autoroute, deux qui se prolongent
+/// (la chaussée) et une bretelle à moins de 35° de l'un d'eux. Renvoie les
+/// deux bras de la chaussée, la bretelle, et la longueur de bretelle
+/// cachée sous la chaussée (jusqu'à ce que leurs bords se quittent).
+fn gore(arms: &[Arm]) -> Option<(usize, usize, usize, usize, f32)> {
+    if arms.len() != 3 || arms.iter().any(|a| a.class != RoadClass::Highway) {
+        return None;
+    }
+    let dot = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
+    for ramp in 0..3 {
+        let (i, j) = ((ramp + 1) % 3, (ramp + 2) % 3);
+        if dot(arms[i].dir, arms[j].dir) > -0.94 {
+            continue;
+        }
+        let r = &arms[ramp];
+        let along = if dot(r.dir, arms[i].dir) >= dot(r.dir, arms[j].dir) { i } else { j };
+        let main = &arms[along];
+        if dot(r.dir, main.dir) < 0.82 {
+            continue;
+        }
+        let clear = main.half + r.half - 0.6;
+        let mut core = r.length * 0.6;
+        let mut t = 0.0;
+        while t < r.length * 0.6 {
+            let (p, _) = r.track_at(t);
+            let (dx, dy) = (p[0] - r.node[0], p[1] - r.node[2]);
+            if (dx * main.dir[1] - dy * main.dir[0]).abs() >= clear {
+                core = t;
+                break;
+            }
+            t += 1.0;
+        }
+        return Some((i, j, ramp, along, core));
+    }
+    None
 }
 
 /// Coin entre deux bras voisins.

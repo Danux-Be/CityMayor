@@ -52,6 +52,10 @@ Lay smooth curved streets, avenues, tree-lined boulevards, one-way streets
 and highways. Cross rivers on bridges, go under hills in tunnels, and
 place roundabouts where traffic meets. New roads open after their works.
 
+On large maps, a motorway already crosses the whole map from west to east,
+with a cloverleaf interchange next to your first parcels and two diamond
+interchanges further on: build your avenues from their exits.
+
 <p align="center"><img src="docs/media/roundabout.jpg" alt="A roundabout in the town centre, with the build tools" width="80%"></p>
 
 ## Watch it grow

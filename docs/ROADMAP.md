@@ -17,7 +17,7 @@
 | # | Étape | Contenu | État |
 |---|---|---|---|
 | 1 | i18n | `city-i18n` (Fluent), `locales/en`, clés de message dans `sim-core`, tests de complétude | fait |
-| 2 | Routes | catalogue de types (chemin, rue 2 voies, sens unique 1 et 2 voies, avenue 4 voies, boulevard à terre-plein, autoroute 2×2 et 2×3 avec bretelles), chantier de route (route en construction, coût, durée) | fait (sauf coût de construction et échangeurs dénivelés) |
+| 2 | Routes | catalogue de types (chemin, rue 2 voies, sens unique 1 et 2 voies, avenue 4 voies, boulevard à terre-plein, autoroute 2×2 et 2×3 avec bretelles), chantier de route (route en construction, coût, durée) | fait (sauf coût de construction) ; grandes cartes : autoroute d'ouest en est avec un échangeur en trèfle et deux en losange (règles 24) |
 | 3 | Ronds-points | nœud giratoire dans le graphe (sens de circulation, priorité), géométrie et marquages, outil de pose | fait (sauf outil de pose, qui vient avec le HUD) |
 | 4 | Construction des bâtiments | stades dans `sim-core` (terrain préparé → fondations → gros œuvre → finitions → occupé), progression déterministe, rendu de chaque stade (palissade, fondations, échafaudages, grue) modélisé dans Blender | fait |
 | 5 | HUD et outils | barre d'outils, zonage au pinceau, tracé de routes courbes, démolition, panneaux (budget, demande, infos), vitesse du temps ; tous les textes traduits | fait (budget avec impôts réglables, panneau d'infos, vues zonage / valeur foncière / desserte ; les autres vues arriveront avec leurs systèmes) |

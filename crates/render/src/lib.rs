@@ -36,6 +36,7 @@ pub mod corners;
 pub mod daylight;
 pub mod lift;
 pub mod map_preview;
+pub mod motorway;
 pub mod nature;
 pub mod pedestrians;
 pub mod planes;
