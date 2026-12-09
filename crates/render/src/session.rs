@@ -580,6 +580,7 @@ mod tests {
             sim_core::FERRY_RULES - 1,
             sim_core::AIR_RULES - 1,
             sim_core::FREIGHT_RULES - 1,
+            sim_core::BRIDGE_RULES - 1,
             sim_core::RULES,
         ] {
             let mut world = scenario_with_rules("demo", rules).unwrap();

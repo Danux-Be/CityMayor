@@ -27,6 +27,8 @@ pub enum Structure {
     Ground,
     Bridge,
     Tunnel,
+    /// Travée levante d'un pont (`lift`) : un tablier sans pile, qui monte.
+    Lift,
 }
 
 /// Espacement maximal des points de profil (m).

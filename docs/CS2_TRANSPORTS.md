@@ -712,6 +712,41 @@ terminaux, trajets), `sim-core/src/world.rs` (commandes, budget, demande),
   aux aéroports régionaux, chaînes de production (matières premières,
   produits finis).
 
+## Ponts et bateaux (fait, règles 23)
+
+Avant, les bateaux passaient au travers des ponts : le calcul des chemins
+sur l'eau ne regardait que la profondeur, et les ponts n'ont que 7 m de
+tirant d'air (le porte-conteneurs en mesure 30, le navire 25, le ferry
+près de 10).
+
+- **Simulation** (`World::rail_barriers`) : une voie ferrée hors tunnel
+  qui passe au-dessus de l'eau coupe l'eau navigable. Les tuiles sous la
+  voie ne sont plus navigables : lignes de ferry, navires et
+  porte-conteneurs passent ailleurs, ou n'ont plus de sortie (« aucun pont
+  ferroviaire ne doit la couper », dans la fiche du port). Les voies posées
+  ou retirées refont la carte de navigation.
+- **Rendu** (`render/src/lift.rs`) : là où le trajet d'un bateau en service
+  croise un pont routier, le pont reçoit une travée levante, comme le pont
+  Gustave-Flaubert à Rouen : un tablier sans pile de 56 m environ (plus
+  long si le trajet croise le pont en biais), quatre pylônes en béton
+  reliés par deux portiques, des salles des machines et des contrepoids.
+  La travée sort du maillage de la voirie et monte de 27 m (34 m
+  au-dessus de l'eau) en 20 s de jeu, pendant que les contrepoids
+  descendent. Elle commence à monter 24 s avant qu'un bateau arrive à son
+  aplomb (les horaires des bateaux sont connus d'avance), et les voitures
+  s'arrêtent avant la travée dès 30 s avant, comme à un passage à niveau.
+  Les piétons sur une travée levée ne sont pas dessinés. Les promenades des
+  marinas (voiliers et vedettes) ne passent plus sous les ponts.
+- Un test fait passer les bateaux de la démo pendant deux heures de jeu et
+  vérifie qu'aucun ne passe sous une travée qui n'est pas en haut.
+- **Démo** : le navire passe sous le boulevard et sous l'autoroute, le
+  porte-conteneurs sous l'autoroute, les ferries sous le boulevard ; vues
+  `pont-levant` et `pont-levant-2`. `CITYMAYOR_LIFTS=up` lève les
+  travées, `CITYMAYOR_BOATS_AT=s` avance l'horloge des bateaux (captures).
+- **Pas encore** : ponts levants sur les voies ferrées (les trains ne
+  s'arrêtent pas), piétons qui attendent au bord de la travée, ponts
+  routiers hauts (haubanés) choisis par le joueur.
+
 ## Points d'attention
 
 - **Coût par tick** : le choix du mode et la charge des lignes se calculent

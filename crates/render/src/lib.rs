@@ -34,6 +34,7 @@ pub mod catalog;
 pub mod contours;
 pub mod corners;
 pub mod daylight;
+pub mod lift;
 pub mod map_preview;
 pub mod nature;
 pub mod pedestrians;
