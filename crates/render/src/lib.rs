@@ -59,6 +59,8 @@ pub mod flames;
 #[cfg(feature = "viewer")]
 pub mod hud;
 #[cfg(feature = "viewer")]
+pub mod icons;
+#[cfg(feature = "viewer")]
 pub mod screens;
 #[cfg(feature = "viewer")]
 pub mod viewer;

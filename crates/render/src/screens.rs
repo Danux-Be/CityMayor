@@ -36,9 +36,9 @@ const LOADING_ART: &[u8] = include_bytes!("../assets/menu/chargement.jpg");
 
 const TEXT: Color = Color::srgb(0.96, 0.97, 0.99);
 const TEXT_DIM: Color = Color::srgb(0.70, 0.74, 0.80);
-const ACCENT: Color = Color::srgb(0.98, 0.72, 0.22);
-const SHADE: Color = Color::srgba(0.03, 0.04, 0.06, 0.72);
-const ROW_HOVER: Color = Color::srgba(1.0, 1.0, 1.0, 0.10);
+const ACCENT: Color = Color::srgb(0.42, 0.76, 1.0);
+const SHADE: Color = Color::srgba(0.02, 0.05, 0.11, 0.78);
+const ROW_HOVER: Color = Color::srgba(0.42, 0.76, 1.0, 0.14);
 
 /// Durée minimale de l'écran de chargement (s) : il ne clignote jamais.
 const MIN_LOADING_S: f32 = 4.0;
@@ -306,6 +306,7 @@ fn load_assets(
 ) {
     next.set(start.0);
     commands.insert_resource(HudFont(fonts.add(Font::from_bytes(hud::FONT_TTF.to_vec()))));
+    crate::icons::load(&mut images);
     let decode = |bytes: &[u8]| {
         Image::from_buffer(
             bytes,
@@ -501,11 +502,38 @@ fn menu_button_tinted(parent: &mut ChildSpawnerCommands, ui_font: &HudFont, labe
             BorderColor::all(Color::NONE),
         ))
         .with_children(|b| {
-            b.spawn((Text::new(label), font(ui_font, size, 600), TextColor(tint)));
-            if let Some(detail) = detail {
-                b.spawn((Text::new(detail), font(ui_font, 13.0, 400), TextColor(TEXT_DIM)));
+            let text = |b: &mut ChildSpawnerCommands| {
+                b.spawn((Text::new(label), font(ui_font, size, 600), TextColor(tint)));
+                if let Some(detail) = detail {
+                    b.spawn((Text::new(detail), font(ui_font, 13.0, 400), TextColor(TEXT_DIM)));
+                }
+            };
+            // Grandes entrées (menu, pause) : une icône devant.
+            match menu_icon(action).filter(|_| size >= 22.0) {
+                Some(icon) => {
+                    b.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(size * 0.5), ..default() })
+                        .with_children(|row| {
+                            row.spawn(crate::icons::bundle(icon, size * 0.95, ACCENT));
+                            row.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(text);
+                        });
+                }
+                None => text(b),
             }
         });
+}
+
+/// Icône d'une entrée de menu.
+const fn menu_icon(action: MenuAction) -> Option<&'static str> {
+    Some(match action {
+        MenuAction::Continue => "continue",
+        MenuAction::NewGame | MenuAction::StartGame | MenuAction::Resume => "play",
+        MenuAction::LoadPage => "folder",
+        MenuAction::SettingsPage => "settings",
+        MenuAction::Quit => "quit",
+        MenuAction::Save => "save",
+        MenuAction::MainMenu => "home",
+        _ => return None,
+    })
 }
 
 fn spawn_main_menu(mut commands: Commands, ui_font: Res<HudFont>, texts: Res<Texts>, art: Res<MenuArt>, saves: Res<SaveList>, mut page: ResMut<MenuPage>) {

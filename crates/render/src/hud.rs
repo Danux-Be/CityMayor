@@ -34,20 +34,27 @@ use crate::scene::RoadStrip;
 use crate::viewer::{OrbitCamera, Sim, Texts, urban_mesh_public};
 use crate::{contours, roads, urban};
 
+mod progress_page;
+
 mod transit;
 
 /// Police de l'interface (Inter, OFL — `assets/fonts`).
 pub(crate) const FONT_TTF: &[u8] = include_bytes!("../assets/fonts/InterVariable.ttf");
 
-const PANEL: Color = Color::srgba(0.06, 0.08, 0.11, 0.86);
-const BUTTON: Color = Color::srgba(0.15, 0.18, 0.23, 0.95);
-const BUTTON_HOVER: Color = Color::srgba(0.23, 0.28, 0.35, 0.98);
-const BUTTON_ACTIVE: Color = Color::srgba(0.16, 0.42, 0.74, 1.0);
-const TEXT: Color = Color::srgb(0.95, 0.96, 0.98);
-const TEXT_DIM: Color = Color::srgb(0.62, 0.66, 0.72);
+// Thème : verre bleu nuit, liserés et accents bleu ciel.
+const PANEL: Color = Color::srgba(0.035, 0.07, 0.13, 0.90);
+const PANEL_TOP: Color = Color::srgba(0.075, 0.135, 0.235, 0.93);
+const PANEL_EDGE: Color = Color::srgba(0.45, 0.70, 1.0, 0.22);
+const BUTTON: Color = Color::srgba(0.10, 0.17, 0.28, 0.80);
+const BUTTON_HOVER: Color = Color::srgba(0.16, 0.28, 0.44, 0.95);
+const BUTTON_ACTIVE: Color = Color::srgba(0.16, 0.48, 0.92, 1.0);
+const BUTTON_EDGE: Color = Color::srgba(0.50, 0.72, 1.0, 0.16);
+const ACCENT: Color = Color::srgb(0.42, 0.76, 1.0);
+const TEXT: Color = Color::srgb(0.93, 0.96, 1.0);
+const TEXT_DIM: Color = Color::srgb(0.58, 0.68, 0.80);
 const TEXT_ERROR: Color = Color::srgb(1.0, 0.45, 0.4);
 /// Bouton d'un outil pas encore débloqué.
-const BUTTON_LOCKED: Color = Color::srgba(0.09, 0.10, 0.12, 0.9);
+const BUTTON_LOCKED: Color = Color::srgba(0.05, 0.08, 0.13, 0.85);
 /// Jauge des points d'expansion.
 const XP_COLOR: Color = Color::srgb(0.96, 0.76, 0.3);
 
@@ -118,7 +125,7 @@ impl Plugin for HudPlugin {
         // `CITYMAYOR_PANEL=progression` : panneau des paliers ouvert.
         tools.progression_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "progression");
         // `CITYMAYOR_PANEL=development` : arbre de développement ouvert.
-        tools.development_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "development");
+        tools.development_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "development" || p == "progression");
         app.insert_resource(tools);
         app.insert_resource(ToolTest::from_env());
         // `CITYMAYOR_BANNER=2` : bandeau du palier 2 affiché en permanence ;
@@ -129,6 +136,7 @@ impl Plugin for HudPlugin {
         if std::env::var("CITYMAYOR_DISABLE").is_ok_and(|list| list.split(',').any(|f| f.trim() == "hud")) {
             return;
         }
+        app.add_systems(PostUpdate, dress_glass);
         app.add_systems(OnEnter(crate::screens::AppState::InGame), (setup_hud, grant_tour_xp)).add_systems(
             Update,
             (
@@ -146,7 +154,7 @@ impl Plugin for HudPlugin {
                 update_line_controls,
                 update_line_ribbons,
                 update_progression,
-                update_development,
+                (update_development, progress_page::update_page, progress_page::scroll_page).chain(),
                 update_alert_badge,
                 (update_overlay, update_contours, update_land),
                 problem_icons,
@@ -199,7 +207,10 @@ pub struct Tools {
     budget_open: bool,
     alerts_open: bool,
     progression_open: bool,
+    /// Page de progression (paliers et arbre) ouverte.
     development_open: bool,
+    /// Palier montré dans la fiche de la page (`None` : le prochain).
+    viewed_milestone: Option<u8>,
     /// Panneau des lignes de bus.
     lines_open: bool,
     /// Alerte montrée en dernier par « Show next ».
@@ -232,6 +243,7 @@ impl Default for Tools {
             alerts_open: false,
             progression_open: false,
             development_open: false,
+            viewed_milestone: None,
             lines_open: false,
             alert_cursor: 0,
             selected: None,
@@ -476,6 +488,8 @@ enum Action {
     ToggleDevelopment,
     /// Achète un nœud de l'arbre de développement.
     Develop(ServiceKind),
+    /// Montre un palier dans la fiche de la page de progression.
+    ViewMilestone(u8),
     /// Achète une amélioration de l'arbre.
     Upgrade(sim_core::progression::Upgrade),
     CloseInfo,
@@ -494,6 +508,177 @@ enum Action {
     RailTool(bool),
     /// Voie de métro, au niveau donné.
     MetroTool(TrackLevel),
+}
+
+/// Ligne d'aide des commandes (cachée sous la page de progression).
+#[derive(Component, Debug)]
+struct HelpLine;
+
+/// Panneau en verre : dégradé, liseré et ombre posés par [`dress_glass`].
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct Glass;
+
+/// Habille les panneaux [`Glass`] à leur création.
+pub fn dress_glass(mut commands: Commands, mut added: Query<(Entity, &mut Node), Added<Glass>>) {
+    for (entity, mut node) in &mut added {
+        node.border = UiRect::all(Val::Px(1.0));
+        commands.entity(entity).insert((
+            BackgroundGradient::from(LinearGradient::to_bottom(vec![ColorStop::auto(PANEL_TOP), ColorStop::auto(PANEL)])),
+            BorderColor::all(PANEL_EDGE),
+            BoxShadow::new(Color::srgba(0.0, 0.02, 0.06, 0.55), Val::Px(0.0), Val::Px(6.0), Val::Px(0.0), Val::Px(18.0)),
+        ));
+    }
+}
+
+/// Icône d'un bouton, s'il en a une.
+fn action_icon(action: Action) -> Option<&'static str> {
+    use sim_core::metrics::Overlay as O;
+    Some(match action {
+        Action::Speed(0) => "pause",
+        Action::Speed(1) => "play",
+        Action::Speed(2) => "fast",
+        Action::Speed(_) => "fastest",
+        Action::Category(c) => category_icon(c),
+        Action::Road(i) => [
+            "road_gravel",
+            "road_street",
+            "road_one_way",
+            "road_one_way",
+            "road_avenue",
+            "road_boulevard",
+            "road_boulevard",
+            "road_highway",
+            "road_highway",
+            "road_ramp",
+        ]
+        .get(i)
+        .copied()
+        .unwrap_or("roads"),
+        Action::Curved(true) => "curved",
+        Action::Curved(false) => "straight",
+        Action::Roundabout(i) => {
+            if i >= 2 {
+                "roundabout_large"
+            } else {
+                "roundabout_small"
+            }
+        }
+        Action::Zone(ZoneType::Residential) => "zone_residential",
+        Action::Zone(ZoneType::Commercial) => "zone_commercial",
+        Action::Zone(ZoneType::Industrial) => "zone_industrial",
+        Action::Zone(_) => "zone_none",
+        Action::ServiceGroup(g) => group_icon(g),
+        Action::Service(k) | Action::Develop(k) => group_icon(k.group()),
+        Action::Upgrade(u) => group_icon(u.service().group()),
+        Action::Brush(BrushKind::Raise) => "raise",
+        Action::Brush(BrushKind::Lower) => "lower",
+        Action::Brush(BrushKind::Level) => "level",
+        Action::Brush(BrushKind::Smooth) => "smooth",
+        Action::Brush(BrushKind::Slope) => "slope",
+        Action::Paint(Some(Surface::Meadow | Surface::DryGrass)) => "meadow",
+        Action::Paint(Some(Surface::ForestFloor)) => "forest",
+        Action::Paint(Some(Surface::Rock)) => "rock",
+        Action::Paint(Some(Surface::Sand)) => "sand",
+        Action::Paint(Some(Surface::Gravel)) => "road_gravel",
+        Action::Paint(Some(_)) => "terrain",
+        Action::Paint(None) => "paint",
+        Action::BrushSize(_) | Action::PaintSize(_) => "brush",
+        Action::Contours => "contours",
+        Action::Undo => "undo",
+        Action::Overlay(None) => "overlay_off",
+        Action::Overlay(Some(o)) => match o {
+            O::Zone => "zoning",
+            O::LandValue => "land_value",
+            O::RoadAccess => "road_access",
+            O::Population => "population",
+            O::Traffic => "traffic",
+            O::Pedestrians => "pedestrians",
+            O::Noise => "noise",
+            O::Pollution => "pollution",
+            O::GroundPollution => "ground_pollution",
+            O::ServiceCoverage => "coverage",
+            O::Electricity => "electricity",
+            O::Water => "water",
+            O::Sewage => "sewage",
+            O::Garbage => "garbage",
+            O::Health => "health",
+            O::Crime => "police",
+            O::Fire => "fire",
+            O::Education => "education",
+            O::Transit => "transit_coverage",
+            O::FloodRisk => "flood",
+            O::FertileLand => "meadow",
+            O::Ore => "rock",
+            O::Oil => "ground_pollution",
+            O::Groundwater => "water",
+        },
+        Action::ToggleBudget => "budget",
+        Action::ToggleAlerts => "alerts",
+        Action::NextAlert => "next",
+        Action::Tax(_, d) => {
+            if d < 0 {
+                "minus"
+            } else {
+                "plus"
+            }
+        }
+        Action::ToggleProgression | Action::ViewMilestone(_) => "milestone",
+        Action::ToggleDevelopment => "development",
+        Action::CloseInfo => "close",
+        Action::BusStopTool => "bus_stop",
+        Action::BusLineTool => "bus_line",
+        Action::ToggleLines => "lines",
+        Action::LineStep(d) => {
+            if d < 0 {
+                "previous"
+            } else {
+                "next"
+            }
+        }
+        Action::TaxiStandTool => "taxi",
+        Action::TramTracksTool => "tram",
+        Action::TramStopTool => "tram_stop",
+        Action::FerryPierTool => "ferry",
+        Action::RailTool(false) => "rail",
+        Action::RailTool(true) | Action::MetroTool(TrackLevel::Elevated) => "viaduct",
+        Action::MetroTool(TrackLevel::Underground) => "metro",
+        Action::MetroTool(TrackLevel::Ground) => "metro_ground",
+        Action::Line(_) | Action::Taxi(_) | Action::BrushStrength(_) => return None,
+    })
+}
+
+const fn category_icon(category: Category) -> &'static str {
+    match category {
+        Category::Roads => "roads",
+        Category::Roundabout => "roundabout",
+        Category::Zoning => "zoning",
+        Category::Bulldoze => "bulldoze",
+        Category::Terrain => "terrain",
+        Category::Land => "land",
+        Category::Dam => "dam",
+        Category::PowerLine => "power_line",
+        Category::Services => "services",
+        Category::Paint => "paint",
+        Category::InfoViews => "info_views",
+        Category::Transport => "transport",
+    }
+}
+
+const fn group_icon(group: ServiceGroup) -> &'static str {
+    match group {
+        ServiceGroup::Education => "education",
+        ServiceGroup::Health => "health",
+        ServiceGroup::Fire => "fire",
+        ServiceGroup::Police => "police",
+        ServiceGroup::Administration => "administration",
+        ServiceGroup::Communications => "communications",
+        ServiceGroup::Electricity => "electricity",
+        ServiceGroup::Water => "water",
+        ServiceGroup::Garbage => "garbage",
+        ServiceGroup::Transport => "transport_group",
+        ServiceGroup::Roads => "roads_group",
+        ServiceGroup::Parks => "parks",
+    }
 }
 
 #[derive(Component)]
@@ -607,31 +792,81 @@ fn setup_hud(
 
     // --- barre du haut : statistiques, demande, vitesse
     let stat_block = |commands: &mut ChildSpawnerCommands, label: String, stat: Stat| {
-        commands.spawn(Node { flex_direction: FlexDirection::Column, margin: UiRect::horizontal(Val::Px(14.0)), ..default() }).with_children(|c| {
-            c.spawn((Text::new(label), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
-            c.spawn((Text::new("—"), font(&hud_font, 17.0, 600), TextColor(TEXT), stat));
-        });
+        let icon = match stat {
+            Stat::Population => "population",
+            Stat::Funds => "funds",
+            Stat::Date => "date",
+            Stat::Weather => "weather",
+            _ => "demand",
+        };
+        commands
+            .spawn(Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                padding: UiRect::horizontal(Val::Px(11.0)),
+                border: UiRect::left(Val::Px(1.0)),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .insert(BorderColor::all(PANEL_EDGE))
+            .with_children(|c| {
+                c.spawn(crate::icons::bundle(icon, 24.0, ACCENT));
+                c.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
+                    c.spawn((Text::new(label.to_uppercase()), font(&hud_font, 9.5, 700), TextColor(TEXT_DIM), TextLayout::no_wrap()));
+                    c.spawn((Text::new("—"), font(&hud_font, 15.5, 700), TextColor(TEXT), TextLayout::no_wrap(), stat));
+                });
+            });
     };
     commands
         .spawn((
             Blocker,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(0.0),
-                left: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Px(54.0),
-                padding: UiRect::axes(Val::Px(18.0), Val::Px(6.0)),
+                top: Val::Px(8.0),
+                left: Val::Px(10.0),
+                right: Val::Px(10.0),
+                height: Val::Px(60.0),
+                padding: UiRect::axes(Val::Px(16.0), Val::Px(6.0)),
                 flex_direction: FlexDirection::Row,
                 justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center,
+                border_radius: BorderRadius::all(Val::Px(14.0)),
                 ..default()
             },
-            BackgroundColor(PANEL),
+            Glass,
         ))
         .with_children(|bar| {
-            bar.spawn((Text::new(t("app-title")), font(&hud_font, 21.0, 700), TextColor(TEXT)));
-            bar.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, ..default() }).with_children(|stats| {
+            // Marque : losange bleu et nom.
+            bar.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }).with_children(
+                |brand| {
+                    brand
+                        .spawn((
+                            Node {
+                                width: Val::Px(34.0),
+                                height: Val::Px(34.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border_radius: BorderRadius::all(Val::Px(9.0)),
+                                ..default()
+                            },
+                            BackgroundGradient::from(LinearGradient::to_bottom_right(vec![
+                                ColorStop::auto(Color::srgb(0.35, 0.75, 1.0)),
+                                ColorStop::auto(Color::srgb(0.12, 0.38, 0.85)),
+                            ])),
+                        ))
+                        .with_children(|logo| {
+                            logo.spawn(crate::icons::bundle("services", 22.0, Color::WHITE));
+                        });
+                },
+            );
+            bar.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                margin: UiRect { left: Val::Px(12.0), right: Val::Auto, ..default() },
+                ..default()
+            })
+            .with_children(|stats| {
                 stat_block(stats, t("hud-population"), Stat::Population);
                 stat_block(stats, t("hud-funds"), Stat::Funds);
                 stat_block(stats, t("hud-date"), Stat::Date);
@@ -644,18 +879,25 @@ fn setup_hud(
                         DevelopmentBlock,
                         HudButton { action: Action::ToggleDevelopment, hovered: false },
                         Node {
-                            flex_direction: FlexDirection::Column,
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(8.0),
                             margin: UiRect::horizontal(Val::Px(4.0)),
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
-                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(10.0)),
                             display: if sim.world.development_on() { Display::Flex } else { Display::None },
                             ..default()
                         },
                         BackgroundColor(BUTTON),
+                        BorderColor::all(BUTTON_EDGE),
                     ))
                     .with_children(|c| {
-                        c.spawn((Text::new(t("hud-development")), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
-                        c.spawn((Text::new("—"), font(&hud_font, 15.0, 600), TextColor(XP_COLOR), Stat::DevelopmentPoints));
+                        c.spawn(crate::icons::bundle("development", 22.0, XP_COLOR));
+                        c.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
+                            c.spawn((Text::new(t("hud-development").to_uppercase()), font(&hud_font, 9.5, 700), TextColor(TEXT_DIM), TextLayout::no_wrap()));
+                            c.spawn((Text::new("—"), font(&hud_font, 14.0, 700), TextColor(XP_COLOR), TextLayout::no_wrap(), Stat::DevelopmentPoints));
+                        });
                     });
                 // Paliers : nom et jauge des points ; un clic ouvre le détail.
                 stats
@@ -663,77 +905,91 @@ fn setup_hud(
                         ProgressionBlock,
                         HudButton { action: Action::ToggleProgression, hovered: false },
                         Node {
-                            flex_direction: FlexDirection::Column,
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(8.0),
                             margin: UiRect::horizontal(Val::Px(8.0)),
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
-                            border_radius: BorderRadius::all(Val::Px(8.0)),
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::all(Val::Px(10.0)),
                             display: if sim.world.progression().is_some() { Display::Flex } else { Display::None },
                             ..default()
                         },
                         BackgroundColor(BUTTON),
+                        BorderColor::all(BUTTON_EDGE),
                     ))
                     .with_children(|c| {
-                        c.spawn((Text::new(t("hud-milestone")), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
-                        c.spawn((Text::new("—"), font(&hud_font, 15.0, 600), TextColor(TEXT), Stat::Milestone));
-                        c.spawn((
-                            Node {
-                                width: Val::Px(130.0),
-                                height: Val::Px(4.0),
-                                margin: UiRect::top(Val::Px(3.0)),
-                                border_radius: BorderRadius::all(Val::Px(2.0)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
-                        ))
-                        .with_children(|bar| {
-                            bar.spawn((
-                                XpFill,
-                                Node { width: Val::Percent(0.0), height: Val::Percent(100.0), border_radius: BorderRadius::all(Val::Px(2.0)), ..default() },
-                                BackgroundColor(XP_COLOR),
-                            ));
+                        c.spawn(crate::icons::bundle("milestone", 22.0, ACCENT));
+                        c.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
+                            c.spawn((Text::new(t("hud-milestone").to_uppercase()), font(&hud_font, 9.5, 700), TextColor(TEXT_DIM), TextLayout::no_wrap()));
+                            c.spawn((Text::new("—"), font(&hud_font, 14.0, 700), TextColor(TEXT), TextLayout::no_wrap(), Stat::Milestone));
+                            c.spawn((
+                                Node {
+                                    width: Val::Px(130.0),
+                                    height: Val::Px(4.0),
+                                    margin: UiRect::top(Val::Px(3.0)),
+                                    border_radius: BorderRadius::all(Val::Px(2.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+                            ))
+                            .with_children(|bar| {
+                                bar.spawn((
+                                    XpFill,
+                                    Node { width: Val::Percent(0.0), height: Val::Percent(100.0), border_radius: BorderRadius::all(Val::Px(2.0)), ..default() },
+                                    BackgroundGradient::from(LinearGradient::to_right(vec![ColorStop::auto(ACCENT), ColorStop::auto(XP_COLOR)])),
+                                ));
+                            });
                         });
                     });
                 // Demande R / C / I : trois jauges verticales.
-                stats.spawn(Node { flex_direction: FlexDirection::Column, margin: UiRect::horizontal(Val::Px(14.0)), ..default() }).with_children(|d| {
-                    d.spawn((Text::new(t("hud-demand")), font(&hud_font, 11.0, 500), TextColor(TEXT_DIM)));
-                    d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), align_items: AlignItems::End, ..default() }).with_children(
-                        |row| {
-                            let colors = [Color::srgb(0.35, 0.85, 0.4), Color::srgb(0.35, 0.6, 1.0), Color::srgb(1.0, 0.78, 0.25)];
-                            let labels = ["hud-demand-residential", "hud-demand-commercial", "hud-demand-industrial"];
-                            for i in 0..3 {
-                                row.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::End, column_gap: Val::Px(3.0), ..default() })
-                                    .with_children(|g| {
-                                        g.spawn((Text::new(t(labels[i])), font(&hud_font, 11.0, 600), TextColor(TEXT_DIM)));
-                                        g.spawn((
-                                            Node {
-                                                width: Val::Px(9.0),
-                                                height: Val::Px(22.0),
-                                                align_items: AlignItems::End,
-                                                border_radius: BorderRadius::all(Val::Px(2.0)),
-                                                ..default()
-                                            },
-                                            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
-                                        ))
-                                        .with_children(|bar| {
-                                            bar.spawn((
-                                                DemandFill(i),
+                stats
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::horizontal(Val::Px(14.0)),
+                        border: UiRect::left(Val::Px(1.0)),
+                        ..default()
+                    })
+                    .insert(BorderColor::all(PANEL_EDGE))
+                    .with_children(|d| {
+                        d.spawn((Text::new(t("hud-demand").to_uppercase()), font(&hud_font, 9.5, 700), TextColor(TEXT_DIM), TextLayout::no_wrap()));
+                        d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), align_items: AlignItems::End, ..default() })
+                            .with_children(|row| {
+                                let colors = [Color::srgb(0.35, 0.85, 0.4), Color::srgb(0.35, 0.6, 1.0), Color::srgb(1.0, 0.78, 0.25)];
+                                let labels = ["hud-demand-residential", "hud-demand-commercial", "hud-demand-industrial"];
+                                for i in 0..3 {
+                                    row.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::End, column_gap: Val::Px(3.0), ..default() })
+                                        .with_children(|g| {
+                                            g.spawn((Text::new(t(labels[i])), font(&hud_font, 11.0, 600), TextColor(TEXT_DIM)));
+                                            g.spawn((
                                                 Node {
-                                                    width: Val::Percent(100.0),
-                                                    height: Val::Percent(0.0),
+                                                    width: Val::Px(9.0),
+                                                    height: Val::Px(22.0),
+                                                    align_items: AlignItems::End,
                                                     border_radius: BorderRadius::all(Val::Px(2.0)),
                                                     ..default()
                                                 },
-                                                BackgroundColor(colors[i]),
-                                            ));
+                                                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12)),
+                                            ))
+                                            .with_children(|bar| {
+                                                bar.spawn((
+                                                    DemandFill(i),
+                                                    Node {
+                                                        width: Val::Percent(100.0),
+                                                        height: Val::Percent(0.0),
+                                                        border_radius: BorderRadius::all(Val::Px(2.0)),
+                                                        ..default()
+                                                    },
+                                                    BackgroundColor(colors[i]),
+                                                ));
+                                            });
                                         });
-                                    });
-                            }
-                        },
-                    );
-                });
+                                }
+                            });
+                    });
             });
             bar.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() }).with_children(|speeds| {
-                spawn_button(speeds, &hud_font, t("hud-alerts"), Action::ToggleAlerts, 80.0);
+                spawn_button(speeds, &hud_font, t("hud-alerts"), Action::ToggleAlerts, 0.0);
                 speeds.spawn((
                     AlertBadge,
                     Text::new(""),
@@ -741,8 +997,8 @@ fn setup_hud(
                     TextColor(Color::srgb(1.0, 0.55, 0.45)),
                     Node { align_self: AlignSelf::Center, min_width: Val::Px(18.0), ..default() },
                 ));
-                spawn_button(speeds, &hud_font, t("hud-budget"), Action::ToggleBudget, 90.0);
-                speeds.spawn(Node { width: Val::Px(14.0), ..default() });
+                spawn_button(speeds, &hud_font, t("hud-budget"), Action::ToggleBudget, 0.0);
+                speeds.spawn(Node { width: Val::Px(8.0), ..default() });
                 for (speed, key) in [(0u8, "hud-speed-label-pause"), (1, "hud-speed-label-normal"), (2, "hud-speed-label-fast"), (3, "hud-speed-label-fastest")]
                 {
                     spawn_button(speeds, &hud_font, t(key), Action::Speed(speed), 44.0);
@@ -755,7 +1011,7 @@ fn setup_hud(
         commands
             .spawn(Node {
                 position_type: PositionType::Absolute,
-                bottom: Val::Px(92.0),
+                bottom: Val::Px(112.0),
                 left: Val::Px(0.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
@@ -777,7 +1033,7 @@ fn setup_hud(
                         border_radius: BorderRadius::all(Val::Px(12.0)),
                         ..default()
                     },
-                    BackgroundColor(PANEL),
+                    Glass,
                 ))
                 .with_children(|panel| build(panel));
             });
@@ -891,7 +1147,7 @@ fn setup_hud(
                     border_radius: BorderRadius::all(Val::Px(14.0)),
                     ..default()
                 },
-                BackgroundColor(PANEL),
+                Glass,
             ))
             .with_children(|bar| {
                 for (category, key) in [
@@ -912,28 +1168,30 @@ fn setup_hud(
                     if category == Category::Transport && !sim.world.transit_on() {
                         continue;
                     }
-                    spawn_button(bar, &hud_font, t(key), Action::Category(category), 118.0);
+                    spawn_tile(bar, &hud_font, t(key), Action::Category(category));
                 }
             });
         });
 
     // --- aide, infobulle, fil d'actualité
     commands.spawn((
+        HelpLine,
         Text::new(t("hud-help")),
-        font(&hud_font, 12.0, 400),
+        font(&hud_font, 11.0, 500),
         TextColor(TEXT_DIM),
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(12.0),
-            bottom: Val::Px(8.0),
-            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-            border_radius: BorderRadius::all(Val::Px(6.0)),
+            left: Val::Px(10.0),
+            top: Val::Px(74.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+            border_radius: BorderRadius::all(Val::Px(8.0)),
             ..default()
         },
-        BackgroundColor(PANEL),
+        Glass,
     ));
     commands.spawn((
         Tooltip,
+        GlobalZIndex(100),
         Text::new(""),
         font(&hud_font, 13.0, 500),
         TextColor(TEXT),
@@ -944,12 +1202,12 @@ fn setup_hud(
             display: Display::None,
             ..default()
         },
-        BackgroundColor(PANEL),
+        Glass,
     ));
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(64.0),
+            top: Val::Px(108.0),
             right: Val::Px(14.0),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::End,
@@ -969,7 +1227,7 @@ fn setup_hud(
                         display: Display::None,
                         ..default()
                     },
-                    BackgroundColor(PANEL),
+                    Glass,
                 ));
             }
         });
@@ -1081,101 +1339,13 @@ fn setup_hud(
             Node { margin: UiRect::top(Val::Px(8.0)), max_width: Val::Px(300.0), ..default() },
         ));
     });
-    // Arbre de développement : une ligne par famille, un bouton par nœud.
-    commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(64.0),
-            left: Val::Px(0.0),
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        })
-        .with_children(|wrap| {
-            wrap.spawn((
-                DevelopmentPanel,
-                Blocker,
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    width: Val::Px(820.0),
-                    padding: UiRect::all(Val::Px(14.0)),
-                    row_gap: Val::Px(6.0),
-                    border_radius: BorderRadius::all(Val::Px(12.0)),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(PANEL),
-            ))
-            .with_children(|panel| {
-                panel
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    })
-                    .with_children(|head| {
-                        head.spawn((Text::new(t("development-title")), font(&hud_font, 17.0, 700), TextColor(TEXT)));
-                        spawn_button(head, &hud_font, "×".into(), Action::ToggleDevelopment, 30.0);
-                    });
-                panel.spawn((DevelopmentPoints, Text::new(""), font(&hud_font, 14.0, 700), TextColor(XP_COLOR)));
-                panel.spawn((
-                    Text::new(t("development-hint")),
-                    font(&hud_font, 12.0, 400),
-                    TextColor(TEXT_DIM),
-                    Node { margin: UiRect::bottom(Val::Px(4.0)), ..default() },
-                ));
-                for group in ServiceGroup::ALL {
-                    let nodes: Vec<ServiceKind> = ServiceKind::ALL.iter().copied().filter(|k| k.group() == group && k.node().is_some()).collect();
-                    // Améliorations (règles 15 et plus) : dans la ligne de leur service.
-                    let upgrades: Vec<sim_core::progression::Upgrade> = sim_core::progression::Upgrade::ALL
-                        .into_iter()
-                        .filter(|u| {
-                            u.service().group() == group
-                                && sim.world.transit_on()
-                                && (*u != sim_core::progression::Upgrade::TaxiDispatch || sim.world.taxis_on())
-                        })
-                        .collect();
-                    if nodes.is_empty() && upgrades.is_empty() {
-                        continue;
-                    }
-                    panel
-                        .spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() })
-                        .with_children(|row| {
-                            row.spawn((
-                                Text::new(t(group.message_key())),
-                                font(&hud_font, 13.0, 600),
-                                TextColor(TEXT_DIM),
-                                Node { width: Val::Px(150.0), ..default() },
-                            ));
-                            row.spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                flex_wrap: FlexWrap::Wrap,
-                                column_gap: Val::Px(6.0),
-                                row_gap: Val::Px(4.0),
-                                ..default()
-                            })
-                            .with_children(|buttons| {
-                                for kind in nodes {
-                                    let cost = kind.node().map_or(0, |n| n.cost);
-                                    let label = texts.format("development-node", &[("name", Arg::from(t(kind.message_key()))), ("points", Arg::from(cost))]);
-                                    spawn_button(buttons, &hud_font, label, Action::Develop(kind), 0.0);
-                                }
-                                for upgrade in &upgrades {
-                                    let label = texts
-                                        .format("development-node", &[("name", Arg::from(t(upgrade.message_key()))), ("points", Arg::from(upgrade.cost()))]);
-                                    spawn_button(buttons, &hud_font, label, Action::Upgrade(*upgrade), 0.0);
-                                }
-                            });
-                        });
-                }
-            });
-        });
+    // Page de progression : frise des paliers et arbre de développement.
+    progress_page::spawn_page(&mut commands, &hud_font, &texts, &sim.world);
     // Bandeau d'un palier atteint, en haut au centre.
     commands
         .spawn(Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(66.0),
+            top: Val::Px(110.0),
             left: Val::Px(0.0),
             width: Val::Percent(100.0),
             justify_content: JustifyContent::Center,
@@ -1195,7 +1365,7 @@ fn setup_hud(
                     display: Display::None,
                     ..default()
                 },
-                BackgroundColor(PANEL),
+                Glass,
                 BorderColor::all(XP_COLOR),
             ))
             .with_children(|b| {
@@ -1214,7 +1384,7 @@ fn setup_hud(
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(14.0),
-                bottom: Val::Px(92.0),
+                bottom: Val::Px(100.0),
                 flex_direction: FlexDirection::Column,
                 padding: UiRect::all(Val::Px(10.0)),
                 row_gap: Val::Px(6.0),
@@ -1222,7 +1392,7 @@ fn setup_hud(
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(PANEL),
+            Glass,
         ))
         .with_children(|legend| {
             legend.spawn((LegendText(0), Text::new(""), font(&hud_font, 14.0, 700), TextColor(TEXT)));
@@ -1300,9 +1470,9 @@ fn setup_hud(
 /// Panneau à titre et lignes « libellé — valeur » (+ contenu propre).
 fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, extra: impl FnOnce(&mut ChildSpawnerCommands)) {
     let (side, top) = match kind {
-        PanelKind::Budget => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 64.0),
+        PanelKind::Budget => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 108.0),
         PanelKind::Info => (UiRect { left: Val::Auto, right: Val::Px(14.0), ..default() }, 230.0),
-        PanelKind::Alerts | PanelKind::Progression | PanelKind::Lines => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 64.0),
+        PanelKind::Alerts | PanelKind::Progression | PanelKind::Lines => (UiRect { left: Val::Px(14.0), right: Val::Auto, ..default() }, 108.0),
     };
     commands
         .spawn((
@@ -1321,7 +1491,7 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(PANEL),
+            Glass,
         ))
         .with_children(|panel| {
             panel
@@ -1359,22 +1529,60 @@ fn spawn_panel(commands: &mut Commands, hud_font: &HudFont, kind: PanelKind, ext
 }
 
 fn spawn_button(parent: &mut ChildSpawnerCommands, hud_font: &HudFont, label: String, action: Action, min_width: f32) {
+    let icon = if label == "×" { Some("close") } else { action_icon(action) };
+    // Bouton d'une seule icône (vitesses, ±, fermer) : carré.
+    let bare = label.chars().count() <= 1 || matches!(action, Action::Speed(_));
     parent
         .spawn((
             HudButton { action, hovered: false },
             Node {
-                min_width: Val::Px(min_width),
+                min_width: Val::Px(if bare { 34.0 } else { min_width }),
                 height: Val::Px(34.0),
-                padding: UiRect::horizontal(Val::Px(12.0)),
+                padding: UiRect::horizontal(Val::Px(if bare { 6.0 } else { 11.0 })),
+                column_gap: Val::Px(7.0),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::all(Val::Px(8.0)),
                 ..default()
             },
             BackgroundColor(BUTTON),
+            BorderColor::all(BUTTON_EDGE),
         ))
         .with_children(|b| {
-            b.spawn((Text::new(label), font(hud_font, 14.0, 600), TextColor(TEXT)));
+            if let Some(icon) = icon {
+                b.spawn(crate::icons::bundle(icon, if bare { 24.0 } else { 21.0 }, TEXT));
+            }
+            if !(bare && icon.is_some()) {
+                b.spawn((Text::new(label), font(hud_font, 13.5, 600), TextColor(TEXT)));
+            }
+        });
+}
+
+/// Case de la barre d'outils : grande icône, libellé dessous.
+fn spawn_tile(parent: &mut ChildSpawnerCommands, hud_font: &HudFont, label: String, action: Action) {
+    parent
+        .spawn((
+            HudButton { action, hovered: false },
+            Node {
+                width: Val::Px(78.0),
+                height: Val::Px(66.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(4.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(10.0)),
+                ..default()
+            },
+            BackgroundColor(BUTTON),
+            BorderColor::all(BUTTON_EDGE),
+        ))
+        .with_children(|b| {
+            if let Some(icon) = action_icon(action) {
+                b.spawn(crate::icons::bundle(icon, 34.0, TEXT));
+            }
+            b.spawn((Text::new(label), font(hud_font, 11.0, 600), TextColor(TEXT), TextLayout::justify(Justify::Center)));
         });
 }
 
@@ -1418,7 +1626,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Overlay(o) => tools.overlay == o,
         Action::ToggleBudget => tools.budget_open,
         Action::ToggleAlerts => tools.alerts_open,
-        Action::ToggleProgression => tools.progression_open,
+        Action::ToggleProgression => tools.development_open,
+        Action::ViewMilestone(m) => tools.viewed_milestone == Some(m),
         Action::ToggleDevelopment => tools.development_open,
         Action::Develop(kind) => sim.world.progression().is_some_and(|p| p.developed(kind)),
         Action::Upgrade(upgrade) => sim.world.progression().is_some_and(|p| p.upgraded(upgrade)),
@@ -1529,12 +1738,9 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             tools.progression_open &= !tools.alerts_open;
             tools.lines_open &= !tools.alerts_open;
         }
-        Action::ToggleProgression => {
-            tools.progression_open = !tools.progression_open;
-            tools.budget_open &= !tools.progression_open;
-            tools.alerts_open &= !tools.progression_open;
-            tools.lines_open &= !tools.progression_open;
-        }
+        // Paliers et arbre : une seule page.
+        Action::ToggleProgression => tools.development_open = !tools.development_open,
+        Action::ViewMilestone(m) => tools.viewed_milestone = Some(m),
         Action::ToggleLines => {
             tools.lines_open = !tools.lines_open;
             tools.budget_open &= !tools.lines_open;
@@ -1676,7 +1882,8 @@ fn hud_buttons(
     mouse: Res<ButtonInput<MouseButton>>,
     mut tools: ResMut<Tools>,
     mut sim: ResMut<Sim>,
-    mut buttons: Query<(&HudButton, &mut BackgroundColor)>,
+    mut buttons: Query<(&HudButton, &mut BackgroundColor, &mut BorderColor), Without<progress_page::CustomLook>>,
+    all_buttons: Query<&HudButton>,
     mut panels: Query<(&SubPanel, &mut Node)>,
     mut services: Query<(&HudButton, &mut Node), Without<SubPanel>>,
     board: Res<AlertBoard>,
@@ -1685,10 +1892,11 @@ fn hud_buttons(
     mut feed: ResMut<Feed>,
     labels: Query<&Children>,
     mut label_colors: Query<&mut TextColor>,
+    mut icon_colors: Query<&mut ImageNode>,
     owners: Query<(&HudButton, Entity)>,
 ) {
     let clicked = mouse.just_released(MouseButton::Left);
-    for (button, _) in &buttons {
+    for button in &all_buttons {
         if clicked && button.hovered {
             if let Some(lock) = lock(button.action, &sim.world) {
                 feed.push(lock_text(&texts, lock), true);
@@ -1705,10 +1913,11 @@ fn hud_buttons(
             break;
         }
     }
-    for (button, mut color) in &mut buttons {
+    for (button, mut color, mut edge) in &mut buttons {
+        let active = is_active(button.action, &tools, &sim);
         let wanted = if lock(button.action, &sim.world).is_some() {
             BUTTON_LOCKED
-        } else if is_active(button.action, &tools, &sim) {
+        } else if active {
             BUTTON_ACTIVE
         } else if button.hovered {
             BUTTON_HOVER
@@ -1717,6 +1926,16 @@ fn hud_buttons(
         };
         if color.0 != wanted {
             color.0 = wanted;
+        }
+        let border = if active {
+            ACCENT
+        } else if button.hovered {
+            ACCENT.with_alpha(0.45)
+        } else {
+            BUTTON_EDGE
+        };
+        if edge.top != border {
+            *edge = BorderColor::all(border);
         }
     }
     // Libellé grisé tant que le bouton est verrouillé.
@@ -1729,6 +1948,11 @@ fn hud_buttons(
             if let Ok(mut color) = label_colors.get_mut(*child) {
                 if color.0 != wanted {
                     color.0 = wanted;
+                }
+            }
+            if let Ok(mut icon) = icon_colors.get_mut(*child) {
+                if icon.color != wanted {
+                    icon.color = wanted;
                 }
             }
         }
@@ -3919,7 +4143,8 @@ fn milestone_label(texts: &Texts, milestone: u8) -> String {
 /// Panneau des paliers : où en est la ville, et les paliers suivants.
 fn progression_content(tools: &Tools, world: &World, texts: &Texts) -> Option<(String, Vec<(String, String)>)> {
     use sim_core::progression::{MILESTONE_REWARD_CENTS, MILESTONE_XP, MILESTONES};
-    if !tools.progression_open {
+    // Remplacé par la page de progression.
+    if !tools.progression_open || tools.development_open {
         return None;
     }
     let p = world.progression()?;
@@ -4045,11 +4270,11 @@ fn update_development(
     sim: Res<Sim>,
     texts: Res<Texts>,
     mut tools: ResMut<Tools>,
-    mut nodes: ParamSet<(Query<&mut Node, With<DevelopmentBlock>>, Query<&mut Node, With<DevelopmentPanel>>)>,
+    mut nodes: ParamSet<(Query<&mut Node, With<DevelopmentBlock>>, Query<&mut Node, With<DevelopmentPanel>>, Query<&mut Node, With<HelpLine>>)>,
     mut points: Query<&mut Text, With<DevelopmentPoints>>,
 ) {
     let on = sim.world.development_on();
-    tools.development_open &= on;
+    tools.development_open &= sim.world.progression().is_some();
     let open = tools.development_open;
     let show = |node: &mut Node, visible: bool| {
         let display = if visible { Display::Flex } else { Display::None };
@@ -4062,6 +4287,9 @@ fn update_development(
     }
     for mut node in &mut nodes.p1() {
         show(&mut node, open);
+    }
+    for mut node in &mut nodes.p2() {
+        show(&mut node, !open);
     }
     let Some(p) = sim.world.progression().filter(|_| open) else { return };
     let (earned, available) = p.points();
