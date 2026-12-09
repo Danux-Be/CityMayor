@@ -40,7 +40,7 @@ pub fn scenario_with_rules(name: &str, rules: u32) -> Option<World> {
             if !large {
                 return Some(scene::map_world(map, seed));
             }
-            Some(with_progression(scene::large_map_world(map, seed), free, rules))
+            Some(with_progression(scene::large_map_world_with_rules(map, seed, rules), free, rules))
         }
     }
 }
@@ -608,6 +608,7 @@ mod tests {
             sim_core::AIR_RULES - 1,
             sim_core::FREIGHT_RULES - 1,
             sim_core::BRIDGE_RULES - 1,
+            sim_core::HIGHWAY_RULES - 1,
             sim_core::RULES,
         ] {
             let mut world = scenario_with_rules("demo", rules).unwrap();

@@ -614,7 +614,10 @@ pub struct World {
 /// 23. Ponts et bateaux : un pont ferroviaire au-dessus de l'eau barre le
 ///     passage des bateaux (ferries, navires, porte-conteneurs) ; sous un
 ///     pont routier, une travée levante s'ouvre devant eux.
-pub const RULES: u32 = 23;
+/// 24. Autoroute de bord à bord : les grandes cartes neuves reçoivent une
+///     autoroute à chaussées séparées qui traverse toute la carte, avec un
+///     échangeur en trèfle à l'entrée de la ville et des losanges plus loin.
+pub const RULES: u32 = 24;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -679,6 +682,10 @@ pub const FREIGHT_RULES: u32 = 22;
 /// Première version des règles où les ponts ferroviaires barrent l'eau
 /// navigable (les ponts routiers ont une travée levante).
 pub const BRIDGE_RULES: u32 = 23;
+
+/// Règles 24 : l'autoroute des grandes cartes traverse toute la carte, à
+/// chaussées séparées, avec un échangeur en trèfle et des losanges.
+pub const HIGHWAY_RULES: u32 = 24;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
