@@ -16,6 +16,9 @@ marque ni livrée) :
            fenêtres régulières, terrasses en gradins à l'arrière, canots
            orange sous bossoirs, cheminée noire inclinée, passerelle à
            ailerons, mâts à radômes
+  porte_conteneurs  caboteur porte-conteneurs (feeder, types « Sven-D » et
+           « Aura ») : coque bleue à carène rouge, brise-lames blanc, cales
+           chargées sur trois ou quatre hauteurs, château blanc à l'arrière
   voilier  sloop de croisière de 10 m : rouf bas à vitrages sombres, gréement
            fractionné, génois à bande anti-UV
   vedette  bowrider de 8 m : coque blanche à bandeau bleu nuit, pare-brise
@@ -23,7 +26,7 @@ marque ni livrée) :
            gros hors-bord noir
 
 Produit (glTF binaire, couleur par coin, sans texture ni matériau) :
-ferry.glb (34 m), navire.glb (92 m), voilier.glb (voile ferlée),
+ferry.glb (34 m), navire.glb (92 m), porte_conteneurs.glb (100 m), voilier.glb (voile ferlée),
 voilier_voiles.glb (sous voiles), vedette.glb (8 m).
 
 Mètres, Z vers le haut (Y une fois en glTF), avant vers +X, origine au
@@ -973,9 +976,98 @@ def make_motorboat():
     return p
 
 
+# -- porte-conteneurs ----------------------------------------------------------------
+
+# Couleurs des conteneurs (sans marque), choisies sans ordre apparent.
+BOX_COLORS = [(0.62, 0.14, 0.08), (0.1, 0.27, 0.55), (0.12, 0.4, 0.2), (0.8, 0.5, 0.08), (0.45, 0.46, 0.48),
+              (0.7, 0.7, 0.68), (0.42, 0.12, 0.1), (0.05, 0.42, 0.45), (0.15, 0.17, 0.35), (0.78, 0.33, 0.1)]
+
+
+def box_stack(p, x0, length, y0, z0, tiers, seed):
+    """Pile de conteneurs de `length` m (12,19 ou 6,06) à la rangée `y0`
+    (milieu), depuis `z0` ; une ligne sombre entre deux niveaux."""
+    w, h = 2.44, 2.59
+    for k in range(tiers):
+        c = BOX_COLORS[(seed * 7 + k * 3 + seed // 3) % len(BOX_COLORS)]
+        z = z0 + k * h
+        p.box(x0, x0 + length - 0.08, y0 - w / 2 + 0.03, y0 + w / 2 - 0.03, z, z + h - 0.06, c)
+        p.box(x0 + 0.02, x0 + length - 0.1, y0 - w / 2 + 0.06, y0 + w / 2 - 0.06, z + h - 0.06, z + h, DARK)
+
+
+def make_container_ship():
+    """Caboteur porte-conteneurs (feeder) d'environ 100 m : coque bleue à
+    carène rouge, brise-lames blanc sur le gaillard, cales ouvertes à
+    hiloires rouges chargées sur trois ou quatre hauteurs, château blanc à
+    l'arrière avec passerelle à ailerons, mât radar."""
+    p = Prop()
+    L, B, D = 100.0, 18.0, 7.0
+    h = Hull(L, B, D, 5.0, bow=0.24, stern=0.92, sheer_fore=0.32, sheer_aft=0.03, stem_rake=5.0, flare=0.1,
+             bilge=4.5, entry=1.15, transom_rake=1.0)
+    royal = (0.05, 0.14, 0.48)
+    h.build(p, [(0.0, ANTIFOUL), (0.35, ANTIFOUL), (("top", 0.0), royal)], n=36, deck=DECK,
+            deck_drop=lambda u: 1.3 * smooth((u - 0.82) / 0.05), bulwark=royal, camber=0.1)
+    # Gaillard : brise-lames blanc en V, guindeaux, mât avant.
+    fd = h.sheer(0.9)
+    bx = 36.0
+    for s in (-1, 1):
+        p.twin([(bx, 0, D), (bx - 4.0, s * 7.0, D), (bx - 4.0, s * 7.0, D + 2.4), (bx, 0, D + 3.4)], WHITE)
+        p.cyl(41.0, s * 2.0, fd - 1.2, fd - 0.4, 0.6, DARK, n=8, top=STEEL)
+        bollard(p, 44.0, s * 3.8, fd - 1.3, r=0.25, h=0.5)
+    p.cyl(43.5, 0, fd - 1.3, fd + 5.5, 0.22, WHITE, n=6)
+    light(p, 43.5, 0, fd + 5.6, WHITE)
+    # Cales : hiloires rouges, conteneurs de 40 pieds sur six rangées.
+    hx0, hx1 = -27.0, 34.0
+    hw = 7.6
+    p.box(hx0, hx1, -hw, hw, D, D + 1.4, RED, top=DARK)
+    for s in (-1, 1):
+        rail_path(p, [(hx0 - 9.0, s * (B / 2 - 0.25), D), (hx1 + 1.0, s * (B / 2 - 0.25), D)], 1.0, WHITE, step=2.4, r=0.035)
+    bays = [(hx0 + 0.6 + k * 12.25, 12.19) for k in range(4)] + [(hx0 + 0.6 + 4 * 12.25, 6.06), (hx0 + 0.6 + 4 * 12.25 + 6.12, 6.06)]
+    tiers = [[3, 3, 4, 4, 3, 2], [4, 4, 4, 3, 3, 3], [2, 3, 4, 4, 4, 3], [3, 4, 3, 2, 4, 4], [2, 2, 3, 3, 2, 1], [1, 2, 2, 2, 2, 0]]
+    for b, (x0, length) in enumerate(bays):
+        for r in range(6):
+            y = -6.1 + r * 2.44
+            n = tiers[b][r]
+            if n:
+                box_stack(p, x0, length, y, D + 1.4, n, b * 6 + r)
+    # Château à l'arrière : cinq niveaux blancs à fenêtres, passerelle à
+    # ailerons et vitrage continu, mât radar, cheminée intégrée.
+    xa, xf = -46.0, -33.0
+    z = D
+    H = 2.8
+    for level in range(5):
+        half = B / 2 - 1.2 if level < 2 else B / 2 - 2.4
+        house = House(plan(xa + 0.6 * level, xf, half, front=0.02, aft=0.05, n=3), z, z + H)
+        house.build(p, WHITE, top=DECK)
+        house.windows(p, z + 1.0, z + 2.0, 1.0, 1.6, GLASS, keep=lambda x, y: x > xf - 0.5 or abs(abs(y) - half) < 0.3)
+        z += H
+    # Passerelle : plus large, vitrage continu vers l'avant, ailerons.
+    bridge = House(plan(xa + 3.5, xf + 0.4, B / 2 - 0.2, front=0.02, aft=0.05, n=3), z, z + 2.9, rake=-0.3)
+    bridge.build(p, WHITE, top=IVORY)
+    bridge.band(p, z + 1.0, z + 2.3, GLASS, out=0.04, keep=lambda x, y: x > xf - 1.0)
+    for s in (-1, 1):
+        light(p, xf - 1.5, s * (B / 2 - 0.1), z + 2.0, GREEN if s > 0 else RED, r=0.16)
+    z += 2.9
+    p.box(xa + 4.0, xf, -3.0, 3.0, z, z + 0.4, WHITE)
+    mx = -40.0
+    p.strut((mx, 0, z + 0.4), (mx, 0, z + 6.0), 0.3, BLACK, n=6)
+    p.box(mx - 1.2, mx + 1.2, -2.6, 2.6, z + 3.5, z + 3.75, BLACK)
+    p.box(mx - 0.15, mx + 0.15, -2.4, 2.4, z + 4.5, z + 4.65, DARK)
+    radome(p, mx + 1.6, 1.2, z + 0.4, 0.5)
+    light(p, mx, 0, z + 6.1, WHITE)
+    p.box(-45.0, -42.0, -1.4, 1.4, D + 5 * H, D + 5 * H + 4.5, WHITE, top=BLACK)
+    # Arrière : garde-corps, bittes, pavillon.
+    for side in (-1, 1):
+        rail_path(p, h.edge(0.0, 0.03, side, out=-0.2, n=3), 1.1, WHITE, step=1.8)
+        bollard(p, -L / 2 + 3.0, side * 6.0, D, r=0.28, h=0.6)
+    fs = h.x_at(0.0, D) + 0.8
+    p.strut((fs, 0, D), (fs, 0, D + 4.2), 0.06, WHITE)
+    return p
+
+
 BUILDERS = (
     ("ferry", make_ferry),
     ("navire", make_ship),
+    ("porte_conteneurs", make_container_ship),
     ("voilier", make_sailboat),
     ("voilier_voiles", make_sailboat_sailing),
     ("vedette", make_motorboat),

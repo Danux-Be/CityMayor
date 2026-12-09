@@ -130,6 +130,9 @@ services! {
     Airfield, "airfield", "service-airfield", Transport, 40, 12, 2_500_000;
     RegionalAirport, "regional_airport", "service-regional-airport", Transport, 72, 20, 9_000_000;
     InternationalAirport, "international_airport", "service-international-airport", Transport, 110, 40, 25_000_000;
+    CargoStation, "cargo_station", "service-cargo-station", Transport, 14, 6, 5_500_000;
+    CargoPort, "cargo_port", "service-cargo-port", Transport, 12, 6, 12_000_000;
+    AirCargoTerminal, "air_cargo_terminal", "service-air-cargo-terminal", Transport, 14, 7, 4_500_000;
 }
 
 impl ServiceKind {
@@ -137,7 +140,13 @@ impl ServiceKind {
     /// et plus).
     #[must_use]
     pub const fn on_water(self) -> bool {
-        matches!(self, Self::FerryPort | Self::Marina)
+        matches!(self, Self::FerryPort | Self::Marina | Self::CargoPort)
+    }
+
+    /// Terminal de fret (règles 22 et plus).
+    #[must_use]
+    pub const fn is_freight(self) -> bool {
+        matches!(self, Self::CargoStation | Self::CargoPort | Self::AirCargoTerminal)
     }
 
     /// Aérodrome ou aéroport (règles 21 et plus).
@@ -222,7 +231,7 @@ pub enum ServiceError {
     /// Station de pompage ou sortie d'égout loin de l'eau (règles 5 et plus).
     NoShore,
     /// Pas encore dans ces règles (port et marina : règles 20 et plus ;
-    /// aéroports : règles 21 et plus).
+    /// aéroports : règles 21 et plus ; fret : règles 22 et plus).
     Unavailable,
     /// Port ou marina sans eau navigable derrière lui.
     NoDock,
@@ -434,7 +443,10 @@ impl World {
     /// # Errors
     /// Voir [`ServiceError`] ; l'emprise visée accompagne le refus.
     pub fn plan_service(&self, kind: ServiceKind, cursor: Point) -> Result<ServicePlan, ServiceRefusal> {
-        if (kind.on_water() && self.rules() < crate::FERRY_RULES) || (kind.is_airport() && self.rules() < crate::AIR_RULES) {
+        if (kind.on_water() && self.rules() < crate::FERRY_RULES)
+            || (kind.is_airport() && self.rules() < crate::AIR_RULES)
+            || (kind.is_freight() && self.rules() < crate::FREIGHT_RULES)
+        {
             return Err((ServiceError::Unavailable, None));
         }
         let mut first = None;

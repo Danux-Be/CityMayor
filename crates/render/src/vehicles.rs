@@ -128,7 +128,7 @@ impl VehicleModel {
 }
 
 /// Couches de texture, dans l'ordre des modèles (`fleet`).
-pub const VEHICLE_NAMES: [&str; 28] = [
+pub const VEHICLE_NAMES: [&str; 30] = [
     "citadine",
     "compacte",
     "berline",
@@ -157,6 +157,8 @@ pub const VEHICLE_NAMES: [&str; 28] = [
     "intercite",
     "metro",
     "metro_milieu",
+    "fret_loco",
+    "wagon_conteneurs",
 ];
 /// Taxi (règles 16 et plus : seulement les courses de la simulation).
 pub const TAXI: usize = 10;
@@ -191,6 +193,10 @@ pub const INTERCITY: usize = 25;
 /// caisse de tête (la queue est la même, retournée), voiture du milieu.
 pub const METRO: usize = 26;
 pub const METRO_MIDDLE: usize = 27;
+/// Trains de fret (règles 22 et plus, `tools/blender/make_freight_train.py`) :
+/// locomotive, wagon porte-conteneurs.
+pub const FREIGHT_LOCO: usize = 28;
+pub const CONTAINER_WAGON: usize = 29;
 /// Rame de tram (`tools/blender/make_tram.py`) : du milieu de la caisse de
 /// tête au bout de son soufflet, demi-longueur de la caisse du milieu
 /// soufflets compris, caisse de queue du soufflet au nez (m).
@@ -332,7 +338,7 @@ pub fn fleet() -> &'static [VehicleModel] {
             "suv" => 12, "tout_terrain" => 3, "pickup" => 5, "sportive" => 1, "taxi" => 4, "fourgon" => 5, "camion" => 2,
             "ambulance" => 0, "police" => 0, "pompiers" => 0, "benne" => 0, "bus_scolaire" => 0, "bus" => 0, "voirie" => 0, "autocar" => 0,
             "tram" => 0, "tram_milieu" => 0, "train" => 0, "train_milieu" => 0, "intercite" => 0,
-            "metro" => 0, "metro_milieu" => 0,
+            "metro" => 0, "metro_milieu" => 0, "fret_loco" => 0, "wagon_conteneurs" => 0,
         )
         .into_iter()
         .map(|(name, bytes, weight): (&'static str, &[u8], u32)| {
@@ -3108,7 +3114,10 @@ impl TrafficView {
             let body = m.front + m.wheelbase + m.rear;
             for &ZebraAhead { id: i, gap, span, .. } in list {
                 let on_it = gap < 0.0 && gap + span + body > 0.0;
-                let rushing = v.speed > 0.3 && gap < stopping_m(v.speed) && !yielding.contains(&(k, i));
+                // Céder ne compte que si la voiture peut encore s'arrêter
+                // avant les bandes (freinage fort, 6 m/s²).
+                let can_stop = v.speed * v.speed / (2.0 * 6.0) <= gap - 0.4;
+                let rushing = v.speed > 0.3 && gap < stopping_m(v.speed) && !(can_stop && yielding.contains(&(k, i)));
                 let turn = gap < 4.0 && v.stuck > TURN_S;
                 if on_it || (gap >= 0.0 && (rushing || turn)) {
                     crossings[i].danger = true;
@@ -3150,7 +3159,12 @@ mod tests {
             // caisses de train : 21 à 23 m, plus larges ; de métro : 18 à 20 m.
             let train = name.starts_with("train") || name == "intercite";
             let metro = name.starts_with("metro");
-            let length = if name == "tram" {
+            // Train de fret : locomotive de 20 m à bogies courts, wagon de
+            // 20 m.
+            let freight = name == "fret_loco" || name == "wagon_conteneurs";
+            let length = if freight {
+                19.0..21.5
+            } else if name == "tram" {
                 25.0..27.0
             } else if train {
                 21.0..23.0
@@ -3159,7 +3173,9 @@ mod tests {
             } else {
                 length
             };
-            let (wheelbase, half) = if train {
+            let (wheelbase, half) = if freight {
+                (12.0..17.0, 1.3..1.6)
+            } else if train {
                 (15.0..19.0, 1.3..1.6)
             } else if metro {
                 (12.0..15.5, 1.3..1.5)

@@ -59,6 +59,7 @@ pub mod education;
 pub mod ferry;
 pub mod fire;
 pub mod fixed;
+pub mod freight;
 pub mod garbage;
 pub mod grid;
 pub mod health;
@@ -129,9 +130,9 @@ pub use transit::{BusStop, LineSettings, LineState, Transit, TransitError, Trans
 pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
 pub use world::{
-    AIR_RULES, DEVELOPMENT_RULES, EDUCATION_RULES, FERRY_RULES, FIRE_RULES, GARBAGE_RULES, HEALTH_RULES, METRO_RULES, POLICE_RULES, POLLUTION_RULES,
-    POWER_RULES, PROGRESSION_RULES, RAIL_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport,
-    WATER_RULES, World,
+    AIR_RULES, DEVELOPMENT_RULES, EDUCATION_RULES, FERRY_RULES, FIRE_RULES, FREIGHT_RULES, GARBAGE_RULES, HEALTH_RULES, METRO_RULES, POLICE_RULES,
+    POLLUTION_RULES, POWER_RULES, PROGRESSION_RULES, RAIL_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES,
+    TRANSMISSION_RULES, TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zoning::{ZoneType, Zoning};

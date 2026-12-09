@@ -232,6 +232,7 @@ pub fn encode(command: &Command) -> String {
         Command::BuildFerryPier { at } => join("ferry-pier", &point_fields(*at)),
         Command::SetShips { port, departures, fare_cents } => join("ships", &[i64::from(*port), i64::from(*departures), i64::from(*fare_cents)]),
         Command::SetFlights { airport, departures, fare_cents } => join("flights", &[i64::from(*airport), i64::from(*departures), i64::from(*fare_cents)]),
+        Command::SetFreight { terminal, trips } => join("freight", &[i64::from(*terminal), i64::from(*trips)]),
     }
 }
 
@@ -420,6 +421,10 @@ pub fn decode(text: &str) -> Result<Command, String> {
                 fare_cents: u16::try_from(f[2]).map_err(|_| format!("prix hors bornes : {}", f[2]))?,
             }
         }
+        "freight" => {
+            need(2)?;
+            Command::SetFreight { terminal: u32_of(f[0])?, trips: u8_of(f[1])? }
+        }
         "remove-rail" => {
             need(2)?;
             Command::RemoveRail { at: point(&f[0..2]) }
@@ -513,6 +518,7 @@ mod tests {
             Command::BuildFerryPier { at: p(65_536 * 12, -65_536 * 3) },
             Command::SetShips { port: 4, departures: 2, fare_cents: 3_250 },
             Command::SetFlights { airport: 9, departures: 3, fare_cents: 12_000 },
+            Command::SetFreight { terminal: 7, trips: 4 },
         ]
     }
 

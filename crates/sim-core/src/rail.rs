@@ -493,7 +493,7 @@ impl RailNetwork {
     }
 
     /// Nœud de sortie d'un tronçon parcouru dans le sens `forward`.
-    fn end_node(&self, seg: u32, forward: bool) -> Option<u32> {
+    pub fn end_node(&self, seg: u32, forward: bool) -> Option<u32> {
         self.segment(seg).map(|s| if forward { s.b } else { s.a })
     }
 

@@ -78,6 +78,8 @@ pub struct BudgetBreakdown {
     pub marina_income_cents: i64,
     /// Billets d'avion (règles 21 et plus).
     pub air_fares_cents: i64,
+    /// Frais de manutention des terminaux de fret (règles 22 et plus).
+    pub freight_fees_cents: i64,
     /// Travaux déjà payés dans le mois (terrassement), remboursements déduits.
     pub works_cents: i64,
 }
@@ -101,6 +103,7 @@ pub struct NatureBudget {
     pub ferry_fares_cents: i64,
     pub marina_income_cents: i64,
     pub air_fares_cents: i64,
+    pub freight_fees_cents: i64,
 }
 
 impl BudgetBreakdown {
@@ -118,6 +121,7 @@ impl BudgetBreakdown {
             .saturating_add(self.ferry_fares_cents)
             .saturating_add(self.marina_income_cents)
             .saturating_add(self.air_fares_cents)
+            .saturating_add(self.freight_fees_cents)
     }
 
     #[must_use]
@@ -211,6 +215,7 @@ impl Treasury {
             ferry_fares_cents: nature.ferry_fares_cents,
             marina_income_cents: nature.marina_income_cents,
             air_fares_cents: nature.air_fares_cents,
+            freight_fees_cents: nature.freight_fees_cents,
             works_cents: self.works_cents,
         }
     }

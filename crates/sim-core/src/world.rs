@@ -377,6 +377,9 @@ pub enum SimEvent {
     FlightsChanged {
         airport: u32,
     },
+    FreightChanged {
+        terminal: u32,
+    },
 }
 
 /// Réseau de voies visé : trains ou métro.
@@ -543,6 +546,8 @@ pub struct World {
     seaways: crate::ferry::Seaways,
     /// Vols des aéroports vers l'extérieur (règles 21 et plus).
     airways: crate::air::Airways,
+    /// Terminaux de fret (règles 22 et plus).
+    freight: crate::freight::Freight,
     /// Voies de métro (règles 19 et plus).
     metro: crate::rail::RailNetwork,
 }
@@ -600,7 +605,10 @@ pub struct World {
 /// 21. Avions : aérodromes et aéroports (pistes le long de la rue), zones
 ///     d'approche qui limitent la hauteur des bâtiments neufs, bruit des
 ///     pistes, vols vers l'extérieur (voyageurs, visiteurs).
-pub const RULES: u32 = 21;
+/// 22. Fret : marchandises produites par l'industrie, vendues par le
+///     commerce ; gare de fret, port de fret et terminal de fret aérien,
+///     camions par la route ; effets sur la demande, frais de manutention.
+pub const RULES: u32 = 22;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -657,6 +665,10 @@ pub const FERRY_RULES: u32 = 20;
 
 /// Première version des règles où les avions (aéroports, vols) comptent.
 pub const AIR_RULES: u32 = 21;
+
+/// Première version des règles où le fret (marchandises, terminaux)
+/// compte.
+pub const FREIGHT_RULES: u32 = 22;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -753,6 +765,7 @@ impl World {
             ports: Vec::new(),
             seaways: crate::ferry::Seaways::default(),
             airways: crate::air::Airways::default(),
+            freight: crate::freight::Freight::default(),
             metro: crate::rail::RailNetwork::default(),
         }
     }
@@ -947,6 +960,7 @@ impl World {
         let (train_fares_cents, rail_upkeep_cents) = if self.rails_on() { self.rail_month_cents() } else { (0, 0) };
         let (ferry_fares_cents, marina_income_cents, ferry_upkeep_cents) = if self.ferries_on() { self.ferry_month_cents() } else { (0, 0, 0) };
         let (air_fares_cents, air_upkeep_cents) = if self.air_on() { self.air_month_cents() } else { (0, 0) };
+        let (freight_fees_cents, freight_upkeep_cents) = if self.freight_on() { self.freight_month_cents() } else { (0, 0) };
         // Échanges : puissance moyenne du mois, au prix d'un mois entier.
         let (bought_kw, sold_kw) = if self.transmission_on() { self.power.month_trade_kw() } else { (0, 0) };
         let price = |kw: u64, cents: i64| (kw as i64).saturating_mul(cents) / 1_000;
@@ -964,13 +978,15 @@ impl World {
                 + if self.trams_on() { self.tram_upkeep_cents() } else { 0 }
                 + if self.metro_on() { crate::metro::track_upkeep_cents(&self.metro) + self.transit.metro_upkeep_cents() } else { 0 }
                 + ferry_upkeep_cents
-                + air_upkeep_cents,
+                + air_upkeep_cents
+                + freight_upkeep_cents,
             taxi_fares_cents,
             coach_fares_cents,
             train_fares_cents,
             ferry_fares_cents,
             marina_income_cents,
             air_fares_cents,
+            freight_fees_cents,
         }
     }
 
@@ -1185,6 +1201,9 @@ impl World {
             let airports = self.airports();
             self.airways.refresh(&airports);
         }
+        if self.freight_on() {
+            self.refresh_freight();
+        }
 
         let land_value_budget = self.config.land_value_budget_per_tick;
         // Marinas (règles 20 et plus) : plus de valeur autour d'elles.
@@ -1250,6 +1269,13 @@ impl World {
                 + self.flight_flows().iter().map(|f| f.visitors).sum::<u32>();
             let bonus = crate::coach::Coaches::visitor_bonus_permille(visitors, self.census.population);
             demand.commercial = (demand.commercial + Fixed::from_permille(bonus as u16)).clamp01();
+        }
+        if self.freight_on() {
+            // Marchandises : terminaux qui exportent, échanges bloqués.
+            let (industry, commerce) = self.goods().demand_permille();
+            let shift = |d: Fixed, permille: i64| (d + Fixed::from_ratio(permille as i32, 1000)).clamp01();
+            demand.industrial = shift(demand.industrial, industry);
+            demand.commercial = shift(demand.commercial, commerce);
         }
         self.demand = demand::apply_taxes(demand, self.treasury.tax_percent);
 
@@ -1328,7 +1354,7 @@ impl World {
                 Command::DevelopService { kind } => {
                     // Sans arbre (démo, règles 13 et avant), tout est permis :
                     // rien à acheter.
-                    if (kind.on_water() && !self.ferries_on()) || (kind.is_airport() && !self.air_on()) {
+                    if (kind.on_water() && !self.ferries_on()) || (kind.is_airport() && !self.air_on()) || (kind.is_freight() && !self.freight_on()) {
                         self.events.push(SimEvent::CommandRejected { error: CommandError::Service(crate::service::ServiceError::Unavailable) });
                     } else if self.development_on() {
                         match self.progression.develop(kind) {
@@ -1388,6 +1414,7 @@ impl World {
                 Command::BuildFerryPier { at } => self.build_ferry_pier(at),
                 Command::SetShips { port, departures, fare_cents } => self.set_ships(port, departures, fare_cents),
                 Command::SetFlights { airport, departures, fare_cents } => self.set_flights(airport, departures, fare_cents),
+                Command::SetFreight { terminal, trips } => self.set_freight(terminal, trips),
                 Command::SetTaxiFare { km_cents } => {
                     if self.taxis_on() {
                         self.transit.set_taxi_km_cents(km_cents);
@@ -1825,6 +1852,7 @@ impl World {
             Command::BuildMetro { .. } | Command::RemoveMetro { .. } => Feature::Metro.milestone(),
             Command::BuildFerryPier { .. } | Command::SetShips { .. } => Feature::Ferries.milestone(),
             Command::SetFlights { .. } => Feature::Flights.milestone(),
+            Command::SetFreight { .. } => Feature::Freight.milestone(),
             _ => 0,
         };
         (!self.progression.reached(needed)).then_some(needed)
@@ -2251,6 +2279,103 @@ impl World {
         (fares, upkeep)
     }
 
+    // ------------------------------------------------------------ fret
+
+    /// Le fret compte-t-il (règles [`FREIGHT_RULES`] et plus) ?
+    #[must_use]
+    pub fn freight_on(&self) -> bool {
+        self.rules >= FREIGHT_RULES
+    }
+
+    /// Terminaux de fret (règles 22 et plus).
+    #[must_use]
+    pub fn freight(&self) -> Option<&crate::freight::Freight> {
+        self.freight_on().then_some(&self.freight)
+    }
+
+    /// Bilan des marchandises du jour (vide sous les règles 22).
+    #[must_use]
+    pub fn goods(&self) -> crate::freight::Goods {
+        if !self.freight_on() {
+            return crate::freight::Goods::default();
+        }
+        let road_exit = !crate::coach::exits(&self.roads, self.map_m()).is_empty();
+        self.freight.goods(self.census.industrial_jobs, self.census.commercial_jobs, self.census.population, road_exit)
+    }
+
+    /// Aéroport régional ou international, pour le fret aérien.
+    fn cargo_airport(&self) -> bool {
+        self.air_on() && self.services.iter().any(|s| matches!(s.kind, ServiceKind::RegionalAirport | ServiceKind::InternationalAirport))
+    }
+
+    /// Chemins des terminaux vers l'extérieur, refaits quand les voies,
+    /// l'eau, les terminaux, les aéroports ou les réglages changent.
+    fn refresh_freight(&mut self) {
+        let terminals: Vec<(u32, crate::freight::TerminalKind)> =
+            self.services.iter().filter_map(|s| crate::freight::TerminalKind::of(s.kind).map(|k| (s.id, k))).collect();
+        let airport = self.cargo_airport();
+        let key = terminals.iter().fold(u64::from(self.rails.revision()) | u64::from(self.water_key) << 32 ^ u64::from(airport) << 63, |h, (id, k)| {
+            h.wrapping_mul(1_000_003).wrapping_add(u64::from(*id) << 2 | *k as u64)
+        });
+        if !self.freight.stale(key) {
+            return;
+        }
+        let map_m = self.map_m();
+        let exits = self.rails.exits(map_m);
+        let inputs: Vec<crate::freight::TerminalInput> = terminals
+            .iter()
+            .map(|&(terminal, kind)| {
+                let route = match kind {
+                    crate::freight::TerminalKind::Rail => self.rails.station_track(terminal).and_then(|track| {
+                        [false, true]
+                            .into_iter()
+                            .filter_map(|f| {
+                                self.rails.shortest(
+                                    (track, f),
+                                    |(s, d)| self.rails.end_node(s, d).is_some_and(|n| exits.contains(&n)),
+                                    u64::from(crate::freight::TerminalKind::Rail.spec().kph),
+                                )
+                            })
+                            .min_by_key(|(p, ms)| (*ms, p.len()))
+                            .map(|(route, _)| {
+                                let length =
+                                    route.iter().map(|(s, _)| self.rails.segment(*s).map_or(Fixed::ZERO, |g| g.length_m)).fold(Fixed::ZERO, |a, b| a + b);
+                                (crate::freight::FreightRoute::Rail(route), length)
+                            })
+                    }),
+                    crate::freight::TerminalKind::Port => {
+                        let plot = self.services.iter().find(|s| s.id == terminal).map(|s| s.plot);
+                        plot.and_then(|plot| self.dock_of(&plot)).and_then(|dock| self.water_map().to_edge(dock)).map(|route| {
+                            let length = crate::ferry::length_of(&route);
+                            (crate::freight::FreightRoute::Water(route), length)
+                        })
+                    }
+                    crate::freight::TerminalKind::Air => None,
+                };
+                crate::freight::TerminalInput { terminal, kind, route }
+            })
+            .collect();
+        self.freight.refresh(key, &inputs, airport);
+    }
+
+    fn set_freight(&mut self, terminal: u32, trips: u8) {
+        if !self.freight_on() {
+            return self.reject_transit(crate::transit::TransitError::Unavailable);
+        }
+        let Some(kind) = self.services.iter().find(|s| s.id == terminal).and_then(|s| crate::freight::TerminalKind::of(s.kind)) else {
+            return self.reject_transit(crate::transit::TransitError::UnknownStation);
+        };
+        self.freight.set(kind, crate::freight::FreightSettings { terminal, trips });
+        self.events.push(SimEvent::FreightChanged { terminal });
+    }
+
+    /// Fret pour un mois (centimes) : frais de manutention ; entretien des
+    /// terminaux et de leurs voyages.
+    fn freight_month_cents(&self) -> (i64, i64) {
+        let days = self.config.days_per_month as i64;
+        (self.freight.fees_cents(&self.goods()) * days, self.freight.upkeep_cents())
+    }
+
     // ------------------------------------------------------------ train
 
     /// Les trains comptent-ils (règles [`RAIL_RULES`] et plus) ?
@@ -2597,7 +2722,10 @@ impl World {
         if net == Net::Train {
             self.clear_under_rail(BezierCubic::straight(pa, pb));
         }
-        self.transit.add_track_stop(plot.at(Fixed::ZERO, depth), kind);
+        // Gare de fret : une voie sans quai de voyageurs.
+        if self.services.iter().any(|s| s.id == station && s.kind != ServiceKind::CargoStation) {
+            self.transit.add_track_stop(plot.at(Fixed::ZERO, depth), kind);
+        }
         self.rails_changed();
     }
 
@@ -3006,6 +3134,9 @@ impl World {
                 if kind == ServiceKind::TrainStation && self.rails_on() {
                     self.lay_station_track(Net::Train, id);
                 }
+                if kind == ServiceKind::CargoStation && self.freight_on() {
+                    self.lay_station_track(Net::Train, id);
+                }
                 if kind == ServiceKind::SubwayStation && self.metro_on() {
                     self.lay_station_track(Net::Metro, id);
                 }
@@ -3049,6 +3180,12 @@ impl World {
             }
             if kind.is_airport() {
                 self.airways.forget(service.id);
+            }
+            if kind.is_freight() {
+                self.freight.forget(service.id);
+                if kind == ServiceKind::CargoStation && self.rails_on() {
+                    self.drop_station_track(Net::Train, service.id, service.plot);
+                }
             }
             self.refresh_service_tiles();
             self.events.push(SimEvent::ServiceRemoved { kind });
@@ -6082,5 +6219,99 @@ mod tests {
             let town = airport_town(RULES);
             assert!(town.plan_service(kind, tile_point(80, 48)).is_ok(), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn freight_trains_carry_goods_and_trucks_take_the_rest() {
+        use crate::freight::{FreightState, TerminalKind};
+        let mut town = rail_town_roads(RULES);
+        let funds = town.treasury().funds_cents;
+        assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::CargoStation, at: tile_point(40, 26) }).is_empty());
+        assert_eq!(town.treasury().funds_cents, funds - ServiceKind::CargoStation.cost_cents());
+        let station = town.services()[0].id;
+        // Une voie à quai, sans quai de voyageurs.
+        assert!(town.rails().unwrap().station_track(station).is_some());
+        assert!(town.transit().unwrap().stops().iter().all(|s| s.kind != crate::transit::StopKind::Train));
+        town.tick();
+        assert_eq!(town.freight().unwrap().status_of(station).unwrap().state, FreightState::NoExit);
+        let (west, _) = station_ends(&town, station);
+        let edge = Point::new(Fixed::from_int(4), west.y);
+        assert!(rejects(&mut town, Command::BuildRail { from: west, via: mid(west, edge), to: edge, elevated: false }).is_empty());
+        // Un terminal aérien sans aéroport attend.
+        assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::AirCargoTerminal, at: tile_point(100, 14) }).is_empty());
+        let air = town.services()[1].id;
+        town.queue(Command::ZoneRect { rect: Rect::new(2, 2, 70, 19), zone: ZoneType::Residential });
+        town.queue(Command::ZoneRect { rect: Rect::new(82, 21, 140, 40), zone: ZoneType::Industrial });
+        town.queue(Command::ZoneRect { rect: Rect::new(82, 2, 140, 19), zone: ZoneType::Commercial });
+        live(&mut town, 2_500);
+        let freight = town.freight().unwrap();
+        let status = freight.status_of(station).unwrap();
+        assert_eq!((status.state, status.trips), (FreightState::Running, 2));
+        assert!(matches!(status.route, Some(crate::freight::FreightRoute::Rail(_))));
+        assert_eq!(freight.status_of(air).unwrap().state, FreightState::NoAirport);
+        let goods = town.goods();
+        assert!(goods.production_t > 0 && goods.consumption_t > 0);
+        assert!(goods.export_t + goods.import_t > 0);
+        // Le train prend tout (2 000 t par jour) ; la ville a une sortie
+        // (l'autoroute) : rien n'est bloqué.
+        assert_eq!(goods.rail_t, goods.export_t + goods.import_t);
+        assert_eq!((goods.road_t, goods.stuck_export_t, goods.stuck_import_t), (0, 0, 0));
+        assert_eq!(goods.demand_permille(), (crate::freight::TERMINAL_BONUS_PERMILLE, 0));
+        let budget = town.budget_estimate();
+        let days = town.config().days_per_month as i64;
+        assert_eq!(budget.freight_fees_cents, i64::from(goods.rail_t) * TerminalKind::Rail.spec().fee_cents_per_t * days);
+        let rail = TerminalKind::Rail.spec();
+        assert!(budget.transit_upkeep_cents >= rail.upkeep_cents + 2 * rail.trip_upkeep_cents + TerminalKind::Air.spec().upkeep_cents);
+        // Sans train, les camions prennent tout.
+        assert!(rejects(&mut town, Command::SetFreight { terminal: station, trips: 0 }).is_empty());
+        town.tick();
+        assert_eq!(town.freight().unwrap().status_of(station).unwrap().state, FreightState::Off);
+        let goods = town.goods();
+        assert_eq!((goods.rail_t, goods.road_t), (0, goods.export_t + goods.import_t));
+        assert!(goods.trucks() > 0);
+        assert_eq!(rejects(&mut town, Command::SetFreight { terminal: 999, trips: 1 }), [CommandError::Transit(crate::transit::TransitError::UnknownStation)]);
+        // Démolie : sa voie et ses réglages s'en vont.
+        town.queue(Command::RemoveService { id: station });
+        town.tick();
+        assert!(town.rails().unwrap().station_track(station).is_none());
+        assert!(town.freight().unwrap().status_of(station).is_none());
+    }
+
+    #[test]
+    fn cargo_ports_ship_goods_down_the_river() {
+        use crate::freight::{FreightRoute, FreightState};
+        let mut town = harbour_town(RULES);
+        assert!(rejects(&mut town, Command::BuildService { kind: ServiceKind::CargoPort, at: tile_point(55, 30) }).is_empty());
+        let far = town.plan_service(ServiceKind::CargoPort, tile_point(46, 70));
+        assert_eq!(far.map(|_| ()).map_err(|e| e.0), Err(ServiceError::NoDock));
+        let port = town.services()[0].id;
+        town.tick();
+        let status = town.freight().unwrap().status_of(port).cloned().unwrap();
+        assert_eq!(status.state, FreightState::Running);
+        let Some(FreightRoute::Water(route)) = &status.route else { panic!("{status:?}") };
+        assert!(route.iter().all(|p| town.water_map().deep_at(*p)));
+        assert!(status.one_way_ms > 0 && status.capacity_t == crate::freight::TerminalKind::Port.spec().trip_t);
+    }
+
+    #[test]
+    fn freight_waits_for_rules_22_and_old_games_replay() {
+        let mut old = rail_town_roads(FREIGHT_RULES - 1);
+        for kind in [ServiceKind::CargoStation, ServiceKind::AirCargoTerminal] {
+            assert_eq!(rejects(&mut old, Command::BuildService { kind, at: tile_point(40, 26) }), [CommandError::Service(ServiceError::Unavailable)]);
+        }
+        assert_eq!(rejects(&mut old, Command::SetFreight { terminal: 0, trips: 1 }), [CommandError::Transit(crate::transit::TransitError::Unavailable)]);
+        assert!(old.freight().is_none() && old.goods() == crate::freight::Goods::default());
+        let unlocks = crate::progression::unlocks_under(ServiceKind::CargoPort.milestone(), FREIGHT_RULES - 1);
+        assert!(!unlocks.features.contains(&crate::progression::Feature::Freight) && !unlocks.services.contains(&ServiceKind::CargoPort));
+        let run = || {
+            let mut w = rail_town_roads(FREIGHT_RULES - 1);
+            w.queue(Command::ZoneRect { rect: Rect::new(2, 2, 70, 19), zone: ZoneType::Residential });
+            w.queue(Command::ZoneRect { rect: Rect::new(82, 21, 140, 40), zone: ZoneType::Industrial });
+            for _ in 0..300 {
+                w.tick();
+            }
+            (w.buildings().live_count(), w.treasury().funds_cents, w.census().population, *w.demand())
+        };
+        assert_eq!(run(), run());
     }
 }

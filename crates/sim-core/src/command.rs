@@ -173,6 +173,9 @@ pub enum Command {
     /// Vols d'un aéroport (identifiant du service) vers l'extérieur (règles
     /// 21 et plus) : départs par heure (0 : aucun), prix du billet.
     SetFlights { airport: u32, departures: u8, fare_cents: u16 },
+    /// Voyages par jour d'un terminal de fret (identifiant du service ;
+    /// règles 22 et plus ; 0 : aucun).
+    SetFreight { terminal: u32, trips: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -373,6 +373,51 @@ pub(super) fn airport_rows(world: &World, airport: u32, texts: &Texts) -> Vec<(S
     rows
 }
 
+/// Lignes de la fiche d'un terminal de fret : voyages, capacité,
+/// marchandises emportées, puis le bilan des marchandises de la ville.
+pub(super) fn freight_rows(world: &World, terminal: u32, texts: &Texts) -> Vec<(String, String)> {
+    use sim_core::freight::{FreightState, TerminalKind};
+    let Some(freight) = world.freight() else { return Vec::new() };
+    let Some(kind) = world.services().iter().find(|s| s.id == terminal).and_then(|s| TerminalKind::of(s.kind)) else { return Vec::new() };
+    let tonnes = |t: u32| texts.format("tonnes-value", &[("tonnes", Arg::from(text::number(texts, i64::from(t))))]);
+    let goods = world.goods();
+    let mut rows = Vec::new();
+    if let Some(status) = freight.status_of(terminal) {
+        rows.push((texts.text("info-freight"), texts.text(status.state.message_key())));
+        if status.state == FreightState::Running {
+            rows.push((texts.text("info-freight-capacity"), tonnes(status.capacity_t)));
+        }
+    }
+    let settings = freight.settings(terminal, kind);
+    rows.push((texts.text("info-freight-trips"), texts.format("freight-trips-value", &[("trips", Arg::from(settings.trips))])));
+    let carried = goods.by_terminal.iter().find(|(id, _)| *id == terminal).map_or(0, |(_, t)| *t);
+    rows.push((texts.text("info-freight-carried"), tonnes(carried)));
+    let days = world.config().days_per_month as i64;
+    rows.push((
+        texts.text("info-freight-fees"),
+        texts.format("info-per-month", &[("value", Arg::from(text::money(texts, i64::from(carried) * kind.spec().fee_cents_per_t * days)))]),
+    ));
+    rows.push((texts.text("info-goods-production"), tonnes(goods.production_t)));
+    rows.push((texts.text("info-goods-consumption"), tonnes(goods.consumption_t)));
+    rows.push((texts.text("info-goods-exports"), tonnes(goods.export_t)));
+    rows.push((texts.text("info-goods-imports"), tonnes(goods.import_t)));
+    rows.push((texts.text("info-goods-trucks"), texts.format("trucks-value", &[("trucks", Arg::from(goods.trucks()))])));
+    let stuck = goods.stuck_export_t + goods.stuck_import_t;
+    if stuck > 0 {
+        rows.push((texts.text("info-goods-stuck"), tonnes(stuck)));
+    }
+    rows
+}
+
+/// Terminal de fret inspecté (règles 22 et plus).
+fn selected_terminal(tools: &Tools, world: &World) -> Option<(u32, sim_core::freight::TerminalKind)> {
+    let Some(Selected::Service(id)) = tools.selected else { return None };
+    if !world.freight_on() {
+        return None;
+    }
+    world.services().iter().find(|s| s.id == id).and_then(|s| sim_core::freight::TerminalKind::of(s.kind).map(|k| (id, k)))
+}
+
 /// Aéroport inspecté (règles 21 et plus).
 fn selected_airport(tools: &Tools, world: &World) -> Option<(u32, sim_core::air::AirportClass)> {
     let Some(Selected::Service(id)) = tools.selected else { return None };
@@ -656,6 +701,7 @@ pub(super) fn station_selected(tools: &Tools, world: &World) -> bool {
         || (world.rails_on() && selected_service(tools, world, ServiceKind::TrainStation).is_some())
         || (world.ferries_on() && selected_service(tools, world, ServiceKind::FerryPort).is_some())
         || selected_airport(tools, world).is_some()
+        || selected_terminal(tools, world).is_some()
 }
 
 /// Bouton de réglage des taxis ou des cars : la commande à envoyer.
@@ -665,6 +711,14 @@ pub(super) fn taxi_command(tools: &Tools, world: &World, change: super::TaxiChan
     let step = |value: u16, delta: i8, by: u16, max: u16| (i32::from(value) + i32::from(delta) * i32::from(by)).clamp(0, i32::from(max)) as u16;
     match change {
         TaxiChange::Fare(d) => Some(Command::SetTaxiFare { km_cents: step(transit.taxi_km_cents(), d, TAXI_KM_STEP_CENTS, MAX_TAXI_KM_CENTS) }),
+        // Terminal de fret : des voyages par jour, pas de billet.
+        TaxiChange::Departures(d) if selected_terminal(tools, world).is_some() => {
+            let (terminal, kind) = selected_terminal(tools, world)?;
+            let s = world.freight()?.settings(terminal, kind);
+            let trips = step(u16::from(s.trips), d, 1, u16::from(kind.spec().max_trips)) as u8;
+            Some(Command::SetFreight { terminal, trips })
+        }
+        TaxiChange::CoachFare(_) if selected_terminal(tools, world).is_some() => None,
         TaxiChange::Departures(d) | TaxiChange::CoachFare(d) if selected_airport(tools, world).is_some() => {
             let (airport, class) = selected_airport(tools, world)?;
             let mut s = world.airways()?.settings(airport, class);

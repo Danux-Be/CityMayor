@@ -2012,6 +2012,7 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                         .flatten(),
                 )
                 .chain(world.air_on().then(|| (texts.text("budget-air-fares"), signed(estimate.air_fares_cents))))
+                .chain(world.freight_on().then(|| (texts.text("budget-freight-fees"), signed(estimate.freight_fees_cents))))
                 .chain([
                     (texts.text("budget-works"), signed(-estimate.works_cents)),
                     (texts.text("budget-net"), signed(estimate.net_cents())),
@@ -2322,6 +2323,7 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         ServiceKind::FerryPort => rows.extend(transit::ship_rows(world, id, texts)),
         ServiceKind::Marina => rows.extend(transit::marina_rows(world, texts)),
         ServiceKind::Airfield | ServiceKind::RegionalAirport | ServiceKind::InternationalAirport => rows.extend(transit::airport_rows(world, id, texts)),
+        ServiceKind::CargoStation | ServiceKind::CargoPort | ServiceKind::AirCargoTerminal => rows.extend(transit::freight_rows(world, id, texts)),
         _ => {}
     }
     Some((texts.text(kind.message_key()), rows))

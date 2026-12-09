@@ -1150,7 +1150,7 @@ fn run_trains(time: Res<Time>, sim: Res<Sim>, handles: Res<Handles>, mut command
 struct Fleet {
     boats: crate::boats::Boats,
     meshes: Vec<Handle<Mesh>>,
-    pool: [Vec<Entity>; 5],
+    pool: [Vec<Entity>; 6],
 }
 
 /// Bateaux : horaires des ferries et des navires, promenades des marinas.
@@ -1179,7 +1179,7 @@ fn run_boats(
             })
             .collect();
     }
-    let mut used = [0usize; 5];
+    let mut used = [0usize; 6];
     for pose in fleet.boats.poses() {
         let k = pose.kind;
         if used[k] == fleet.pool[k].len() {
@@ -1212,7 +1212,7 @@ fn run_boats(
 struct Aircraft {
     planes: crate::planes::Planes,
     meshes: Vec<Handle<Mesh>>,
-    pool: [Vec<Entity>; 3],
+    pool: [Vec<Entity>; 4],
 }
 
 /// Avions : atterrissages, roulage, postes, décollages.
@@ -1241,7 +1241,7 @@ fn run_planes(
             })
             .collect();
     }
-    let mut used = [0usize; 3];
+    let mut used = [0usize; 4];
     for pose in aircraft.planes.poses() {
         let k = pose.kind;
         if used[k] == aircraft.pool[k].len() {
@@ -2076,6 +2076,8 @@ fn vehicle_layers() -> (Image, Image) {
         "intercite",
         "metro",
         "metro_milieu",
+        "fret_loco",
+        "wagon_conteneurs",
     );
     const MASKS: [&[u8]; vehicles::VEHICLE_NAMES.len()] = layers!(
         "_masque.jpg",
@@ -2107,6 +2109,8 @@ fn vehicle_layers() -> (Image, Image) {
         "intercite",
         "metro",
         "metro_milieu",
+        "fret_loco",
+        "wagon_conteneurs",
     );
     (
         texture_array("vehicle_layers", &COLORS, &vehicles::VEHICLE_NAMES),
@@ -3147,7 +3151,7 @@ pub fn bench_mode() -> bool {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 22] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 25] = [
     ("pietons", 2.4, 0.3, 25.0),
     ("passages", 0.6, 0.62, 32.0),
     ("pietons-rue", 2.4, 0.4, 35.0),
@@ -3170,6 +3174,9 @@ const LANDMARK_VIEWS: [(&str, f32, f32, f32); 22] = [
     ("embarcadere", 0.8, 0.3, 38.0),
     ("aeroport", 2.2, 0.32, 260.0),
     ("aerogare", 1.9, 0.5, 170.0),
+    ("fret", 2.4, 0.4, 120.0),
+    ("port-fret", 0.9, 0.38, 160.0),
+    ("fret-aerien", 2.0, 0.45, 120.0),
 ];
 
 impl Tour {

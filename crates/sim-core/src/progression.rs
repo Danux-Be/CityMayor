@@ -124,10 +124,13 @@ pub enum Feature {
     Ferries,
     /// Vols vers l'extérieur (règles 21 et plus), avec l'aérodrome.
     Flights,
+    /// Fret : réglage des terminaux (règles 22 et plus), avec le port de
+    /// fret.
+    Freight,
 }
 
 impl Feature {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Land,
         Self::Taxes,
         Self::Roundabouts,
@@ -141,6 +144,7 @@ impl Feature {
         Self::Metro,
         Self::Ferries,
         Self::Flights,
+        Self::Freight,
     ];
 
     /// Palier qui la débloque.
@@ -158,6 +162,7 @@ impl Feature {
             Self::Metro => ServiceKind::SubwayStation.milestone(),
             Self::Ferries => ServiceKind::FerryPort.milestone(),
             Self::Flights => ServiceKind::Airfield.milestone(),
+            Self::Freight => ServiceKind::CargoPort.milestone(),
             Self::Dams => 6,
         }
     }
@@ -178,6 +183,7 @@ impl Feature {
             Self::Metro => "feature-metro",
             Self::Ferries => "feature-ferries",
             Self::Flights => "feature-flights",
+            Self::Freight => "feature-freight",
         }
     }
 }
@@ -223,10 +229,10 @@ impl ServiceKind {
             Self::FireStation | Self::FirewatchTower | Self::WelfareOffice | Self::SkatePark | Self::Marina => 7,
             Self::College | Self::GasPlant | Self::IncinerationPlant | Self::FerryPort => 8,
             Self::CityHall | Self::PostSorting | Self::ParkingHall | Self::Airfield => 9,
-            Self::PoliceHeadquarters | Self::SportsPark | Self::TramDepot | Self::EmergencyShelter => 10,
+            Self::PoliceHeadquarters | Self::SportsPark | Self::TramDepot | Self::EmergencyShelter | Self::CargoPort => 10,
             Self::University | Self::CoalPlant | Self::GeothermalPlant | Self::AutomatedParking => 11,
-            Self::Prison | Self::TelecomTower | Self::SubwayStation | Self::RegionalAirport => 12,
-            Self::FireHelicopterDepot | Self::TrainStation => 13,
+            Self::Prison | Self::TelecomTower | Self::SubwayStation | Self::RegionalAirport | Self::AirCargoTerminal => 12,
+            Self::FireHelicopterDepot | Self::TrainStation | Self::CargoStation => 13,
             Self::CentralBank => 14,
             Self::NuclearPlant => 15,
             Self::InternationalAirport => 16,
@@ -314,6 +320,8 @@ impl ServiceKind {
             Self::Marina => n(1),
             // Aéroports : leurs paliers suffisent (l'arbre est plein).
             Self::Airfield | Self::RegionalAirport | Self::InternationalAirport => None,
+            // Terminaux de fret : de même.
+            Self::CargoStation | Self::CargoPort | Self::AirCargoTerminal => None,
         }
     }
 
@@ -469,6 +477,10 @@ pub fn unlocks_under(milestone: u8, rules: u32) -> Unlocks {
     if rules < crate::AIR_RULES {
         u.features.retain(|f| *f != Feature::Flights);
         u.services.retain(|k| !k.is_airport());
+    }
+    if rules < crate::FREIGHT_RULES {
+        u.features.retain(|f| *f != Feature::Freight);
+        u.services.retain(|k| !k.is_freight());
     }
     u
 }

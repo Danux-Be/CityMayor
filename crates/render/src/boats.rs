@@ -28,20 +28,22 @@ use crate::site::PropModel;
 use crate::urban::{Layer, UrbanMesh};
 
 /// Modèles (`tools/blender/make_boats.py`), dans l'ordre des genres.
-pub const BOAT_NAMES: [&str; 5] = ["ferry", "navire", "voilier", "voilier_voiles", "vedette"];
+pub const BOAT_NAMES: [&str; 6] = ["ferry", "navire", "voilier", "voilier_voiles", "vedette", "porte_conteneurs"];
 pub const FERRY: usize = 0;
 pub const SHIP: usize = 1;
 pub const SAILBOAT: usize = 2;
 pub const SAILING: usize = 3;
 pub const MOTORBOAT: usize = 4;
+/// Porte-conteneurs des ports de fret (règles 22 et plus).
+pub const CONTAINER_SHIP: usize = 5;
 
 /// Modèles embarqués, chargés une fois.
 ///
 /// # Panics
 /// Si un `.glb` embarqué est illisible (erreur de build).
 #[must_use]
-pub fn models() -> &'static [PropModel; 5] {
-    static MODELS: OnceLock<[PropModel; 5]> = OnceLock::new();
+pub fn models() -> &'static [PropModel; 6] {
+    static MODELS: OnceLock<[PropModel; 6]> = OnceLock::new();
     MODELS.get_or_init(|| {
         let load = |bytes: &[u8], name: &str| PropModel::from_glb(bytes).unwrap_or_else(|e| panic!("{name} : {e}"));
         [
@@ -50,6 +52,7 @@ pub fn models() -> &'static [PropModel; 5] {
             load(include_bytes!("../assets/boats/voilier.glb"), "voilier"),
             load(include_bytes!("../assets/boats/voilier_voiles.glb"), "voilier_voiles"),
             load(include_bytes!("../assets/boats/vedette.glb"), "vedette"),
+            load(include_bytes!("../assets/boats/porte_conteneurs.glb"), "porte_conteneurs"),
         ]
     })
 }
@@ -61,8 +64,8 @@ pub const KEEL_CUT_M: f32 = 0.2;
 /// Modèles tels qu'on les dessine sur l'eau : carène aplatie à
 /// [`KEEL_CUT_M`] sous la flottaison.
 #[must_use]
-pub fn afloat() -> &'static [PropModel; 5] {
-    static AFLOAT: OnceLock<[PropModel; 5]> = OnceLock::new();
+pub fn afloat() -> &'static [PropModel; 6] {
+    static AFLOAT: OnceLock<[PropModel; 6]> = OnceLock::new();
     AFLOAT.get_or_init(|| {
         models().clone().map(|mut m| {
             for p in &mut m.positions {
@@ -93,6 +96,11 @@ const SHIP_BERTH_M: f32 = 16.0;
 const FERRY_ACCEL: f32 = 0.3;
 const SHIP_SPEED: f32 = 30.0 / 3.6;
 const SHIP_DOCK_MS: f64 = 1_200_000.0;
+/// Porte-conteneurs : demi-largeur (m), escale, intervalle entre deux
+/// navires pour un voyage par jour (une journée de fret à l'écran, ms).
+const CARGO_HALF_BEAM_M: f32 = 9.0;
+const CARGO_DOCK_MS: f64 = 600_000.0;
+const CARGO_DAY_MS: f64 = 1_800_000.0;
 /// Le navire sort de la carte de tant (m) avant de disparaître.
 const SHIP_RUNOUT_M: f32 = 400.0;
 /// Le cap passe de celui du quai à celui de la route sur tant de mètres.
@@ -253,8 +261,13 @@ struct Run {
 /// Les navires d'un port.
 #[derive(Clone, Debug)]
 struct ShipRun {
+    kind: usize,
     course: Course,
     berth: Berth,
+    /// Place à quai : demi-largeur, décalage vers le large (m).
+    half_beam: f32,
+    out: f32,
+    dock_ms: f64,
     travel_ms: f64,
     headway_ms: f64,
 }
@@ -293,7 +306,12 @@ impl Boats {
         let ships_key = seaways.status().iter().fold(world.services().len() as u64, |h, s| {
             h.wrapping_mul(31).wrapping_add(u64::from(s.port) << 8 | u64::from(s.departures) << 4 | u64::from(s.state == SeawayState::Running))
         });
-        let key = (transit.revision(), world.water_key(), ships_key);
+        let freight_key = world.freight().map_or(0, |f| {
+            f.status()
+                .iter()
+                .fold(0u64, |h, s| h.wrapping_mul(31).wrapping_add(u64::from(s.terminal) << 8 | u64::from(s.trips) << 1 | u64::from(s.route.is_some())))
+        });
+        let key = (transit.revision(), world.water_key(), ships_key ^ freight_key.rotate_left(17));
         if self.key == Some(key) {
             return;
         }
@@ -338,9 +356,51 @@ impl Boats {
                 let berth = Berth { at: [port.dock.x.to_f32(), port.dock.y.to_f32()], shore: [hx / hl, hz / hl] };
                 let course = Course::new(world, &points);
                 let travel_ms = f64::from(course.length() / SHIP_SPEED) * 1000.0;
-                Some(ShipRun { course, berth, travel_ms, headway_ms: 3_600_000.0 / f64::from(s.departures) })
+                Some(ShipRun {
+                    kind: SHIP,
+                    course,
+                    berth,
+                    half_beam: SHIP_HALF_BEAM_M,
+                    out: SHIP_BERTH_M - SHIP_HALF_BEAM_M + PONTOON_EDGE_M,
+                    dock_ms: SHIP_DOCK_MS,
+                    travel_ms,
+                    headway_ms: 3_600_000.0 / f64::from(s.departures),
+                })
             })
             .collect();
+        // Porte-conteneurs : du quai du port de fret au bord de la carte.
+        if let Some(freight) = world.freight() {
+            use sim_core::freight::{FreightRoute, FreightState};
+            for s in freight.status().iter().filter(|s| s.state == FreightState::Running && s.trips > 0) {
+                let Some(FreightRoute::Water(route)) = &s.route else { continue };
+                let Some(service) = world.services().iter().find(|x| x.id == s.terminal) else { continue };
+                if route.len() < 2 {
+                    continue;
+                }
+                let mut points: Vec<[f32; 2]> = route.iter().map(|p| [p.x.to_f32(), p.y.to_f32()]).collect();
+                let (p, q) = (points[points.len() - 2], points[points.len() - 1]);
+                let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+                let len = (dx * dx + dz * dz).sqrt().max(1e-3);
+                points.push([q[0] + dx / len * SHIP_RUNOUT_M, q[1] + dz / len * SHIP_RUNOUT_M]);
+                // Le long du quai, à l'arrière de la parcelle.
+                let quay = service.plot.at(sim_core::Fixed::ZERO, -service.plot.half_depth);
+                let (fx, fz) = (service.plot.front.x.to_f32(), service.plot.front.y.to_f32());
+                let fl = (fx * fx + fz * fz).sqrt().max(1e-3);
+                let berth = Berth { at: [quay.x.to_f32() - fx / fl * PONTOON_EDGE_M, quay.y.to_f32() - fz / fl * PONTOON_EDGE_M], shore: [fx / fl, fz / fl] };
+                let course = Course::new(world, &points);
+                let travel_ms = f64::from(course.length() / SHIP_SPEED) * 1000.0;
+                self.ships.push(ShipRun {
+                    kind: CONTAINER_SHIP,
+                    course,
+                    berth,
+                    half_beam: CARGO_HALF_BEAM_M,
+                    out: 1.0,
+                    dock_ms: CARGO_DOCK_MS,
+                    travel_ms,
+                    headway_ms: CARGO_DAY_MS / f64::from(s.trips),
+                });
+            }
+        }
         self.cruises = cruises(world);
         self.place();
     }
@@ -416,9 +476,10 @@ fn ships_of(run: &ShipRun, clock: f64) -> Vec<BoatPose> {
     let mut out = Vec::new();
     let (h, travel) = (run.headway_ms, run.travel_ms);
     let length = run.course.length();
-    let first = ((clock - SHIP_DOCK_MS - travel) / h).floor() as i64;
+    let dock_ms = run.dock_ms;
+    let first = ((clock - dock_ms - travel) / h).floor() as i64;
     let last = ((clock + travel) / h).ceil() as i64;
-    let berth = run.berth.moored(SHIP_HALF_BEAM_M, SHIP_BERTH_M - SHIP_HALF_BEAM_M + PONTOON_EDGE_M);
+    let berth = run.berth.moored(run.half_beam, run.out);
     let leave = run.course.heading(0.0);
     let dock_yaw = run.berth.yaw_near(leave);
     for k in first..=last {
@@ -426,12 +487,12 @@ fn ships_of(run: &ShipRun, clock: f64) -> Vec<BoatPose> {
         let p = clock - arrive;
         let (d, outbound) = if (-travel..0.0).contains(&p) {
             (advance(length, (travel / 1000.0) as f32, ((p + travel) / 1000.0) as f32, FERRY_ACCEL), false)
-        } else if (0.0..SHIP_DOCK_MS).contains(&p) {
+        } else if (0.0..dock_ms).contains(&p) {
             let (_, y) = run.course.at(0.0);
-            out.push(BoatPose { kind: SHIP, position: [berth[0], y, berth[1]], yaw: dock_yaw });
+            out.push(BoatPose { kind: run.kind, position: [berth[0], y, berth[1]], yaw: dock_yaw });
             continue;
-        } else if (SHIP_DOCK_MS..SHIP_DOCK_MS + travel).contains(&p) {
-            (advance(length, (travel / 1000.0) as f32, ((p - SHIP_DOCK_MS) / 1000.0) as f32, FERRY_ACCEL), true)
+        } else if (dock_ms..dock_ms + travel).contains(&p) {
+            (advance(length, (travel / 1000.0) as f32, ((p - dock_ms) / 1000.0) as f32, FERRY_ACCEL), true)
         } else {
             continue;
         };
@@ -442,7 +503,7 @@ fn ships_of(run: &ShipRun, clock: f64) -> Vec<BoatPose> {
         let w = 1.0 - along / (TURN_M * 2.0);
         yaw = blend_yaw(yaw, if outbound { dock_yaw } else { run.berth.yaw_near(yaw) }, w);
         let q = [q[0] + (berth[0] - q[0]) * w.max(0.0).powi(2), q[1] + (berth[1] - q[1]) * w.max(0.0).powi(2)];
-        out.push(BoatPose { kind: SHIP, position: [q[0], y, q[1]], yaw });
+        out.push(BoatPose { kind: run.kind, position: [q[0], y, q[1]], yaw });
     }
     out
 }
@@ -566,7 +627,7 @@ pub fn harbour(world: &World) -> UrbanMesh {
 /// Pontons d'une marina : une allée de l'arrière de la marina (`back`)
 /// vers l'eau (`dock`) et un peu au-delà, des catways de part et d'autre, un
 /// bateau à chaque place qui a assez d'eau.
-fn marina(world: &World, mesh: &mut UrbanMesh, boats: &[PropModel; 5], back: [f32; 2], dock: [f32; 2], salt: usize) {
+fn marina(world: &World, mesh: &mut UrbanMesh, boats: &[PropModel; 6], back: [f32; 2], dock: [f32; 2], salt: usize) {
     let (dx, dz) = (dock[0] - back[0], dock[1] - back[1]);
     let len = (dx * dx + dz * dz).sqrt();
     if len < 1.0 {
@@ -638,6 +699,7 @@ mod tests {
             let expected = match name {
                 "ferry" => 33.0..36.0,
                 "navire" => 90.0..95.0,
+                "porte_conteneurs" => 98.0..102.0,
                 "vedette" => 7.5..9.0,
                 _ => 9.5..11.0,
             };

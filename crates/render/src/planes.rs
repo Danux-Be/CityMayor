@@ -25,24 +25,27 @@ use crate::nature::ground_altitude_m;
 use crate::site::PropModel;
 
 /// Modèles (`tools/blender/make_planes.py`).
-pub const PLANE_NAMES: [&str; 3] = ["tourisme", "regional", "long_courrier"];
+pub const PLANE_NAMES: [&str; 4] = ["tourisme", "regional", "long_courrier", "cargo"];
 pub const LIGHT: usize = 0;
 pub const REGIONAL: usize = 1;
 pub const LONG_HAUL: usize = 2;
+/// Long-courrier cargo (règles 22 : avec un terminal de fret aérien).
+pub const CARGO: usize = 3;
 
 /// Modèles embarqués, chargés une fois.
 ///
 /// # Panics
 /// Si un `.glb` embarqué est illisible (erreur de build).
 #[must_use]
-pub fn models() -> &'static [PropModel; 3] {
-    static MODELS: OnceLock<[PropModel; 3]> = OnceLock::new();
+pub fn models() -> &'static [PropModel; 4] {
+    static MODELS: OnceLock<[PropModel; 4]> = OnceLock::new();
     MODELS.get_or_init(|| {
         let load = |bytes: &[u8], name: &str| PropModel::from_glb(bytes).unwrap_or_else(|e| panic!("{name} : {e}"));
         [
             load(include_bytes!("../assets/planes/tourisme.glb"), "tourisme"),
             load(include_bytes!("../assets/planes/regional.glb"), "regional"),
             load(include_bytes!("../assets/planes/long_courrier.glb"), "long_courrier"),
+            load(include_bytes!("../assets/planes/cargo.glb"), "cargo"),
         ]
     })
 }
@@ -74,9 +77,10 @@ struct Perf {
     climb: f32,
 }
 
-const PERF: [Perf; 3] = [
+const PERF: [Perf; 4] = [
     Perf { nose_m: 3.3, approach: 33.0, rotate: 28.0, taxi: 6.0, accel: 2.6, climb: 0.1 },
     Perf { nose_m: 14.1, approach: 58.0, rotate: 45.0, taxi: 9.0, accel: 2.6, climb: 0.09 },
+    Perf { nose_m: 31.1, approach: 72.0, rotate: 70.0, taxi: 10.0, accel: 3.4, climb: 0.08 },
     Perf { nose_m: 31.1, approach: 72.0, rotate: 70.0, taxi: 10.0, accel: 3.4, climb: 0.08 },
 ];
 
@@ -353,6 +357,10 @@ impl Planes {
         let key = airways.status().iter().fold(world.services().len() as u64 ^ u64::from(world.terrain_revision()) << 32, |h, s| {
             h.wrapping_mul(31).wrapping_add(u64::from(s.airport) << 8 | u64::from(s.departures) << 1 | u64::from(s.state == AirwayState::Running))
         });
+        let cargo_on = world
+            .freight()
+            .is_some_and(|f| f.status().iter().any(|t| t.kind == sim_core::freight::TerminalKind::Air && t.state == sim_core::freight::FreightState::Running));
+        let key = key.wrapping_mul(3).wrapping_add(u64::from(cargo_on));
         if self.key == Some(key) {
             return;
         }
@@ -368,6 +376,12 @@ impl Planes {
                 let right = [-fr[1], fr[0]];
                 let headway_s = VISUAL_HOUR_S / s.departures as f32;
                 let stands = layout(s.class).stands;
+                // Fret aérien (règles 22) : un vol cargo par tour de postes à
+                // l'aéroport international ; au régional, les cargos à
+                // hélices ressemblent aux autres.
+                let cargo = world.freight().is_some_and(|f| {
+                    f.status().iter().any(|t| t.kind == sim_core::freight::TerminalKind::Air && t.state == sim_core::freight::FreightState::Running)
+                });
                 let taxi_s = 90.0;
                 let park_s = (stands.len() as f32 * headway_s - 2.0 * taxi_s).clamp(15.0, 240.0);
                 let cycles = stands
@@ -379,7 +393,9 @@ impl Planes {
                             AirportClass::Regional => REGIONAL,
                             // Un vol régional sur quatre.
                             AirportClass::International => {
-                                if i % 4 == 3 {
+                                if cargo && i % 4 == 1 {
+                                    CARGO
+                                } else if i % 4 == 3 {
                                     REGIONAL
                                 } else {
                                     LONG_HAUL
@@ -434,7 +450,7 @@ mod tests {
             assert!(lo[1].abs() < 0.05, "{name} : {lo:?}");
             assert!((hi[0] - PERF[k].nose_m).abs() < 1.0, "{name} : nez à {}", hi[0]);
             let length = hi[0] - lo[0];
-            let expected = [8.9, 28.2, 61.2][k];
+            let expected = [8.9, 28.2, 61.2, 61.2][k];
             assert!((length - expected).abs() < 1.0, "{name} : {length}");
         }
     }
