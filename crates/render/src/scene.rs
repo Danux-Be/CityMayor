@@ -60,6 +60,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let railed = rules >= sim_core::RAIL_RULES;
     let metro = rules >= sim_core::METRO_RULES;
     let boats = rules >= sim_core::FERRY_RULES;
+    let planes = rules >= sim_core::AIR_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -108,6 +109,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
             + sim_core::ServiceKind::Marina.cost_cents()
             + DEMO_PIERS.len() as i64 * sim_core::ferry::PIER_COST_CENTS
             + DEMO_QUAY_ALLOWANCE_CENTS;
+    }
+    if planes {
+        budget.start_funds_cents += sim_core::ServiceKind::RegionalAirport.cost_cents() + DEMO_AIRPORT_ALLOWANCE_CENTS;
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -305,6 +309,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     if boats {
         demo_harbour(&mut world, &mut plan);
     }
+    if planes {
+        demo_airport(&mut world);
+    }
 
     plan.zone(&mut world);
     world
@@ -403,6 +410,25 @@ fn demo_harbour(world: &mut World, plan: &mut DemoPlan) {
     if quays.len() == 1 + DEMO_PIERS.len() {
         world.queue(Command::CreateLine { stops: quays });
     }
+}
+
+/// Aéroport de la démo (tuiles) : une rue depuis le bout de la rue de la
+/// gare est, vers le sud, puis une rue droite d'ouest en est sur le plateau
+/// du sud-est ; l'aéroport régional au sud de celle-ci, sa piste parallèle.
+const DEMO_AIRPORT_LINK: [[f32; 2]; 2] = [[222.0, 123.0], [222.0, 148.0]];
+const DEMO_AIRPORT_STREET: [[f32; 2]; 2] = [[172.0, 148.0], [252.0, 148.0]];
+const DEMO_AIRPORT: [f32; 2] = [213.0, 151.0];
+const DEMO_AIRPORT_ALLOWANCE_CENTS: i64 = 2_000_000;
+
+/// Avions (règles 21) : l'aéroport régional et ses rues, sans zonage autour
+/// (ses zones d'approche couvrent l'est de la ville).
+fn demo_airport(world: &mut World) {
+    let at = |[x, y]: [f32; 2]| Point::new(m_of(x), m_of(y));
+    // La rue d'abord : la liaison s'y raccorde en T.
+    for [a, b] in [DEMO_AIRPORT_STREET, DEMO_AIRPORT_LINK] {
+        world.queue(Command::BuildRoad { from: at(a), to: at(b), spec: RoadSpec::TWO_WAY });
+    }
+    world.queue(Command::BuildService { kind: sim_core::ServiceKind::RegionalAirport, at: at(DEMO_AIRPORT) });
 }
 
 /// Gares de la démo (tuiles : milieu de la façade sur sa rue droite).
@@ -928,7 +954,8 @@ pub fn service_parade() -> World {
     let road = |world: &mut World, y| world.queue(Command::BuildRoad { from: at(left - 30, y), to: at(right + 30, y), spec: RoadSpec::TWO_WAY });
     road(&mut world, street);
     // Port et marina demandent de l'eau derrière eux : pas sur cette carte.
-    for kind in sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water()) {
+    // Les aéroports (règles 21, parcelles de 300 à 900 m) sont dans la démo.
+    for kind in sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water() && !k.is_airport()) {
         let width = kind.cells().0 * 8;
         if x + width > right {
             x = left;
@@ -1085,6 +1112,15 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
     let quays: Vec<u32> = world.ports().iter().map(|p| p.stop).collect();
     if let Some(stop) = world.transit().and_then(|t| t.stops().iter().find(|s| s.kind == sim_core::transit::StopKind::Ferry && !quays.contains(&s.id))) {
         marks.push(("embarcadere", on_water(stop.at)));
+    }
+    // Avions (règles 21) : le milieu de la piste, et l'aire de stationnement.
+    if let Some(s) = world.services().iter().find(|s| s.kind.is_airport()) {
+        let p = s.plot.at(Fixed::from_int(120), Fixed::from_int(-40));
+        let (x, z) = (p.x.to_f32(), p.y.to_f32());
+        marks.push(("aeroport", [x, altitude_at(world, x, z), z]));
+        let p = s.plot.at(Fixed::ZERO, Fixed::from_int(20));
+        let (x, z) = (p.x.to_f32(), p.y.to_f32());
+        marks.push(("aerogare", [x, altitude_at(world, x, z), z]));
     }
     marks
 }
@@ -1545,7 +1581,8 @@ mod tests {
         let size = (Fixed::from_int(tile as i32), Fixed::from_int(tile as i32));
         assert_eq!(rails.exits(size).len(), 2);
         assert!(rails.segments().any(|(_, s)| s.elevated), "viaduc");
-        assert_eq!(world.level_crossings().len(), 1, "la route du sud");
+        // La route du sud, et la rue de l'aéroport (règles 21).
+        assert_eq!(world.level_crossings().len(), 1 + usize::from(world.rules() >= sim_core::AIR_RULES), "passages à niveau");
         let transit = world.transit().unwrap();
         let index = transit.lines().iter().position(|l| l.train).expect("ligne de train");
         let status = transit.status(index).unwrap();
@@ -1631,7 +1668,7 @@ mod tests {
     fn the_parade_shows_every_service() {
         let mut world = service_parade();
         world.tick();
-        assert_eq!(world.services().len(), sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water()).count());
+        assert_eq!(world.services().len(), sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water() && !k.is_airport()).count());
         let mesh = crate::urban::buildings_in(&world, &crate::urban::RoadIndex::new(&roads(&world)), 0, 0, 192, 192, true);
         assert!(!mesh.is_empty());
         // Les arbres sont sur leur parcelle, et pas ailleurs.
@@ -1679,6 +1716,7 @@ mod tests {
                 + DEMO_STATIONS.len()
                 + DEMO_SUBWAY.len()
                 + 2 // port de voyageurs, marina
+                + 1 // aéroport régional
         );
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.

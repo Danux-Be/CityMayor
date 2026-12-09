@@ -268,6 +268,8 @@ mod tests {
         keys.extend(sim_core::rail::RailError::ALL.iter().map(|e| e.metro_message_key()));
         keys.extend(["event-metro-built", "event-metro-removed", "line-state-no-metros"]);
         keys.extend(sim_core::ferry::SeawayState::ALL.iter().map(|s| s.message_key()));
+        keys.extend(sim_core::air::AirwayState::ALL.iter().map(|s| s.message_key()));
+        keys.extend([sim_core::air::HeightCap::Low, sim_core::air::HeightCap::Mid].iter().map(|c| c.message_key()));
         keys.extend(["event-ferry-pier-built", "event-ships-changed", "line-state-no-ferries"]);
         keys.extend(sim_core::MapType::ALL.iter().flat_map(|m| m.message_keys()));
         keys.push(CommandError::OutOfBounds.message_key());

@@ -170,6 +170,9 @@ pub enum Command {
     /// Navires d'un port de voyageurs (identifiant du service) vers
     /// l'extérieur : départs par heure (0 : aucun), prix du billet.
     SetShips { port: u32, departures: u8, fare_cents: u16 },
+    /// Vols d'un aéroport (identifiant du service) vers l'extérieur (règles
+    /// 21 et plus) : départs par heure (0 : aucun), prix du billet.
+    SetFlights { airport: u32, departures: u8, fare_cents: u16 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

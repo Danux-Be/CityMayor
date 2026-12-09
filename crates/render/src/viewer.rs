@@ -318,6 +318,7 @@ pub fn run() {
         .insert_resource(Railway::default())
         .insert_resource(Subway::default())
         .insert_resource(Fleet::default())
+        .insert_resource(Aircraft::default())
         .insert_resource(Tour::inactive())
         .init_resource::<Graphics>()
         .init_resource::<CurrentSky>()
@@ -338,7 +339,7 @@ pub fn run() {
                 refresh_city,
                 (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops, refresh_rails).chain(),
                 run_trains,
-                run_boats,
+                (run_boats, run_planes).chain(),
                 (refresh_metro, run_metro).chain(),
                 animate_traffic,
                 signal_clock,
@@ -1198,6 +1199,70 @@ fn run_boats(
         }
     }
     for (k, pool) in fleet.pool.iter().enumerate() {
+        for entity in &pool[used[k]..] {
+            if let Ok((_, mut v)) = transforms.get_mut(*entity) {
+                *v = Visibility::Hidden;
+            }
+        }
+    }
+}
+
+/// Avions affichés : vols, un maillage par modèle, entités en service.
+#[derive(Resource, Default)]
+struct Aircraft {
+    planes: crate::planes::Planes,
+    meshes: Vec<Handle<Mesh>>,
+    pool: [Vec<Entity>; 3],
+}
+
+/// Avions : atterrissages, roulage, postes, décollages.
+fn run_planes(
+    time: Res<Time>,
+    sim: Res<Sim>,
+    handles: Res<Handles>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut aircraft: ResMut<Aircraft>,
+    mut transforms: Query<(&mut Transform, &mut Visibility)>,
+) {
+    let aircraft = &mut *aircraft;
+    aircraft.planes.refresh(&sim.world);
+    aircraft.planes.step(time.delta_secs().min(0.1) * time_factor(&sim));
+    if aircraft.meshes.is_empty() {
+        if aircraft.planes.poses().is_empty() {
+            return;
+        }
+        aircraft.meshes = crate::planes::models()
+            .iter()
+            .map(|model| {
+                let mut data = urban::UrbanMesh::default();
+                crate::site::push_prop(&mut data, model, [0.0; 3], 0.0);
+                meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD))
+            })
+            .collect();
+    }
+    let mut used = [0usize; 3];
+    for pose in aircraft.planes.poses() {
+        let k = pose.kind;
+        if used[k] == aircraft.pool[k].len() {
+            let entity =
+                commands.spawn((Mesh3d(aircraft.meshes[k].clone()), MeshMaterial3d(handles.urban.clone()), Transform::default(), Visibility::Hidden)).id();
+            aircraft.pool[k].push(entity);
+        }
+        let entity = aircraft.pool[k][used[k]];
+        used[k] += 1;
+        // Cap autour de Y (`-yaw`, comme `push_prop`), puis assiette autour
+        // de l'axe des ailes (Z du modèle).
+        let rotation = Quat::from_rotation_y(-pose.yaw) * Quat::from_rotation_z(pose.pitch);
+        let transform = Transform::from_translation(Vec3::from_array(pose.position)).with_rotation(rotation);
+        if let Ok((mut t, mut v)) = transforms.get_mut(entity) {
+            *t = transform;
+            *v = Visibility::Inherited;
+        } else {
+            commands.entity(entity).insert((transform, Visibility::Inherited));
+        }
+    }
+    for (k, pool) in aircraft.pool.iter().enumerate() {
         for entity in &pool[used[k]..] {
             if let Ok((_, mut v)) = transforms.get_mut(*entity) {
                 *v = Visibility::Hidden;
@@ -3082,7 +3147,7 @@ pub fn bench_mode() -> bool {
 
 /// Vues rapprochées des repères de la démo (`scene::demo_landmarks`) :
 /// (nom, lacet, inclinaison, distance).
-const LANDMARK_VIEWS: [(&str, f32, f32, f32); 20] = [
+const LANDMARK_VIEWS: [(&str, f32, f32, f32); 22] = [
     ("pietons", 2.4, 0.3, 25.0),
     ("passages", 0.6, 0.62, 32.0),
     ("pietons-rue", 2.4, 0.4, 35.0),
@@ -3103,6 +3168,8 @@ const LANDMARK_VIEWS: [(&str, f32, f32, f32); 20] = [
     ("port", 1.0, 0.4, 140.0),
     ("marina", 2.4, 0.45, 110.0),
     ("embarcadere", 0.8, 0.3, 38.0),
+    ("aeroport", 2.2, 0.32, 260.0),
+    ("aerogare", 1.9, 0.5, 170.0),
 ];
 
 impl Tour {

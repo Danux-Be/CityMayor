@@ -143,8 +143,8 @@ Ordre : chaque lot s'appuie sur le précédent. T1 pose tout le socle
 (lignes, arrêts, choix du mode, panneau) ; T3 à T5 ajoutent un réseau de
 voies partagé ; T6 et T7 se raccrochent aux lignes et à l'extérieur ; T8
 demande l'économie des biens. Les nœuds de l'arbre (dépôt de tram, métro,
-gare) existent déjà ; les ports et marinas y sont (T6), les aéroports y
-entreront.
+gare) existent déjà ; les ports et marinas y sont (T6) ; les aéroports
+n'y sont pas (T7 : l'arbre était plein), ils viennent par les paliers.
 
 ## Lot T1 : bus (fait, règles 15)
 
@@ -584,6 +584,66 @@ Embarcadère), `render/src/hud/transit.rs` (fiches).
 - **Pas encore** : canaux creusés par le joueur, écluses, ports de
   plaisance qui grandissent, bateaux qui s'évitent, ferries pour voitures,
   correspondances entre ferry et autres lignes.
+
+## Lot T7 : air (fait, règles 21)
+
+Aérodrome, aéroport régional et aéroport international, zones d'approche,
+bruit des avions, vols vers l'extérieur. Code : `sim-core/src/air.rs`
+(classes d'aéroport, pistes, zones d'approche, bruit, vols),
+`sim-core/src/world.rs` (commandes, budget, visiteurs, plafond de
+hauteur), `sim-core/src/pollution.rs` (couche du bruit aérien),
+`render/src/planes.rs` (avions animés), `render/src/hud/transit.rs`
+(fiches).
+
+- **Aéroports** : des services du groupe Transports, posés face à une rue
+  comme les autres ; la piste longe la rue, à l'arrière de la parcelle.
+  - aérodrome (40 × 12 tuiles, 25 000 $, 1 500 $ par mois) : une piste en
+    herbe de 260 m, 3 avions de tourisme de 6 places ;
+  - aéroport régional (72 × 20, 90 000 $, 6 000 $ par mois) : une piste de
+    500 m, une aérogare, 6 avions régionaux de 70 places ;
+  - aéroport international (110 × 40, 250 000 $, 15 000 $ par mois) : deux
+    pistes parallèles de 800 m, une aérogare à passerelles, 12 long-
+    courriers de 300 places.
+- **Zones d'approche** : deux par piste, dans l'axe, qui s'élargissent de
+  15 % de chaque côté (marge de 30 m) : bâtiments bas seulement jusqu'à
+  200, 450 ou 700 m du bout de piste, moyens au plus jusqu'à 500, 1 200 ou
+  2 000 m. La croissance s'arrête au plafond (« Approach zone: low
+  buildings only »), les bâtiments déjà là restent.
+- **Bruit** : une ellipse autour des pistes, plus forte au milieu
+  (350, 700, 1 000 ‰), ajoutée au bruit des routes et de l'industrie sans
+  l'amortissement des forêts et des parcs.
+- **Vols vers l'extérieur** : `Command::SetFlights { airport, departures,
+  fare_cents }`. Les départs par heure sont bornés par la flotte et la
+  rotation (1,5, 2 ou 3 h) : 2, 3 ou 4 au plus, 1, 2 ou 2 par défaut ;
+  billet de 40, 90 ou 150 $ (120, 250, 400 $ au plus), entretien de 300,
+  3 000 ou 9 000 $ par mois et par avion en service. La demande vient des
+  habitants (3 ‰ partent, 2 ‰ font venir des visiteurs) et des emplois du
+  commerce (15 ‰), multipliée par l'attrait du meilleur aéroport ; elle se
+  partage entre les aéroports selon leurs places et leur attrait, et un
+  billet cher en fait venir moins. Les visiteurs soutiennent le commerce.
+- **Progression** : aérodrome au palier 9 (`Feature::Flights`), régional
+  au palier 12, international au palier 16. Pas de nœud dans l'arbre : il
+  était plein (110 points jusqu'au palier 20).
+- **Règles 21** : tout ce qui précède. Sous les règles 20, les aéroports ne
+  se posent pas, `SetFlights` est refusée, et les parties se rejouent à
+  l'identique (testé).
+- **Interface** : fiche de l'aéroport (pistes, avions, places, départs et
+  billet réglables, partants et visiteurs, zones d'approche) ; recettes
+  des billets d'avion au budget.
+- **Rendu** : avions modélisés dans Blender d'après photos
+  (`tools/blender/make_planes.py`) : avion de tourisme, régional à hélices,
+  long-courrier. Une heure de vols se joue en deux minutes : chaque avion
+  arrive en approche à 3°, se pose, freine, dégage la piste, roule jusqu'à
+  un poste, y reste, recule, roule jusqu'au seuil, décolle et monte (un
+  vol régional sur quatre à l'aéroport international). Pistes, voies de
+  circulation, aires de stationnement, aérogares, tours de contrôle,
+  hangars et passerelles dans `make_services.py`.
+- **Démo** : un aéroport régional sur le plateau du sud-est, relié à la rue
+  de la gare est (la rue croise la voie ferrée).
+- Captures : vues `aeroport` et `aerogare` (`CITYMAYOR_VIEWS`).
+- **Pas encore** : zones d'approche dessinées dans le fantôme et la vue du
+  bruit, pistes orientées librement, avions qui s'attendent au seuil,
+  fret aérien (lot T8), hélicoptères.
 
 ## Points d'attention
 

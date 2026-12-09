@@ -170,6 +170,9 @@ service-subway-station = Subway station
 service-train-station = Train station
 service-ferry-port = Passenger port
 service-marina = Marina
+service-airfield = Airfield
+service-regional-airport = Regional airport
+service-international-airport = International airport
 service-parking-hall = Parking hall
 service-automated-parking = Automated parking
 service-road-maintenance = Road maintenance depot
@@ -219,6 +222,7 @@ feature-tram-lines = Trams: tracks, stops and lines
 feature-railways = Railways: tracks, stations and trains
 feature-metro = Metro: tunnels, subway stations and trains
 feature-ferries = Water transport: ports, piers, ferries and ships
+feature-flights = Air travel: airfields, airports and flights to the outside
 
 overlay-transit = Public transport
 
@@ -238,6 +242,10 @@ line-state-no-trains = No train: a station brings 4 trains
 seaway-state-running = Running
 seaway-state-off = No departure
 seaway-state-no-exit = No waterway to the outside: the river or lake must reach the map edge
+airway-state-running = Running
+airway-state-off = No departure
+approach-cap-low = Approach zone: low buildings only
+approach-cap-mid = Approach zone: mid-rise buildings at most
 line-state-no-ferries = No ferry: a passenger port brings 4 ferries
 
 event-upgrade-developed = { $name } unlocked ({ $points } development points)

@@ -37,6 +37,7 @@ pub mod daylight;
 pub mod map_preview;
 pub mod nature;
 pub mod pedestrians;
+pub mod planes;
 pub mod profile;
 pub mod progress;
 pub mod roads;
