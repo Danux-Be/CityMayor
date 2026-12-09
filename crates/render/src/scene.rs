@@ -461,7 +461,33 @@ fn demo_freight(world: &mut World, planes: bool) {
         }
         world.queue(Command::BuildService { kind, at: at(xy) });
     }
+    // La berge descend en pente douce derrière le port : on la drague au
+    // niveau du fond, le long du quai, pour que le porte-conteneurs accoste
+    // sous les grues. Une copie de la ville pose d'abord le port pour lire
+    // sa parcelle.
+    let mut probe = world.clone();
+    probe.tick();
+    let Some(plot) = probe.services().iter().find(|s| s.kind == sim_core::ServiceKind::CargoPort).map(|s| s.plot) else { return };
+    let Some(deep) = probe.dock_of(&plot) else { return };
+    let half = plot.half_width.to_f32();
+    for _ in 0..DEMO_DREDGE_PASSES {
+        for back in DEMO_DREDGE_BACK_M {
+            let mut points = vec![deep];
+            let n = 12;
+            for k in 0..=n {
+                let r = -half - 12.0 + (2.0 * half + 24.0) * k as f32 / n as f32;
+                let fixed = |v: f32| Fixed::from_raw((f64::from(v) * 65_536.0).round() as i64);
+                points.push(plot.at(fixed(r), -plot.half_depth - fixed(back)));
+            }
+            world.queue(Command::Terraform { stroke: sim_core::TerrainStroke { kind: sim_core::BrushKind::Level, radius_m: 10, strength: 2, points } });
+        }
+    }
 }
+
+/// Dragage de la berge du port de fret : passes, et distances au quai des
+/// lignes de dragage (m).
+const DEMO_DREDGE_PASSES: usize = 4;
+const DEMO_DREDGE_BACK_M: [f32; 4] = [4.0, 10.0, 18.0, 28.0];
 
 /// Gares de la démo (tuiles : milieu de la façade sur sa rue droite).
 const DEMO_STATIONS: [[f32; 2]; 2] = [[58.0, 123.0], [208.0, 123.0]];

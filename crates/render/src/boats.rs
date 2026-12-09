@@ -99,6 +99,7 @@ const SHIP_DOCK_MS: f64 = 1_200_000.0;
 /// Porte-conteneurs : demi-largeur (m), escale, intervalle entre deux
 /// navires pour un voyage par jour (une journée de fret à l'écran, ms).
 const CARGO_HALF_BEAM_M: f32 = 9.0;
+const CARGO_HALF_LENGTH_M: f32 = 50.0;
 const CARGO_DOCK_MS: f64 = 600_000.0;
 const CARGO_DAY_MS: f64 = 1_800_000.0;
 /// Le navire sort de la carte de tant (m) avant de disparaître.
@@ -387,6 +388,21 @@ impl Boats {
                 let (fx, fz) = (service.plot.front.x.to_f32(), service.plot.front.y.to_f32());
                 let fl = (fx * fx + fz * fz).sqrt().max(1e-3);
                 let berth = Berth { at: [quay.x.to_f32() - fx / fl * PONTOON_EDGE_M, quay.y.to_f32() - fz / fl * PONTOON_EDGE_M], shore: [fx / fl, fz / fl] };
+                // La berge descend en pente douce derrière le quai : le
+                // navire s'écarte jusqu'à ce que toute sa coque soit dans
+                // l'eau profonde.
+                let afloat = |out: f32| {
+                    let c = berth.moored(CARGO_HALF_BEAM_M, out);
+                    let along = [-berth.shore[1], berth.shore[0]];
+                    (-5..=5).all(|i| {
+                        [-CARGO_HALF_BEAM_M, 0.0, CARGO_HALF_BEAM_M].iter().all(|side| {
+                            let (a, b) = (i as f32 * CARGO_HALF_LENGTH_M / 5.0, *side);
+                            let (x, z) = (c[0] + along[0] * a - berth.shore[0] * b, c[1] + along[1] * a - berth.shore[1] * b);
+                            water_level_m(world, x, z).is_some_and(|w| w - ground_altitude_m(world, x, z) > 0.6)
+                        })
+                    })
+                };
+                let out = (0..60).map(|k| 1.0 + k as f32).find(|o| afloat(*o)).unwrap_or(1.0);
                 let course = Course::new(world, &points);
                 let travel_ms = f64::from(course.length() / SHIP_SPEED) * 1000.0;
                 self.ships.push(ShipRun {
@@ -394,7 +410,7 @@ impl Boats {
                     course,
                     berth,
                     half_beam: CARGO_HALF_BEAM_M,
-                    out: 1.0,
+                    out,
                     dock_ms: CARGO_DOCK_MS,
                     travel_ms,
                     headway_ms: CARGO_DAY_MS / f64::from(s.trips),
@@ -706,6 +722,27 @@ mod tests {
             assert!(expected.contains(&length), "{name} : {length}");
             // Sous la flottaison, la coque ; au-dessus, tout le reste.
             assert!(model.positions.iter().any(|p| p[1] < -0.2) && model.height() > 2.0, "{name}");
+        }
+    }
+
+    #[test]
+    fn container_ships_berth_in_deep_water() {
+        let mut world = crate::scene::demo_city();
+        world.tick();
+        let mut boats = Boats::default();
+        boats.refresh(&world);
+        let ships: Vec<_> = boats.poses().iter().filter(|b| b.kind == CONTAINER_SHIP).copied().collect();
+        assert!(!ships.is_empty(), "un porte-conteneurs");
+        for b in ships {
+            let (dx, dz) = (b.yaw.cos(), b.yaw.sin());
+            for i in -5..=5 {
+                for side in [-CARGO_HALF_BEAM_M, 0.0, CARGO_HALF_BEAM_M] {
+                    let a = i as f32 * CARGO_HALF_LENGTH_M / 5.0;
+                    let (x, z) = (b.position[0] + dx * a - dz * side, b.position[2] + dz * a + dx * side);
+                    let depth = water_level_m(&world, x, z).map(|w| w - ground_altitude_m(&world, x, z));
+                    assert!(depth.is_some_and(|d| d > 0.5), "coque à sec en ({x}, {z}) : {depth:?}");
+                }
+            }
         }
     }
 
