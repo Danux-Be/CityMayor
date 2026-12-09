@@ -643,7 +643,74 @@ hauteur), `sim-core/src/pollution.rs` (couche du bruit aérien),
 - Captures : vues `aeroport` et `aerogare` (`CITYMAYOR_VIEWS`).
 - **Pas encore** : zones d'approche dessinées dans le fantôme et la vue du
   bruit, pistes orientées librement, avions qui s'attendent au seuil,
-  fret aérien (lot T8), hélicoptères.
+  hélicoptères (fret aérien : lot T8).
+
+## Lot T8 : fret (fait, règles 22)
+
+Gare de fret, port de fret, terminal de fret aérien, et une petite économie
+des biens. Code : `sim-core/src/freight.rs` (bilan des marchandises,
+terminaux, trajets), `sim-core/src/world.rs` (commandes, budget, demande),
+`render/src/trains.rs`, `render/src/boats.rs` et `render/src/planes.rs`
+(trains, navires et avions de fret), `render/src/hud/transit.rs` (fiches).
+
+- **Marchandises** (tonnes par jour) : chaque emploi d'usine produit
+  120 kg, chaque emploi de commerce consomme 150 kg et chaque habitant
+  4 kg. 60 % du plus petit des deux restent en ville ; le reste de la
+  production part (exportations), le reste de la consommation arrive
+  (importations).
+- **Répartition** : le terminal aérien prend 5 % des échanges, dans la
+  limite de sa capacité ; le port puis la gare de fret prennent le reste,
+  dans la limite de la leur ; ce qui reste part en camion (20 t par
+  camion) si une route sort de la carte. Sans route, ce qui reste est
+  bloqué. Une ville sans route de sortie ni terminal vit en autarcie,
+  comme avant : rien n'y est bloqué.
+- **Terminaux** : des services du groupe Transports, `Command::SetFreight
+  { terminal, trips }` règle les voyages par jour.
+  - gare de fret (14 × 6 tuiles, 55 000 $) : une voie à quai comme une
+    gare, sans arrêt de voyageurs ; trains de 1 000 t vers les bords de la
+    carte par les voies, 2 voyages par jour par défaut, 6 au plus ;
+  - port de fret (12 × 6, 120 000 $, posé au bord de l'eau) : navires de
+    3 000 t vers le bord de la carte par l'eau, 1 voyage par jour, 3 au
+    plus ;
+  - terminal de fret aérien (14 × 7, 45 000 $) : avions de 80 t, 2 voyages
+    par jour, 6 au plus ; il faut un aéroport régional ou international.
+  - Frais de manutention à la tonne (0,40, 0,30 et 5 $), entretien du
+    terminal (3 000, 6 000 et 2 000 $ par mois) et de chaque voyage
+    quotidien (2 500, 5 000 et 1 500 $ par mois).
+- **Demande** : la part des échanges qui passe par les terminaux relève la
+  demande industrielle (jusqu'à +12 %) ; les exportations bloquées la
+  baissent (jusqu'à −20 %), les importations bloquées baissent la demande
+  commerciale (jusqu'à −20 %).
+- **Progression** : port de fret au palier 10 (`Feature::Freight`),
+  terminal aérien au palier 12, gare de fret au palier 13. Pas de nœud dans
+  l'arbre.
+- **Règles 22** : tout ce qui précède. Sous les règles 21, les terminaux ne
+  se posent pas, `SetFreight` est refusée, et les parties se rejouent à
+  l'identique (testé).
+- **Interface** : fiche du terminal (état, voyages réglables, capacité,
+  tonnes transportées, frais) et bilan des marchandises (production,
+  consommation, exportations, importations, camions, marchandises
+  bloquées) ; frais de fret au budget.
+- **Rendu** : modélisés dans Blender d'après photos : une locomotive
+  électrique et des wagons porte-conteneurs
+  (`tools/blender/make_freight_train.py`), un porte-conteneurs de 100 m
+  (`make_boats.py`), un long-courrier cargo sans hublots
+  (`make_planes.py`). Un jour de fret se joue en 20 minutes pour les
+  trains (13 wagons) et en 30 minutes pour les navires, qui restent
+  10 minutes à quai sous les grues. À l'aéroport international, un vol sur
+  quatre devient un vol cargo quand un terminal aérien travaille. Gare de
+  fret (parc à conteneurs, portique sur rails au-dessus des voies), port
+  de fret (grues de quai dont la flèche passe au-dessus de l'eau, piles de
+  conteneurs, chariot cavalier) et terminal aérien (entrepôt, quais des
+  camions, conteneurs aériens) dans `make_services.py`.
+- **Démo** : une gare de fret à l'est de la gare est, sur la même voie ; un
+  port de fret sur la rive ouest du fleuve, au nord ; un terminal de fret
+  aérien en face de l'aéroport régional.
+- Captures : vues `fret`, `port-fret` et `fret-aerien` (`CITYMAYOR_VIEWS`).
+- **Pas encore** : camions du fret routier dans la circulation (les
+  livraisons entre usines et commerces restent comme avant), avions cargo
+  aux aéroports régionaux, chaînes de production (matières premières,
+  produits finis).
 
 ## Points d'attention
 

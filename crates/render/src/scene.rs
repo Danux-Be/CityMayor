@@ -61,6 +61,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     let metro = rules >= sim_core::METRO_RULES;
     let boats = rules >= sim_core::FERRY_RULES;
     let planes = rules >= sim_core::AIR_RULES;
+    let freighted = rules >= sim_core::FREIGHT_RULES;
     // Rayon d'accès de 3 tuiles : le premier rang de zonage est à deux tuiles
     // de l'axe de la route.
     // La centrale de la démo est offerte : le joueur garde son capital de
@@ -112,6 +113,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     }
     if planes {
         budget.start_funds_cents += sim_core::ServiceKind::RegionalAirport.cost_cents() + DEMO_AIRPORT_ALLOWANCE_CENTS;
+    }
+    if freighted {
+        budget.start_funds_cents += DEMO_FREIGHT.iter().map(|(kind, _)| kind.cost_cents()).sum::<i64>() + DEMO_FREIGHT_ALLOWANCE_CENTS;
     }
     let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
@@ -301,7 +305,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
         world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y)) });
     }
     if railed {
-        demo_railway(&mut world, &mut plan, taxied, trammed);
+        demo_railway(&mut world, &mut plan, taxied, trammed, freighted);
     }
     if metro {
         demo_metro(&mut world);
@@ -311,6 +315,9 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     }
     if planes {
         demo_airport(&mut world);
+    }
+    if freighted {
+        demo_freight(&mut world, planes);
     }
 
     plan.zone(&mut world);
@@ -431,6 +438,31 @@ fn demo_airport(world: &mut World) {
     world.queue(Command::BuildService { kind: sim_core::ServiceKind::RegionalAirport, at: at(DEMO_AIRPORT) });
 }
 
+/// Fret de la démo (règles 22, tuiles : milieu de la façade) : une gare de
+/// fret à l'est de la gare est, sur la même voie ; un port de fret sur la
+/// rive ouest du fleuve, au nord ; un terminal de fret aérien en face de
+/// l'aéroport.
+const DEMO_FREIGHT: [(sim_core::ServiceKind, [f32; 2]); 3] = [
+    (sim_core::ServiceKind::CargoStation, [232.0, 123.0]),
+    (sim_core::ServiceKind::CargoPort, [108.0, 36.0]),
+    (sim_core::ServiceKind::AirCargoTerminal, [240.0, 145.0]),
+];
+/// Rue de la gare de fret, au bout de celle de la gare est (tuiles).
+const DEMO_FREIGHT_STREET: [[f32; 2]; 2] = [[222.0, 123.0], [246.0, 123.0]];
+const DEMO_FREIGHT_ALLOWANCE_CENTS: i64 = 1_000_000;
+
+/// Fret (règles 22) : le port de fret et le terminal aérien (la gare de
+/// fret et sa rue viennent avec les gares, avant les voies).
+fn demo_freight(world: &mut World, planes: bool) {
+    let at = |[x, y]: [f32; 2]| Point::new(m_of(x), m_of(y));
+    for (kind, xy) in DEMO_FREIGHT {
+        if kind == sim_core::ServiceKind::CargoStation || (kind == sim_core::ServiceKind::AirCargoTerminal && !planes) {
+            continue;
+        }
+        world.queue(Command::BuildService { kind, at: at(xy) });
+    }
+}
+
 /// Gares de la démo (tuiles : milieu de la façade sur sa rue droite).
 const DEMO_STATIONS: [[f32; 2]; 2] = [[58.0, 123.0], [208.0, 123.0]];
 /// Voies de la démo (centimes, environ 2,2 km dont 640 m de viaduc).
@@ -441,7 +473,7 @@ const DEMO_VIADUCT: [f32; 2] = [90.0, 170.0];
 /// Train (règles 18) : au sud de la ville, une voie d'un bord à l'autre de
 /// la carte, par deux gares, un passage à niveau sur la route du sud et un
 /// viaduc au-dessus du fleuve ; une ligne de ville entre les deux gares.
-fn demo_railway(world: &mut World, plan: &mut DemoPlan, taxied: bool, trammed: bool) {
+fn demo_railway(world: &mut World, plan: &mut DemoPlan, taxied: bool, trammed: bool, freighted: bool) {
     let [[x0, row], [x1, _]] = DEMO_STATIONS;
     // Rue de la gare ouest, reliée à la route du sud qui continue au-delà
     // des voies (passage à niveau) ; rue de la gare est, depuis la rive est.
@@ -452,6 +484,12 @@ fn demo_railway(world: &mut World, plan: &mut DemoPlan, taxied: bool, trammed: b
     for [x, y] in DEMO_STATIONS {
         world.queue(Command::BuildService { kind: sim_core::ServiceKind::TrainStation, at: Point::new(m_of(x), m_of(y + 3.0)) });
     }
+    if freighted {
+        let [a, b] = DEMO_FREIGHT_STREET.map(|[x, y]| Point::new(m_of(x), m_of(y)));
+        world.queue(Command::BuildRoad { from: a, to: b, spec: RoadSpec::TWO_WAY });
+        let (kind, [x, y]) = DEMO_FREIGHT[0];
+        world.queue(Command::BuildService { kind, at: Point::new(m_of(x), m_of(y + 3.0)) });
+    }
     // La voie à quai passe derrière la gare : rue, demi-chaussée, gare.
     let track_y = tile_m(row) + RoadSpec::TWO_WAY.reach_m().to_f32() + 0.05 + sim_core::rail::STATION_TRACK_DEPTH_M as f32;
     let half = sim_core::ServiceKind::TrainStation.cells().0 as f32 * sim_core::service::CELL_M as f32 * 0.5 + sim_core::rail::STATION_STUB_M as f32;
@@ -459,13 +497,22 @@ fn demo_railway(world: &mut World, plan: &mut DemoPlan, taxied: bool, trammed: b
     let at = |x: f32| Point::new(fixed(x), fixed(track_y));
     let edge = DEMO_MAP_TILES as f32 * TILE_M;
     let [v0, v1] = DEMO_VIADUCT.map(|x| x * TILE_M);
-    let pieces = [
+    let mut pieces = vec![
         (4.0, tile_m(x0) - half, false),
         (tile_m(x0) + half, v0, false),
         (v0, v1, true),
         (v1, tile_m(x1) - half, false),
         (tile_m(x1) + half, edge - 4.0, false),
     ];
+    // Règles 22 : la voie de la gare de fret coupe le dernier tronçon (la
+    // gare elle-même vient avec le fret, une fois sa rue tracée).
+    if freighted {
+        let cargo = tile_m(DEMO_FREIGHT[0].1[0]);
+        let cargo_half = sim_core::ServiceKind::CargoStation.cells().0 as f32 * sim_core::service::CELL_M as f32 * 0.5 + sim_core::rail::STATION_STUB_M as f32;
+        pieces.pop();
+        pieces.push((tile_m(x1) + half, cargo - cargo_half, false));
+        pieces.push((cargo + cargo_half, edge - 4.0, false));
+    }
     for (a, b, elevated) in pieces {
         let (from, to) = (at(a), at(b));
         let via = Point::new(fixed((a + b) * 0.5), fixed(track_y));
@@ -954,8 +1001,9 @@ pub fn service_parade() -> World {
     let road = |world: &mut World, y| world.queue(Command::BuildRoad { from: at(left - 30, y), to: at(right + 30, y), spec: RoadSpec::TWO_WAY });
     road(&mut world, street);
     // Port et marina demandent de l'eau derrière eux : pas sur cette carte.
-    // Les aéroports (règles 21, parcelles de 300 à 900 m) sont dans la démo.
-    for kind in sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water() && !k.is_airport()) {
+    // Les aéroports (règles 21, parcelles de 300 à 900 m) et le fret (règles
+    // 22) sont dans la démo.
+    for kind in sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water() && !k.is_airport() && !k.is_freight()) {
         let width = kind.cells().0 * 8;
         if x + width > right {
             x = left;
@@ -1121,6 +1169,23 @@ pub fn demo_landmarks(world: &World) -> Vec<(&'static str, [f32; 3])> {
         let p = s.plot.at(Fixed::ZERO, Fixed::from_int(20));
         let (x, z) = (p.x.to_f32(), p.y.to_f32());
         marks.push(("aerogare", [x, altitude_at(world, x, z), z]));
+    }
+    // Fret (règles 22) : la gare de fret (voies et portique), le quai du port
+    // de fret, le terminal aérien.
+    let find = |kind| world.services().iter().find(|s| s.kind == kind);
+    if let Some(s) = find(sim_core::ServiceKind::CargoStation) {
+        let p = s.plot.at(Fixed::ZERO, Fixed::from_int(-8));
+        let (x, z) = (p.x.to_f32(), p.y.to_f32());
+        marks.push(("fret", [x, altitude_at(world, x, z), z]));
+    }
+    if let Some(s) = find(sim_core::ServiceKind::CargoPort) {
+        let p = s.plot.at(Fixed::ZERO, -s.plot.half_depth);
+        marks.push(("port-fret", on_water(p)));
+    }
+    if let Some(s) = find(sim_core::ServiceKind::AirCargoTerminal) {
+        let p = s.plot.at(Fixed::ZERO, Fixed::from_int(-20));
+        let (x, z) = (p.x.to_f32(), p.y.to_f32());
+        marks.push(("fret-aerien", [x, altitude_at(world, x, z), z]));
     }
     marks
 }
@@ -1668,7 +1733,7 @@ mod tests {
     fn the_parade_shows_every_service() {
         let mut world = service_parade();
         world.tick();
-        assert_eq!(world.services().len(), sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water() && !k.is_airport()).count());
+        assert_eq!(world.services().len(), sim_core::ServiceKind::ALL.iter().filter(|k| !k.on_water() && !k.is_airport() && !k.is_freight()).count());
         let mesh = crate::urban::buildings_in(&world, &crate::urban::RoadIndex::new(&roads(&world)), 0, 0, 192, 192, true);
         assert!(!mesh.is_empty());
         // Les arbres sont sur leur parcelle, et pas ailleurs.
@@ -1717,7 +1782,14 @@ mod tests {
                 + DEMO_SUBWAY.len()
                 + 2 // port de voyageurs, marina
                 + 1 // aéroport régional
+                + DEMO_FREIGHT.len()
         );
+        // Les trois terminaux de fret travaillent.
+        let freight = world.freight().expect("fret");
+        for (kind, _) in DEMO_FREIGHT {
+            let id = world.services().iter().find(|s| s.kind == kind).map(|s| s.id).expect("terminal");
+            assert_eq!(freight.status_of(id).map(|s| s.state), Some(sim_core::freight::FreightState::Running), "{kind:?}");
+        }
         assert!(world.services().iter().any(|s| s.kind == DEMO_LANDFILL.0));
         // Aucune route ne part d'une tuile noyée.
         let tile = world.config().tile_size_m as f32;

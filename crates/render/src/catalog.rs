@@ -630,7 +630,9 @@ mod tests {
             for p in &d.near.positions {
                 assert!(p.iter().all(|v| v.is_finite()));
                 // Les pales d'une éolienne passent au-dessus des voisins.
-                let aloft = *kind == ServiceKind::WindTurbine && p[1] > 20.0;
+                // Et les flèches des grues de quai, au-dessus de l'eau.
+                // (et le conteneur qu'elles tiennent).
+                let aloft = (*kind == ServiceKind::WindTurbine && p[1] > 20.0) || (*kind == ServiceKind::CargoPort && p[1] > 10.0);
                 assert!(aloft || p[0].abs() < half + 0.7 && p[2] > -depth - 0.7 && p[2] < 0.7, "{name} : {p:?}");
             }
             for t in &d.trees {

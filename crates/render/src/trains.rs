@@ -12,16 +12,17 @@ use sim_core::rail::{IntercityState, TRAIN_DWELL_MS};
 use sim_core::transit::LineState;
 
 use crate::roads::railway::Track;
-use crate::vehicles::{INTERCITY, METRO, METRO_MIDDLE, TRAIN, TRAIN_MIDDLE, VehiclePose};
+use crate::vehicles::{CONTAINER_WAGON, FREIGHT_LOCO, INTERCITY, METRO, METRO_MIDDLE, TRAIN, TRAIN_MIDDLE, VehiclePose};
 
-/// Composition d'une rame : modèle de tête (la queue est la tête
-/// retournée), du milieu, nombre de caisses, d'un milieu de caisse au
-/// suivant (caisse et soufflet), du milieu de la caisse au milieu d'un
-/// bogie (`make_train.py`, `make_metro.py` ; m).
+/// Composition d'une rame : modèle de tête, du milieu, de queue (une
+/// tête est retournée en queue), nombre de caisses, d'un milieu de caisse
+/// au suivant (caisse et soufflet), du milieu de la caisse au milieu d'un
+/// bogie (`make_train.py`, `make_metro.py`, `make_freight_train.py` ; m).
 #[derive(Clone, Copy, Debug)]
 struct Consist {
     head: usize,
     middle: usize,
+    tail: usize,
     cars: usize,
     pitch: f32,
     bogie: f32,
@@ -34,14 +35,23 @@ impl Consist {
 }
 
 /// Rame de ville, train de l'extérieur, rame de métro.
-const CITY: Consist = Consist { head: TRAIN, middle: TRAIN_MIDDLE, cars: 4, pitch: 22.3, bogie: 7.6 };
-const INTERCITY_TRAIN: Consist = Consist { head: INTERCITY, middle: TRAIN_MIDDLE, cars: 5, pitch: 22.3, bogie: 7.6 };
-const METRO_TRAIN: Consist = Consist { head: METRO, middle: METRO_MIDDLE, cars: 4, pitch: 19.5, bogie: 6.4 };
+const CITY: Consist = Consist { head: TRAIN, middle: TRAIN_MIDDLE, tail: TRAIN, cars: 4, pitch: 22.3, bogie: 7.6 };
+const INTERCITY_TRAIN: Consist = Consist { head: INTERCITY, middle: TRAIN_MIDDLE, tail: INTERCITY, cars: 5, pitch: 22.3, bogie: 7.6 };
+const METRO_TRAIN: Consist = Consist { head: METRO, middle: METRO_MIDDLE, tail: METRO, cars: 4, pitch: 19.5, bogie: 6.4 };
+/// Train de fret (règles 22) : une locomotive et des wagons porte-conteneurs.
+const FREIGHT_TRAIN: Consist = Consist { head: FREIGHT_LOCO, middle: CONTAINER_WAGON, tail: CONTAINER_WAGON, cars: 13, pitch: 20.2, bogie: 6.2 };
+/// Vitesse des trains de fret, intervalle entre deux trains à l'écran pour
+/// un voyage par jour (une journée de fret se joue en vingt minutes).
+const FREIGHT_SPEED: f32 = 80.0 / 3.6;
+const FREIGHT_DAY_MS: f64 = 1_200_000.0;
+/// Livrée des locomotives et couleurs des conteneurs (sRGB).
+const FREIGHT_PAINTS: [[f32; 3]; 7] =
+    [[0.05, 0.42, 0.45], [0.62, 0.14, 0.08], [0.10, 0.27, 0.55], [0.12, 0.40, 0.20], [0.80, 0.50, 0.08], [0.45, 0.46, 0.48], [0.70, 0.70, 0.68]];
 /// Accélération et freinage (m/s²), vitesse des trains de l'extérieur.
 const ACCEL: f32 = 0.7;
 const INTERCITY_SPEED: f32 = 120.0 / 3.6;
 /// Livrée des trains de l'extérieur (sRGB).
-const INTERCITY_PAINT: [f32; 3] = [0.55, 0.07, 0.12];
+const INTERCITY_PAINTS: [[f32; 3]; 1] = [[0.55, 0.07, 0.12]];
 /// Arrêt d'un train de l'extérieur en gare (ms).
 const INTERCITY_DWELL_MS: f64 = 90_000.0;
 /// Pas des points d'un parcours (m).
@@ -159,9 +169,12 @@ struct Run {
     consist: Consist,
 }
 
-/// Trains de l'extérieur d'une gare : aller (gare → bord), retour.
+/// Trains de l'extérieur d'une gare (ou trains de fret d'une gare de
+/// fret) : aller (gare → bord), retour.
 #[derive(Clone, Debug)]
 struct Intercity {
+    consist: Consist,
+    paints: &'static [[f32; 3]],
     out: Course,
     back: Course,
     from: f32,
@@ -200,7 +213,10 @@ impl Trains {
             self.bodies.clear();
             return;
         };
-        let key = (transit.revision(), revision, intercity.status().len() as u32 | (intercity.running() << 16));
+        let freight = world
+            .freight()
+            .map_or(0, |f| f.status().iter().fold(0u32, |h, s| h.wrapping_mul(31).wrapping_add(s.terminal << 4 | s.trips << 1 | u32::from(s.route.is_some()))));
+        let key = (transit.revision(), revision, (intercity.status().len() as u32 | (intercity.running() << 16)) ^ freight.rotate_left(7));
         if self.key == Some(key) {
             return;
         }
@@ -256,9 +272,49 @@ impl Trains {
                 let to_back = (along_in(&by_id, &back_path, &starts_back, last, mid, sim_length(station)) + half).min(back.length());
                 let distance = (out.length() - from).max(1.0);
                 let travel_ms = f64::from(distance / INTERCITY_SPEED + INTERCITY_SPEED / ACCEL) * 1000.0;
-                Intercity { out, back, from, to_back, travel_ms, headway_ms: 3_600_000.0 / f64::from(s.departures) }
+                Intercity {
+                    consist: INTERCITY_TRAIN,
+                    paints: &INTERCITY_PAINTS,
+                    out,
+                    back,
+                    from,
+                    to_back,
+                    travel_ms,
+                    headway_ms: 3_600_000.0 / f64::from(s.departures),
+                }
             })
             .collect();
+        // Trains de fret : de la gare de fret au bord de la carte et retour.
+        if let Some(freight) = world.freight() {
+            use sim_core::freight::{FreightRoute, FreightState};
+            for s in freight.status().iter().filter(|s| s.state == FreightState::Running && s.trips > 0) {
+                let Some(FreightRoute::Rail(route)) = &s.route else { continue };
+                if route.is_empty() {
+                    continue;
+                }
+                let half = FREIGHT_TRAIN.half();
+                let (out, starts) = course(&by_id, route);
+                let station = route[0].0;
+                let mid = sim_length(station) * 0.5;
+                let from = (along_in(&by_id, route, &starts, 0, mid, sim_length(station)) + half).min(out.length());
+                let back_path: Vec<(u32, bool)> = route.iter().rev().map(|(g, f)| (*g, !f)).collect();
+                let (back, starts_back) = course(&by_id, &back_path);
+                let last = back_path.len() - 1;
+                let to_back = (along_in(&by_id, &back_path, &starts_back, last, mid, sim_length(station)) + half).min(back.length());
+                let distance = (out.length() - from).max(1.0);
+                let travel_ms = f64::from(distance / FREIGHT_SPEED + FREIGHT_SPEED / ACCEL) * 1000.0;
+                self.intercity.push(Intercity {
+                    consist: FREIGHT_TRAIN,
+                    paints: &FREIGHT_PAINTS,
+                    out,
+                    back,
+                    from,
+                    to_back,
+                    travel_ms,
+                    headway_ms: FREIGHT_DAY_MS / f64::from(s.trips),
+                });
+            }
+        }
         self.place();
     }
 
@@ -296,7 +352,7 @@ impl Trains {
                         } else {
                             leg.from + advance(leg.to - leg.from, (leg.travel_ms / 1000.0) as f32, ((t - leg.dwell_ms) / 1000.0) as f32)
                         };
-                        push_train(&mut bodies, &leg.course, head, run.consist, run.paint);
+                        push_train(&mut bodies, &leg.course, head, run.consist, &[run.paint]);
                         break;
                     }
                     t -= total;
@@ -312,22 +368,23 @@ impl Trains {
             if t_out < window {
                 let moving = ((t_out - INTERCITY_DWELL_MS).max(0.0) / 1000.0) as f32;
                 let head = run.from + advance(run.out.length() - run.from + 40.0, travel_s, moving);
-                push_train(&mut bodies, &run.out, head, INTERCITY_TRAIN, INTERCITY_PAINT);
+                push_train(&mut bodies, &run.out, head, run.consist, run.paints);
             }
             // Arrivées, à mi-chemin entre deux départs.
             let t_in = (t + run.headway_ms * 0.5).rem_euclid(run.headway_ms);
             if t_in < window {
                 let moving = (t_in / 1000.0) as f32;
                 let head = advance(run.to_back, travel_s, moving);
-                push_train(&mut bodies, &run.back, head, INTERCITY_TRAIN, INTERCITY_PAINT);
+                push_train(&mut bodies, &run.back, head, run.consist, run.paints);
             }
         }
         self.bodies = bodies;
     }
 }
 
-/// Caisses d'une rame dont le nez est à l'abscisse `head` du parcours.
-fn push_train(out: &mut Vec<TrainBody>, course: &Course, head: f32, consist: Consist, paint: [f32; 3]) {
+/// Caisses d'une rame dont le nez est à l'abscisse `head` du parcours ;
+/// la caisse `i` prend la peinture `paints[i]` (en boucle).
+fn push_train(out: &mut Vec<TrainBody>, course: &Course, head: f32, consist: Consist, paints: &[[f32; 3]]) {
     let length = course.length();
     let (cars, bogie) = (consist.cars, consist.bogie);
     for i in 0..cars {
@@ -340,12 +397,21 @@ fn push_train(out: &mut Vec<TrainBody>, course: &Course, head: f32, consist: Con
         let d = [f[0] - r[0], f[1] - r[1], f[2] - r[2]];
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4);
         let mut direction = [d[0] / l, d[1] / l, d[2] / l];
-        let kind = if i == 0 || i + 1 == cars { consist.head } else { consist.middle };
-        // La queue est la tête retournée.
-        if i + 1 == cars && i > 0 {
+        let kind = if i == 0 {
+            consist.head
+        } else if i + 1 == cars {
+            consist.tail
+        } else {
+            consist.middle
+        };
+        // Une tête en queue est retournée.
+        if i + 1 == cars && i > 0 && consist.tail == consist.head {
             direction = [-direction[0], -direction[1], -direction[2]];
         }
         let position = [(f[0] + r[0]) * 0.5, (f[1] + r[1]) * 0.5, (f[2] + r[2]) * 0.5];
+        // Conteneurs : une couleur par wagon, mêlée sans ordre apparent.
+        let paint = if paints.is_empty() { [1.0; 3] } else { paints[(i * 5 + i / 3) % paints.len()] };
+        let paint = if i == 0 { paints.first().copied().unwrap_or(paint) } else { paint };
         out.push((kind, paint, VehiclePose { position, direction, scale: 1.0, roll: center / 0.45, steer: 0.0, braking: false }));
     }
 }
@@ -376,17 +442,24 @@ mod tests {
             c.push([k as f32 * 2.0, 0.0, 0.0]);
         }
         let mut out = Vec::new();
-        push_train(&mut out, &c, 150.0, CITY, [1.0, 0.0, 0.0]);
+        push_train(&mut out, &c, 150.0, CITY, &[[1.0, 0.0, 0.0]]);
         assert_eq!(out.iter().map(|b| b.0).collect::<Vec<_>>(), [TRAIN, TRAIN_MIDDLE, TRAIN_MIDDLE, TRAIN]);
         assert!(out[0].2.direction[0] > 0.99 && out[3].2.direction[0] < -0.99);
         assert!((out[0].2.position[0] - (150.0 - CITY.pitch * 0.5)).abs() < 1e-3);
         // Le nez sorti du parcours : les caisses dehors disparaissent.
         out.clear();
-        push_train(&mut out, &c, 210.0, CITY, [1.0, 0.0, 0.0]);
+        push_train(&mut out, &c, 210.0, CITY, &[[1.0, 0.0, 0.0]]);
         assert_eq!(out.len(), 3);
         // Rame de métro : ses propres caisses, plus courtes.
         out.clear();
-        push_train(&mut out, &c, 150.0, METRO_TRAIN, [0.0, 0.0, 1.0]);
+        push_train(&mut out, &c, 150.0, METRO_TRAIN, &[[0.0, 0.0, 1.0]]);
         assert_eq!(out.iter().map(|b| b.0).collect::<Vec<_>>(), [METRO, METRO_MIDDLE, METRO_MIDDLE, METRO]);
+        // Train de fret : une locomotive, des wagons jusqu'au bout, non
+        // retournés, de plusieurs couleurs.
+        out.clear();
+        push_train(&mut out, &c, 200.0, Consist { cars: 6, ..FREIGHT_TRAIN }, &FREIGHT_PAINTS);
+        assert_eq!(out[0].0, FREIGHT_LOCO);
+        assert!(out[1..].iter().all(|b| b.0 == CONTAINER_WAGON && b.2.direction[0] > 0.99));
+        assert!(out[1..].iter().any(|b| b.1 != out[1].1));
     }
 }

@@ -2299,6 +2299,175 @@ def international_airport():
 
 # ---------------------------------------------------------- catalogue
 
+# -- fret (lot T8) ------------------------------------------------------------------
+
+# Couleurs des conteneurs (sans marque).
+BOXES = [(0.62, 0.14, 0.08), (0.1, 0.27, 0.55), (0.12, 0.4, 0.2), (0.8, 0.5, 0.08), (0.45, 0.46, 0.48),
+         (0.7, 0.7, 0.68), (0.42, 0.12, 0.1), (0.05, 0.42, 0.45), (0.15, 0.17, 0.35), (0.78, 0.33, 0.1)]
+CRANE = (0.78, 0.22, 0.12)
+
+
+def boxes(m, x0, y0, heights, length, seed, along="x"):
+    """Rangées de piles de conteneurs (40 pieds si `length` = 12,2) : une
+    rangée par entrée de `heights` (hauteurs des piles successives)."""
+    w, h = 2.44, 2.59
+    for r, row in enumerate(heights):
+        for k, n in enumerate(row):
+            for z in range(n):
+                c = BOXES[(seed + r * 7 + k * 3 + z * 5 + (r * k) // 2) % len(BOXES)]
+                if along == "x":
+                    a = (x0 + k * (length + 0.4), x0 + k * (length + 0.4) + length, y0 - r * (w + 0.3) - w, y0 - r * (w + 0.3))
+                else:
+                    a = (x0 + r * (w + 0.3), x0 + r * (w + 0.3) + w, y0 - k * (length + 0.4) - length, y0 - k * (length + 0.4))
+                m.box(a, z * h, (z + 1) * h - 0.05, PAINT, c, far=z == n - 1)
+
+
+def rmg_crane(m, x, y0, y1, h=17.0, half=5.5):
+    """Portique sur rails (le long de x) qui enjambe les voies : deux paires
+    de jambes, poutres, chariot et palonnier."""
+    for yy in (y0, y1):
+        for dx in (-half, half):
+            m.box((x + dx - 0.5, x + dx + 0.5, yy - 0.5, yy + 0.5), 0, h, PAINT, CRANE, far=True)
+        m.box((x - half - 0.8, x + half + 0.8, yy - 0.9, yy + 0.9), -0.1, 0.9, PAINT, (0.3, 0.3, 0.32), far=False)
+        m.box((x - half - 0.5, x + half + 0.5, yy - 0.6, yy + 0.6), h - 1.0, h, PAINT, CRANE)
+    for dx in (-half * 0.55, half * 0.55):
+        m.box((x + dx - 0.6, x + dx + 0.6, min(y0, y1) - 1.5, max(y0, y1) + 1.5), h, h + 1.6, PAINT, CRANE)
+    ty = y0 + (y1 - y0) * 0.35
+    m.box((x - 2.2, x + 2.2, ty - 1.6, ty + 1.6), h + 1.6, h + 3.4, PAINT, (0.9, 0.9, 0.88))
+    for dx in (-1.0, 1.0):
+        m.pipe((x + dx, ty, h + 1.6), (x + dx, ty, 6.6), 0.04, PAINT, (0.2, 0.2, 0.2), 3)
+    m.box((x - 6.2, x + 6.2, ty - 1.25, ty + 1.25), 6.0, 6.6, PAINT, YELLOW, far=False)
+    m.box((x - 6.1, x + 6.1, ty - 1.22, ty + 1.22), 3.4, 6.0, PAINT, BOXES[1], far=False)
+
+
+def sts_crane(m, x, y_land, y_sea, reach=36.0, back=12.0, h=30.0, half=8.0):
+    """Grue de quai (portique à flèche) : portail sur rails le long du quai,
+    cadre en A, flèche au-dessus de l'eau, contre-flèche, cabine des
+    machines, chariot et palonnier."""
+    for yy in (y_land, y_sea):
+        for dx in (-half, half):
+            m.box((x + dx - 0.7, x + dx + 0.7, yy - 0.7, yy + 0.7), 0, h, PAINT, CRANE)
+            m.box((x + dx - 1.6, x + dx + 1.6, yy - 1.2, yy + 1.2), -0.1, 1.2, PAINT, (0.3, 0.3, 0.32), far=False)
+        m.box((x - half - 0.7, x + half + 0.7, yy - 0.8, yy + 0.8), 12.0, 13.6, PAINT, CRANE)
+        m.box((x - half - 0.7, x + half + 0.7, yy - 0.8, yy + 0.8), h - 1.6, h, PAINT, CRANE)
+    for dx in (-half, half):
+        m.box((x + dx - 0.6, x + dx + 0.6, y_sea - 0.6, y_land + 0.6), h - 1.6, h, PAINT, CRANE)
+        m.pipe((x + dx, y_land, 13.6), (x + dx, y_sea, h - 1.6), 0.35, PAINT, CRANE, 4)
+    # Flèche et contre-flèche : deux poutres, de l'arrière au large.
+    yb, yf, zb = y_land + back, y_sea - reach, h + 6.0
+    for dx in (-2.4, 2.4):
+        m.box((x + dx - 0.7, x + dx + 0.7, yf, yb), zb, zb + 2.2, PAINT, CRANE)
+    for k in range(int((yb - yf) / 6)):
+        yy = yf + 3 + 6 * k
+        m.box((x - 2.4, x + 2.4, yy - 0.25, yy + 0.25), zb + 1.8, zb + 2.2, PAINT, CRANE, far=False)
+    # Cadre en A et haubans.
+    apex = (x, y_land - 2.0, h + 22.0)
+    for dx in (-half * 0.6, half * 0.6):
+        m.pipe((x + dx, y_land + 1.0, h), apex, 0.5, PAINT, CRANE, 4)
+        m.pipe((x + dx, y_sea, h), apex, 0.5, PAINT, CRANE, 4)
+    for target in ((x, yf + 4.0, zb + 2.2), (x, yf + (y_sea - yf) * 0.5, zb + 2.2), (x, yb - 1.0, zb + 2.2)):
+        for dx in (-1.6, 1.6):
+            m.pipe((apex[0] + dx * 0.3, apex[1], apex[2]), (target[0] + dx, target[1], target[2]), 0.1, PAINT, (0.25, 0.25, 0.26), 3)
+    # Cabine des machines à l'arrière, cabine de conduite sous la flèche.
+    m.box((x - 4.0, x + 4.0, yb - 9.0, yb - 1.0), zb + 2.2, zb + 6.0, PAINT, (0.92, 0.92, 0.9))
+    ty = y_sea - 14.0
+    m.box((x - 1.6, x + 1.6, ty - 1.8, ty + 1.8), zb - 3.2, zb, PAINT, (0.92, 0.92, 0.9))
+    m.box((x - 1.62, x + 1.62, ty - 1.82, ty - 0.6), zb - 2.6, zb - 0.6, PAINT, (0.1, 0.13, 0.16), far=False)
+    m.box((x - 3.0, x + 3.0, ty + 3.0, ty + 7.0), zb - 0.8, zb, PAINT, (0.3, 0.3, 0.32), far=False)
+    for dx in (-1.2, 1.2):
+        m.pipe((x + dx, ty + 5.0, zb - 0.8), (x + dx, ty + 5.0, 14.0), 0.04, PAINT, (0.2, 0.2, 0.2), 3)
+    m.box((x - 6.2, x + 6.2, ty + 3.8, ty + 6.2), 13.4, 14.0, PAINT, YELLOW, far=False)
+    m.box((x - 6.1, x + 6.1, ty + 3.8, ty + 6.2), 10.8, 13.4, PAINT, BOXES[3], far=False)
+
+
+def cargo_station():
+    m, x, y = service("cargo_station", 14, 6, "p")
+    # Entrée des camions, guérite, bureaux.
+    m.ground((-x + 1, x - 1, -24, -0.5), CONCRETE, (0.78, 0.77, 0.74))
+    m.block((-x + 3, -x + 21, -14, -3), 2, "bureaux", roof="flat", tint=(0.9, 0.9, 0.88))
+    m.booth(-x + 26, -3)
+    m.barrier(-x + 30, -2.5)
+    for k in range(3):
+        m.vehicle(-x + 34 + 9.5 * k, -6.5, "truck", [(0.85, 0.85, 0.84), BOXES[1], BOXES[0]][k], "x")
+    # Parc à conteneurs devant les voies, et derrière.
+    boxes(m, -x + 24, -10.5, [[2, 3, 1, 2, 3, 2], [3, 1, 2, 3, 2, 1], [1, 2, 2, 1, 3, 2]], 12.2, 3)
+    boxes(m, -x + 3, -40.0, [[1, 2, 1, 2, 1, 1, 2, 1]], 12.2, 11)
+    # Voies de chargement (les voies à quai du jeu), portique qui les enjambe.
+    for yy in (-26.75, -35.25):
+        rails(m, -x + 1, x - 1, yy)
+    m.ground((-x + 1, x - 1, -47.5, -38.0), CONCRETE, (0.74, 0.73, 0.7))
+    rmg_crane(m, 8.0, -21.0, -40.5)
+    for k in range(4):
+        m.lamp(-x + 8 + (2 * x - 16) * k / 3, -1.5, 9.0)
+    m.wire([(-x + 0.5, -0.4), (-x + 22, -0.4)], 2.0)
+    m.wire([(-x + 32, -0.4), (x - 0.5, -0.4)], 2.0)
+
+
+def cargo_port():
+    m, x, y = service("cargo_port", 12, 6, "p")
+    m.ground((-x + 1, x - 1, y + 1.2, -0.5), CONCRETE, (0.76, 0.75, 0.72))
+    # Bureaux et portail des camions.
+    m.block((-x + 3, -x + 19, -13, -3), 3, "bureaux", roof="flat", tint=(0.92, 0.92, 0.9))
+    m.booth(-x + 24, -3)
+    m.barrier(-x + 28, -2.5)
+    for k in range(2):
+        m.vehicle(-x + 33 + 10 * k, -5.5, "truck", [BOXES[2], (0.85, 0.85, 0.84)][k], "x")
+    # Parc à conteneurs, empilé sur trois ou quatre hauteurs.
+    boxes(m, -x + 3, -16.0, [[3, 4, 2, 3, 4, 3, 2], [2, 3, 4, 4, 2, 3, 3], [4, 2, 3, 2, 3, 4, 2], [1, 3, 2, 3, 2, 1, 3]], 12.2, 5)
+    # Grues de quai sur rails, au bord de l'eau.
+    for yy in (y + 2.0, y + 18.0):
+        m.box((-x + 1, x - 1, yy - 0.15, yy + 0.15), -0.12, 0.05, PAINT, (0.4, 0.38, 0.36), far=False)
+    sts_crane(m, -18.0, y + 18.0, y + 2.0)
+    sts_crane(m, 20.0, y + 18.0, y + 2.0)
+    # Chariot cavalier près du quai.
+    for dx in (-1.6, 1.6):
+        for dy in (-3.0, 3.0):
+            m.box((27.0 + dx - 0.25, 27.0 + dx + 0.25, -24 + dy - 0.25, -24 + dy + 0.25), 0, 12.0, PAINT, YELLOW, far=False)
+    m.box((25.0, 29.0, -27.5, -20.5), 11.0, 12.8, PAINT, YELLOW)
+    quay(m, x, y)
+    for k in range(4):
+        m.lamp(-x + 6 + (2 * x - 12) * k / 3, -1.5, 9.0)
+
+
+def air_cargo_terminal():
+    m, x, y = service("air_cargo_terminal", 14, 7, "p")
+    m.ground((-x + 1, x - 1, -9, -0.5), ASPHALT)
+    # Entrepôt : quais des camions côté rue, portes vers les pistes.
+    hall_r = (-x + 3, 30, -38, -10)
+    m.hall(hall_r, 13.0, SANDWICH, (0.88, 0.89, 0.9), roof="flat", stripe=(0.05, 0.42, 0.45))
+    for k in range(7):
+        cx = -x + 9 + 10.5 * k
+        m.bay_door(cx, -10, 3.6, 4.2, (0.75, 0.76, 0.78))
+        if k % 2 == 0:
+            m.vehicle(cx, -5.0, "truck", [(0.85, 0.85, 0.84), BOXES[7], BOXES[1], (0.85, 0.85, 0.84)][k // 2], "y")
+    for k in range(4):
+        m.bay_door(-x + 12 + 18 * k, -38, 6.0, 7.0, (0.7, 0.72, 0.74), out=-1)
+    # Bureaux vitrés et tour de contrôle du trafic de piste.
+    b = (32, x - 3, -30, -10)
+    m.block(b, 3, "rideau", roof="flat")
+    m.flag(x - 5, -7, (0.05, 0.42, 0.45), 11)
+    m.flag(x - 8, -7, WHITE, 11)
+    # Aire côté pistes : conteneurs aériens, chariots, tracteur, élévateur.
+    m.ground((-x + 1, x - 1, y + 0.5, -39), CONCRETE, (0.72, 0.72, 0.7))
+    m.stripes((-x + 2, x - 2, -40.4, -40.1), 30, -0.1, YELLOW)
+    for r in range(2):
+        for k in range(9):
+            cx = -x + 6 + 5.0 * k
+            cy = -44.0 - r * 5.5
+            m.box((cx - 1.2, cx + 1.2, cy - 0.9, cy + 0.9), 0.3, 0.45, PAINT, (0.25, 0.26, 0.28), far=False)
+            if (k + r) % 3 != 2:
+                m.box((cx - 1.0, cx + 1.0, cy - 0.78, cy + 0.78), 0.45, 2.05, PAINT, (0.72, 0.74, 0.76))
+    m.vehicle(-x + 52, -46.0, "van", YELLOW, "x")
+    lx, ly = 20.0, -48.0
+    m.box((lx - 4.0, lx + 4.0, ly - 2.0, ly + 2.0), 0.3, 1.2, PAINT, YELLOW)
+    m.box((lx - 3.6, lx + 3.6, ly - 1.8, ly + 1.8), 3.4, 3.7, PAINT, (0.3, 0.3, 0.32))
+    for dx in (-3.0, 3.0):
+        m.pipe((lx + dx, ly, 1.2), (lx + dx * 0.6, ly, 3.4), 0.12, PAINT, (0.3, 0.3, 0.32), 4)
+    m.box((lx + 4.0, lx + 6.0, ly - 1.0, ly + 1.0), 0.3, 2.6, PAINT, YELLOW)
+    for k in range(3):
+        m.lamp(-x + 10 + 30 * k, -52.0, 12.0)
+
+
 BUILDERS = [
     elementary_school, high_school, college, university,
     medical_clinic, hospital, cemetery, crematorium,
@@ -2315,6 +2484,7 @@ BUILDERS = [
     small_park, city_park, playground, dog_park, skate_park, sports_park,
     ferry_port, marina, ferry_pier_props,
     airfield, regional_airport, international_airport,
+    cargo_station, cargo_port, air_cargo_terminal,
 ]
 
 

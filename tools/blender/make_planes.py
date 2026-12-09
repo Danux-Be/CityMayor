@@ -387,16 +387,30 @@ def make_regional():
 # -- long-courrier --------------------------------------------------------------
 
 
-def make_long_haul():
-    """Biréacteur long-courrier (59 m, 60 m d'envergure)."""
+def make_long_haul(cargo=False):
+    """Biréacteur long-courrier (59 m, 60 m d'envergure) ; `cargo` : sa
+    version cargo (style A330-200F) : sans hublots, une porte avant, la
+    grande porte cargo du pont principal à gauche, carénage du train avant
+    sous le nez."""
     p = Prop()
     f = Fuselage(58.8, 2.82, 31.0, 4.72, nose=0.085, tail=0.28, tail_r=0.1, width=1.0, height=1.02, droop=0.18, top_drop=0.12, n=20)
     f.build(p, livery_airliner())
-    cheatline(p, f, 28.5, -22.5, 1.0)
-    doors = (26.2, 14.8, -6.2, -19.6)
-    f.windows(p, 27.2, -21.5, 0.54, 0.3, 0.24, 0.36, skip=doors)
-    for d in doors:
-        f.side_rect(p, d + 0.55, d - 0.55, -0.1, 0.62, DOOR)
+    if cargo:
+        doors = (26.2,)
+        for d in doors:
+            f.side_rect(p, d + 0.55, d - 0.55, -0.1, 0.62, DOOR)
+        # Porte cargo du pont principal : grand cadre à gauche, en avant de
+        # l'aile ; liston bleu-vert du nez à la queue sous la ceinture.
+        f.side_rect(p, 22.4, 17.4, -0.05, 0.95, DOOR, sides=(1,))
+        f.side_rect(p, 22.25, 17.55, 0.05, 0.85, WHITE, sides=(1,), out=0.03)
+        cheatline(p, f, 28.5, -22.5, 1.0)
+        p.ellipsoid((21.6, 0.0, 1.55), 3.4, 1.15, 0.75, BELLY, lat=4, lon=12)
+    else:
+        cheatline(p, f, 28.5, -22.5, 1.0)
+        doors = (26.2, 14.8, -6.2, -19.6)
+        f.windows(p, 27.2, -21.5, 0.54, 0.3, 0.24, 0.36, skip=doors)
+        for d in doors:
+            f.side_rect(p, d + 0.55, d - 0.55, -0.1, 0.62, DOOR)
     f.panes(p, 28.4, 27.6, [(math.radians(38), math.radians(56)), (math.radians(59), math.radians(84)),
                             (math.radians(96), math.radians(121)), (math.radians(124), math.radians(142))])
     # Carénage ventral de l'aile.
@@ -447,6 +461,7 @@ BUILDERS = (
     ("tourisme", make_light),
     ("regional", make_regional),
     ("long_courrier", make_long_haul),
+    ("cargo", lambda: make_long_haul(cargo=True)),
 )
 
 
