@@ -734,7 +734,10 @@ fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], fro
     // Plusieurs passes : rentrer un bord déplace les points d'échantillon des
     // bords voisins (route en biais sur un coin, carrefour).
     for _ in 0..6 {
-        let side_clearance = |pts: [[f32; 2]; 3]| pts.iter().map(|p| roads.clearance(*p, 30.0)).fold(f32::INFINITY, f32::min);
+        // Seules les distances sous la marge comptent (`(margin - c).max(0)`) :
+        // un rayon de 1 m donne le même résultat qu'un grand, en regardant
+        // dix fois moins de morceaux de route.
+        let side_clearance = |pts: [[f32; 2]; 3]| pts.iter().map(|p| roads.clearance(*p, 1.0)).fold(f32::INFINITY, f32::min);
         let mid_f = (ahead - back) * 0.5;
         let mid_r = (right_ext - left) * 0.5;
         // Le coin avant touche toujours le trottoir (façade au ras) : les côtés
@@ -877,6 +880,9 @@ pub struct Site {
 /// Bâtiment qui couvre `tile`.
 #[must_use]
 pub fn site_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Site> {
+    // Sans bâtiment, pas de site (un site d'angle ou réuni n'a que des
+    // tuiles bâties) : inutile de calculer la parcelle, qui coûte cher.
+    world.buildings().at(tile)?;
     if let Some(site) = crate::corners::corner_site(world, roads, tile) {
         return Some(site);
     }
@@ -2049,29 +2055,50 @@ pub fn buildings_in(world: &World, roads: &RoadIndex, x0: u32, y0: u32, x1: u32,
 }
 
 /// Comme [`buildings_in`] ; note aussi dans `solids` ce qui arrête la caméra.
-pub fn buildings_and_solids(
+pub fn buildings_and_solids(world: &World, roads: &RoadIndex, area: [u32; 4], far: bool, solids: Option<&mut crate::camera::SolidPatch>) -> UrbanMesh {
+    buildings_from_sites(world, &chunk_sites(world, roads, area), area, far, solids)
+}
+
+/// Sites des bâtiments dessinés dans un carré de tuiles (un bâtiment large
+/// l'est par sa première tuile). À calculer une fois pour les deux niveaux
+/// de détail : c'est la partie chère.
+#[must_use]
+pub fn chunk_sites(world: &World, roads: &RoadIndex, [x0, y0, x1, y1]: [u32; 4]) -> Vec<Site> {
+    let grid = world.zoning().grid();
+    let mut sites: Vec<Site> = Vec::new();
+    for y in y0..y1.min(grid.height()) {
+        for x in x0..x1.min(grid.width()) {
+            let Some(tile) = grid.tile_at(x, y) else { continue };
+            // Tuile d'un site déjà retenu : son site est le même, sans être
+            // sa première tuile.
+            if sites.iter().any(|s| s.tiles.contains(&tile)) {
+                continue;
+            }
+            if let Some(site) = site_for(world, roads, tile).filter(|s| s.tiles[0] == tile) {
+                sites.push(site);
+            }
+        }
+    }
+    sites
+}
+
+/// Maillage des bâtiments (et services) d'un carré, à partir de ses sites.
+pub fn buildings_from_sites(
     world: &World,
-    roads: &RoadIndex,
+    sites: &[Site],
     [x0, y0, x1, y1]: [u32; 4],
     far: bool,
     mut solids: Option<&mut crate::camera::SolidPatch>,
 ) -> UrbanMesh {
-    let grid = world.zoning().grid();
     let mut mesh = UrbanMesh::default();
-    for y in y0..y1.min(grid.height()) {
-        for x in x0..x1.min(grid.width()) {
-            let Some(tile) = grid.tile_at(x, y) else { continue };
-            // Un bâtiment large est dessiné par sa première tuile.
-            if let Some(mut site) = site_for(world, roads, tile).filter(|s| s.tiles[0] == tile) {
-                site.lot.far = far;
-                let from = mesh.indices.len();
-                push_building(world, &mut mesh, &site.lot, site.kind, site.capacity, site.stage, site.within);
-                if let Some(solids) = solids.as_deref_mut() {
-                    // Chantier : la flèche de la grue déborde de la parcelle.
-                    let (lot, works) = (&site.lot, site.stage != ConstructionStage::Complete);
-                    solids.add(&mesh, from, |x, z| !works || lot.contains(x, z));
-                }
-            }
+    for site in sites {
+        let lot = Lot { far, ..site.lot };
+        let from = mesh.indices.len();
+        push_building(world, &mut mesh, &lot, site.kind, site.capacity, site.stage, site.within);
+        if let Some(solids) = solids.as_deref_mut() {
+            // Chantier : la flèche de la grue déborde de la parcelle.
+            let works = site.stage != ConstructionStage::Complete;
+            solids.add(&mesh, from, |x, z| !works || lot.contains(x, z));
         }
     }
     for service in world.services() {

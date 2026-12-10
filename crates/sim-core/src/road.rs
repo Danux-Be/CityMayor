@@ -572,6 +572,14 @@ impl RoadNetwork {
             if self.is_ring_segment(id) || !keep(seg) {
                 continue;
             }
+            // Rejet rapide : la courbe reste dans la boîte de ses points de
+            // contrôle ; trop loin d'elle (marge pour les arrondis), aucun de
+            // ses points ne peut être retenu.
+            let (x0, y0, x1, y1) = seg.curve.control_bounds();
+            let gap = (x0 - p.x).max(p.x - x1).max(y0 - p.y).max(p.y - y1);
+            if gap > max + Fixed::from_ratio(1, 16) {
+                continue;
+            }
             let steps = seg.curve.suggested_steps();
             seg.curve.sample_into(steps, &mut samples);
             for (k, w) in samples.windows(2).enumerate() {

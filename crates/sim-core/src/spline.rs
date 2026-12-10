@@ -52,6 +52,16 @@ pub struct BezierCubic {
 }
 
 impl BezierCubic {
+    /// Boîte `(x0, y0, x1, y1)` des points de contrôle : la courbe y reste.
+    #[must_use]
+    pub fn control_bounds(&self) -> (Fixed, Fixed, Fixed, Fixed) {
+        let xs = [self.p0.x, self.c0.x, self.c1.x, self.p1.x];
+        let ys = [self.p0.y, self.c0.y, self.c1.y, self.p1.y];
+        let min = |v: [Fixed; 4]| v[0].min(v[1]).min(v[2]).min(v[3]);
+        let max = |v: [Fixed; 4]| v[0].max(v[1]).max(v[2]).max(v[3]);
+        (min(xs), min(ys), max(xs), max(ys))
+    }
+
     /// Segment droit : les points de contrôle sont confondus avec les extrémités.
     #[must_use]
     pub const fn straight(a: Point, b: Point) -> Self {

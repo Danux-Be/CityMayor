@@ -172,7 +172,16 @@ impl LotLayer {
             chord_buckets.get(&bucket(p)).is_none_or(|list| {
                 list.iter().all(|&i| {
                     let (a, b, reach) = chords[i as usize];
-                    distance_to_chord(p, a, b) >= reach + margin
+                    let limit = reach + margin;
+                    // Rejet rapide : la boîte de la corde est déjà assez loin
+                    // (avec une marge qui couvre les arrondis du calcul exact,
+                    // le résultat ne change pas).
+                    let dx = (a.x.min(b.x) - p.x).max(p.x - a.x.max(b.x));
+                    let dy = (a.y.min(b.y) - p.y).max(p.y - a.y.max(b.y));
+                    if dx.max(dy) >= limit + Fixed::from_ratio(1, 16) {
+                        return true;
+                    }
+                    distance_to_chord(p, a, b) >= limit
                 })
             })
         };

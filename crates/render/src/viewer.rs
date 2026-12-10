@@ -352,7 +352,7 @@ pub fn run() {
                 season_look,
                 adapt_fog,
                 refresh_city,
-                (trial_dam, trial_paint, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops, refresh_rails).chain(),
+                (trial_dam, trial_paint, trial_road, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops, refresh_rails).chain(),
                 run_trains,
                 (run_boats, run_planes).chain(),
                 (refresh_metro, run_metro).chain(),
@@ -459,8 +459,10 @@ struct Handles {
 /// seulement quand ses bâtiments changent.
 use urban::CITY_CHUNK_TILES;
 
-/// Morceaux de ville reconstruits au plus par passage de `refresh_city`.
-const CITY_REBUILD_BUDGET: usize = 6;
+/// Temps accordé par passage de `refresh_city` aux morceaux dont seuls les
+/// chantiers ont avancé (au moins un morceau) : le reste attend le passage
+/// suivant, sans saccade.
+const CITY_REBUILD_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// Morceaux de ville construits : empreinte des bâtiments, entité, maillage.
 #[derive(Resource, Default)]
@@ -486,6 +488,8 @@ struct City {
     strips: Vec<scene::RoadStrip>,
     /// Ponts levants (règles 23 et plus).
     lifts: Vec<Lift>,
+    /// Maillages des rubans, repris quand la voirie change ailleurs.
+    road_cache: crate::roads::RoadMeshCache,
 }
 
 /// Une travée levante affichée : tablier et contrepoids (entités qui
@@ -665,12 +669,15 @@ impl City {
         let network_changed = signature.0 != self.road_signature.0 || self.chunks.is_empty();
         if signature != self.road_signature || self.chunks.is_empty() || terrain_rect.is_some() {
             let strips = scene::roads(world);
-            if terrain_rect.is_some() {
+            // Rubans ajoutés, retirés ou déplacés : seuls les morceaux de
+            // ville alentour se refont (tout refaire gelait le jeu plusieurs
+            // secondes à chaque route posée).
+            if terrain_rect.is_some() || (network_changed && !self.chunks.is_empty()) {
                 reshaped.extend(strips_changed(&self.strips, &strips));
             }
             self.roads = urban::RoadIndex::new(&strips);
             self.road_signature = signature;
-            let (road_mesh, lanes, walks) = vehicles::LaneNetwork::with_mesh(world, &strips);
+            let (road_mesh, lanes, walks) = vehicles::LaneNetwork::with_mesh_cached(world, &strips, Some(&mut self.road_cache));
             // Tablier des travées levantes : à part, il monte.
             let spans = crate::lift::spans(world, &strips);
             let (mut road_mesh, decks) = crate::lift::split(road_mesh, &spans);
@@ -694,10 +701,12 @@ impl City {
             self.solids.replace(crate::camera::ROADS, patch);
             self.strips = strips;
         }
-        let roads_changed = network_changed;
+        // Premier passage : tout se construit (morceaux encore absents).
+        let roads_changed = self.chunks.is_empty();
         let grid = world.zoning().grid();
         let (w, h) = (grid.width(), grid.height());
         let mut rebuilt = 0usize;
+        let started = std::time::Instant::now();
         // Hors du territoire, il n'y a ni bâtiment ni parcelle à regarder.
         let empty = |cx: u32, cy: u32| {
             let (x1, y1) = ((cx + CITY_CHUNK_TILES).min(w - 1), (cy + CITY_CHUNK_TILES).min(h - 1));
@@ -726,7 +735,7 @@ impl City {
                 // Budget par passage : les chantiers font évoluer beaucoup de
                 // morceaux à la fois ; le reste attend le passage suivant
                 // (sauf au premier passage et quand la voirie change).
-                if rebuilt >= CITY_REBUILD_BUDGET && !entry.2.is_empty() && !roads_changed && !reshaped_here {
+                if rebuilt > 0 && started.elapsed() >= CITY_REBUILD_BUDGET && !entry.2.is_empty() && !roads_changed && !reshaped_here {
                     continue;
                 }
                 rebuilt += 1;
@@ -744,9 +753,10 @@ impl City {
                     meshes.remove(&handle);
                 }
                 let mut patch = crate::camera::SolidPatch::default();
+                let area = [cx, cy, cx + CITY_CHUNK_TILES, cy + CITY_CHUNK_TILES];
+                let sites = urban::chunk_sites(world, &self.roads, area);
                 for far in [false, true] {
-                    let area = [cx, cy, cx + CITY_CHUNK_TILES, cy + CITY_CHUNK_TILES];
-                    let data = urban::buildings_and_solids(world, &self.roads, area, far, (!far).then_some(&mut patch));
+                    let data = urban::buildings_from_sites(world, &sites, area, far, (!far).then_some(&mut patch));
                     if data.is_empty() {
                         continue;
                     }
@@ -982,6 +992,34 @@ fn trial_line_route(world: &World) -> Option<(sim_core::Point, sim_core::Point, 
     let b = sim_core::Point::new(a.x - m(60), a.y + m(90));
     let c = sim_core::Point::new(sim_core::Fixed::ZERO, b.y + m(40));
     Some((a, b, c))
+}
+
+/// `CITYMAYOR_ROADTEST` : pose une rue près du départ à la 30e image, puis
+/// écrit dans la console la plus longue image des 20 suivantes et celle des
+/// 15 d'avant (mesure du gel à la pose d'une route).
+fn trial_road(mut sim: ResMut<Sim>, mut state: Local<(u32, f32, Option<std::time::Instant>)>) {
+    if std::env::var_os("CITYMAYOR_ROADTEST").is_none() {
+        return;
+    }
+    let (frames, worst, last) = &mut *state;
+    *frames += 1;
+    // Horloge réelle : `Time` plafonne l'écart entre images à 250 ms.
+    let now = std::time::Instant::now();
+    let delta = last.map_or(0.0, |l| (now - l).as_secs_f32());
+    *last = Some(now);
+    match *frames {
+        15..30 => *worst = worst.max(delta),
+        30 => {
+            info!("avant la pose : image la plus longue {:.0} ms", *worst * 1000.0);
+            let [x, _, z] = scene::start_focus(&sim.world);
+            let (a, b) = ([x + 40.0, z + 120.0], [x + 200.0, z + 140.0]);
+            sim.world.queue(sim_core::Command::BuildRoad { from: city_ui::tools::point(a), to: city_ui::tools::point(b), spec: sim_core::RoadSpec::TWO_WAY });
+            *worst = 0.0;
+        }
+        31..50 => *worst = worst.max(delta),
+        50 => info!("pose d'une route : image la plus longue {:.0} ms", *worst * 1000.0),
+        _ => {}
+    }
 }
 
 /// `CITYMAYOR_PAINT` : peint une tache de chaque revêtement au départ (captures).

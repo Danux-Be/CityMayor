@@ -23,7 +23,7 @@ use std::sync::OnceLock;
 use sim_core::{BuildingId, BuildingKind, SegmentId, World};
 
 use crate::pedestrians::{CrossingTraffic, WalkNetwork};
-use crate::roads::{CROSSING_GAP_M, CROSSING_WIDTH_M, Control, EndCap, Light, Path, Profile, light, merge_with_pieces, road_network};
+use crate::roads::{CROSSING_GAP_M, CROSSING_WIDTH_M, Control, EndCap, Light, Path, Profile, light, merge_with_pieces};
 use crate::scene::RoadStrip;
 use crate::urban::UrbanMesh;
 
@@ -422,7 +422,12 @@ impl LaneNetwork {
     /// Voirie, voies et trottoirs, calculés ensemble.
     #[must_use]
     pub fn with_mesh(world: &World, strips: &[RoadStrip]) -> (UrbanMesh, Self, WalkNetwork) {
-        let roads = road_network(world, strips);
+        Self::with_mesh_cached(world, strips, None)
+    }
+
+    /// Comme [`Self::with_mesh`], en reprenant les rubans intacts du cache.
+    pub(crate) fn with_mesh_cached(world: &World, strips: &[RoadStrip], cache: Option<&mut crate::roads::RoadMeshCache>) -> (UrbanMesh, Self, WalkNetwork) {
+        let roads = crate::roads::road_network_cached(world, strips, cache);
         let lanes = Self::build(world, strips, &roads.strips, &roads.caps);
         let walks = WalkNetwork::build(&roads);
         (roads.mesh, lanes, walks)

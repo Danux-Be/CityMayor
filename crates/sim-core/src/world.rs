@@ -617,7 +617,9 @@ pub struct World {
 /// 24. Autoroute de bord à bord : les grandes cartes neuves reçoivent une
 ///     autoroute à chaussées séparées qui traverse toute la carte, avec un
 ///     échangeur en trèfle à l'entrée de la ville et des losanges plus loin.
-pub const RULES: u32 = 24;
+/// 25. Routes ouvertes dès la pose, sans chantier (comme dans les autres
+///     city-builders) ; les bâtiments gardent le leur.
+pub const RULES: u32 = 25;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -686,6 +688,9 @@ pub const BRIDGE_RULES: u32 = 23;
 /// Règles 24 : l'autoroute des grandes cartes traverse toute la carte, à
 /// chaussées séparées, avec un échangeur en trèfle et des losanges.
 pub const HIGHWAY_RULES: u32 = 24;
+
+/// Règles 25 : une route posée est ouverte tout de suite (plus de chantier).
+pub const INSTANT_ROADS_RULES: u32 = 25;
 
 impl World {
     /// Construit une ville vide sur un terrain donné.
@@ -3362,7 +3367,7 @@ impl World {
 
     /// Met un segment neuf en chantier (si la configuration le demande).
     fn schedule_road_works(&mut self, segment: SegmentId) {
-        if !self.config.road_construction {
+        if !self.config.road_construction || self.rules >= INSTANT_ROADS_RULES {
             return;
         }
         let Some(seg) = self.roads.segment(segment) else { return };
