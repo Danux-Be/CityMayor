@@ -455,6 +455,8 @@ fn generated_world_grows_on_dry_land_only() {
 fn road_works_delay_access_until_the_road_opens() {
     let config = SimConfig { building_construction: false, power_required: false, water_required: false, pollution: false, ..SimConfig::default() };
     let mut world = World::new(config, 21, Terrain::flat(32, 32));
+    // Le chantier n'existe plus depuis les règles 25 (anciennes parties).
+    world.set_rules(sim_core::INSTANT_ROADS_RULES - 1);
     world.queue(Command::BuildRoad {
         from: Point::new(tile_center_m(2), tile_center_m(10)),
         to: Point::new(tile_center_m(28), tile_center_m(10)),
@@ -487,6 +489,21 @@ fn road_works_delay_access_until_the_road_opens() {
         world.tick();
     }
     assert!(world.buildings().live_count() > 0, "la ville pousse après l'ouverture");
+}
+
+#[test]
+fn roads_open_as_soon_as_they_are_built() {
+    let config = SimConfig { building_construction: false, power_required: false, water_required: false, pollution: false, ..SimConfig::default() };
+    let mut world = World::new(config, 21, Terrain::flat(32, 32));
+    world.queue(Command::BuildRoad {
+        from: Point::new(tile_center_m(2), tile_center_m(10)),
+        to: Point::new(tile_center_m(28), tile_center_m(10)),
+        spec: RoadSpec::TWO_WAY,
+    });
+    world.tick();
+    let (_, segment) = world.roads().segments().next().unwrap();
+    assert!(segment.is_open(world.current_tick()), "pas de chantier (règles 25)");
+    assert!(world.road_access_view().iter().any(|a| *a), "desserte immédiate");
 }
 
 #[test]

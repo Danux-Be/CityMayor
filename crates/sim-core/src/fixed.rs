@@ -163,12 +163,16 @@ impl Fixed {
     }
 }
 
+/// Racine entière (par défaut). Newton depuis une puissance de deux juste
+/// au-dessus de la racine : six à sept itérations au lieu d'une soixantaine
+/// en partant de `value` (même résultat, `Point::distance` est partout).
 fn isqrt_u128(value: u128) -> u128 {
     if value < 2 {
         return value;
     }
-    let mut x = value;
-    let mut y = x.div_ceil(2);
+    let bits = 128 - value.leading_zeros();
+    let mut x = 1u128 << bits.div_ceil(2);
+    let mut y = (x + value / x) / 2;
     while y < x {
         x = y;
         y = (x + value / x) / 2;
@@ -294,5 +298,18 @@ mod tests {
     fn clamp01_contains_outliers() {
         assert_eq!(Fixed::from_int(5).clamp01(), Fixed::ONE);
         assert_eq!(Fixed::from_int(-5).clamp01(), Fixed::ZERO);
+    }
+
+    #[test]
+    fn integer_square_root_is_the_exact_floor() {
+        let mut v: u128 = 0x9E37_79B9_7F4A_7C15;
+        for k in 0..20_000u32 {
+            v = v.wrapping_mul(0x2545_F491_4F6C_DD1D).wrapping_add(u128::from(k));
+            for value in [v, v >> 40, v >> 80, v >> 110, u128::from(k), u128::MAX - u128::from(k)] {
+                let r = super::isqrt_u128(value);
+                assert!(r * r <= value, "{value}");
+                assert!((r + 1).checked_mul(r + 1).is_none_or(|n| n > value), "{value}");
+            }
+        }
     }
 }

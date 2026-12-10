@@ -454,8 +454,17 @@ impl RailNetwork {
         for (id, seg) in self.segments().filter(|(_, s)| !s.elevated && !s.underground) {
             let steps = seg.curve.suggested_steps().max(1);
             seg.curve.sample_into(steps, &mut rail_pts);
+            // Rejet rapide : les courbes restent dans les boîtes de leurs
+            // points de contrôle ; des boîtes disjointes (marge pour les
+            // arrondis) ne se croisent pas.
+            let eps = Fixed::from_ratio(1, 16);
+            let (ax0, ay0, ax1, ay1) = seg.curve.control_bounds();
             for (road, r) in roads.segments() {
                 if r.spec.class == RoadClass::Highway {
+                    continue;
+                }
+                let (bx0, by0, bx1, by1) = r.curve.control_bounds();
+                if bx0 > ax1 + eps || ax0 > bx1 + eps || by0 > ay1 + eps || ay0 > by1 + eps {
                     continue;
                 }
                 let road_steps = r.curve.suggested_steps().max(1);

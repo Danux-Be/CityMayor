@@ -1028,6 +1028,39 @@ pub(crate) fn sidewalk_span(caps: &[EndCap; 2], side: usize, total: f32) -> (f32
 
 /// Voirie, raccords de chaque ruban à ses carrefours, suite des trottoirs.
 pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMesh {
+    road_network_cached(world, strips, None)
+}
+
+/// Maillage d'un ruban gardé d'une construction à l'autre.
+#[derive(Clone, Debug)]
+struct CachedStrip {
+    strip: RoadStrip,
+    caps: [EndCap; 2],
+    inner: Option<f32>,
+    mesh: UrbanMesh,
+    benches: Vec<BenchSpot>,
+}
+
+/// Rubans déjà maillés : à la pose d'une route, seuls les rubans changés et
+/// leurs voisins (talus creusés dans le même sol) sont refaits.
+#[derive(Debug, Default)]
+pub(crate) struct RoadMeshCache {
+    terrain: Option<u32>,
+    strips: Vec<CachedStrip>,
+}
+
+/// Emprise `[x0, z0, x1, z1]` d'un ruban, élargie de `pad` (m).
+fn strip_bounds(strip: &RoadStrip, pad: f32) -> [f32; 4] {
+    let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in &strip.points {
+        (x0, z0, x1, z1) = (x0.min(p[0]), z0.min(p[2]), x1.max(p[0]), z1.max(p[2]));
+    }
+    [x0 - pad, z0 - pad, x1 + pad, z1 + pad]
+}
+
+/// Comme [`road_network`], en reprenant du cache les rubans intacts (même
+/// ruban, mêmes raccords, aucun ruban changé à portée de creusement).
+pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Option<&mut RoadMeshCache>) -> RoadNetworkMesh {
     // Le sol terrassé (même calcul que le maillage du sol) : les talus de
     // la voirie descendent jusqu'à lui.
     let carve = crate::nature::RoadCarve::new(strips);
@@ -1121,9 +1154,85 @@ pub(crate) fn road_network(world: &World, strips: &[RoadStrip]) -> RoadNetworkMe
         junction(world, &carve, &mut mesh, &arms, ring_node, junctions, &mut caps, &mut walks);
     }
 
+    // Les rubans sont indépendants : calculés en parallèle, assemblés dans
+    // l'ordre (même maillage qu'en série, quatre à huit fois plus vite).
     let mut benches = Vec::new();
-    for ((strip, cap), inner) in strips.iter().zip(&caps).zip(&inner_sides) {
-        benches.extend(road(world, Some(&carve), &mut mesh, strip, *cap, *inner));
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(16);
+    // Rubans repris du cache : identiques, et loin de tout ruban changé.
+    let terrain = world.terrain_revision();
+    let old: &[CachedStrip] = match cache.as_deref() {
+        Some(c) if c.terrain == Some(terrain) => &c.strips,
+        _ => &[],
+    };
+    let mut reused: Vec<Option<usize>> = vec![None; strips.len()];
+    if !old.is_empty() {
+        let mut by_nodes: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+        for (k, c) in old.iter().enumerate() {
+            by_nodes.entry(c.strip.nodes).or_default().push(k);
+        }
+        let same = |i: usize| by_nodes.get(&strips[i].nodes).and_then(|ks| ks.iter().copied().find(|&k| old[k].strip == strips[i]));
+        // Emprises des rubans ajoutés ou retirés, élargies de la portée du
+        // creusement du sol (comme pour le sol).
+        let pad = |s: &RoadStrip| Profile::of(s.spec).reach() + 24.0;
+        let mut kept = vec![false; old.len()];
+        let mut touched: Vec<[f32; 4]> = Vec::new();
+        for (i, strip) in strips.iter().enumerate() {
+            match same(i) {
+                Some(k) => kept[k] = true,
+                None => touched.push(strip_bounds(strip, pad(strip))),
+            }
+        }
+        touched.extend(old.iter().zip(&kept).filter(|(_, k)| !**k).map(|(c, _)| strip_bounds(&c.strip, pad(&c.strip))));
+        let overlaps = |a: [f32; 4], b: [f32; 4]| a[2] >= b[0] && a[0] <= b[2] && a[3] >= b[1] && a[1] <= b[3];
+        for i in 0..strips.len() {
+            let Some(k) = same(i) else { continue };
+            let c = &old[k];
+            let bounds = strip_bounds(&strips[i], Profile::of(strips[i].spec).reach() + 2.0);
+            if c.caps == caps[i] && c.inner == inner_sides[i] && !touched.iter().any(|t| overlaps(bounds, *t)) {
+                reused[i] = Some(k);
+            }
+        }
+    }
+    let jobs: Vec<_> = strips.iter().zip(&caps).zip(&inner_sides).enumerate().filter(|(i, _)| reused[*i].is_none()).collect();
+    // Chaque fil prend le ruban libre suivant (les longs rubans d'autoroute
+    // ne bloquent pas un lot entier).
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut pieces: Vec<(usize, (UrbanMesh, Vec<BenchSpot>))> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let (carve, jobs, next) = (&carve, &jobs, &next);
+                scope.spawn(move || {
+                    let mut done = Vec::new();
+                    loop {
+                        let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((i, ((strip, cap), inner))) = jobs.get(n) else { break };
+                        let i = *i;
+                        let mut piece = UrbanMesh::default();
+                        let spots = road(world, Some(carve), &mut piece, strip, **cap, **inner);
+                        done.push((i, (piece, spots)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().expect("tronçon de voirie")).collect()
+    });
+    for (i, k) in reused.iter().enumerate() {
+        if let Some(k) = k {
+            pieces.push((i, (old[*k].mesh.clone(), old[*k].benches.clone())));
+        }
+    }
+    pieces.sort_unstable_by_key(|(i, _)| *i);
+    for (_, (piece, spots)) in &pieces {
+        mesh.append(piece);
+        benches.extend_from_slice(spots);
+    }
+    if let Some(cache) = cache {
+        cache.terrain = Some(terrain);
+        cache.strips = pieces
+            .into_iter()
+            .map(|(i, (piece, spots))| CachedStrip { strip: strips[i].clone(), caps: caps[i], inner: inner_sides[i], mesh: piece, benches: spots })
+            .collect();
     }
     // Îlots centraux des ronds-points : pelouse surélevée bordée.
     for roundabout in world.roads().roundabouts() {
@@ -2045,6 +2154,33 @@ fn skirt_disc(_world: &World, _mesh: &mut UrbanMesh, _center: [f32; 3], _radius:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le cache des rubans redonne exactement la voirie refaite en entier,
+    /// après une route posée.
+    #[test]
+    fn cached_road_mesh_matches_a_full_rebuild() {
+        let mut world = scene::demo_city_with_rules(sim_core::RULES);
+        for _ in 0..40 {
+            world.tick();
+        }
+        let mut cache = RoadMeshCache::default();
+        let before = scene::roads(&world).len();
+        let _ = road_network_cached(&world, &scene::roads(&world), Some(&mut cache));
+        let [x, _, z] = scene::start_focus(&world);
+        let at = |p: [f32; 2]| sim_core::Point::new(sim_core::Fixed::from_int(p[0] as i32), sim_core::Fixed::from_int(p[1] as i32));
+        world.queue(sim_core::Command::BuildRoad { from: at([x + 40.0, z + 120.0]), to: at([x + 200.0, z + 140.0]), spec: sim_core::RoadSpec::TWO_WAY });
+        world.tick();
+        let strips = scene::roads(&world);
+        assert!(strips.len() > before, "la route est posée");
+        let reused = cache.strips.len();
+        let cached = road_network_cached(&world, &strips, Some(&mut cache));
+        let full = road_network(&world, &strips);
+        assert!(reused > 10, "{reused} rubans en cache");
+        assert_eq!(cached.mesh.positions, full.mesh.positions);
+        assert_eq!(cached.mesh.indices, full.mesh.indices);
+        assert_eq!(cached.mesh.colors, full.mesh.colors);
+        assert_eq!(cached.benches, full.benches);
+    }
     use crate::scene;
     use crate::urban::LAYER_ENCODING;
     use std::collections::HashSet;
