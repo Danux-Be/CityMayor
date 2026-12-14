@@ -30,6 +30,7 @@ use crate::paint::{PaintStroke, Surface};
 use crate::road::{Point, RoadClass, RoadSpec};
 use crate::service::ServiceKind;
 use crate::terraform::{BrushKind, MAX_STROKE_POINTS, TerrainStroke};
+use crate::zone_shape::{MAX_ZONE_CORNERS, ZoneShape};
 use crate::zoning::ZoneType;
 
 /// Version du format de sauvegarde. La version 1 n'a pas de ligne `rules` :
@@ -160,6 +161,14 @@ pub fn encode(command: &Command) -> String {
     let rect = |r: &Rect| [i64::from(r.min_x), i64::from(r.min_y), i64::from(r.max_x), i64::from(r.max_y)];
     match command {
         Command::ZoneRect { rect: r, zone } => join("zone", &[&rect(r)[..], &[i64::from(zone_index(*zone))]].concat()),
+        Command::ZoneShape { shape, zone } => {
+            let (name, radius, points) = match shape {
+                ZoneShape::Polygon { corners } => ("zone-polygon", None, corners),
+                ZoneShape::Brush { radius_m, points } => ("zone-brush", Some(i64::from(*radius_m)), points),
+            };
+            let head = std::iter::once(i64::from(zone_index(*zone))).chain(radius);
+            join(name, &head.chain(points.iter().flat_map(|p| point_fields(*p))).collect::<Vec<_>>())
+        }
         Command::BulldozeRect { rect: r } => join("bulldoze", &rect(r)),
         Command::BuildRoad { from, to, spec } => join("road", &[&point_fields(*from)[..], &point_fields(*to)[..], &spec_fields(*spec)[..]].concat()),
         Command::BuildCurve { from, to, from_handle, to_handle, spec } => join(
@@ -261,6 +270,19 @@ pub fn decode(text: &str) -> Result<Command, String> {
         "zone" => {
             need(5)?;
             Command::ZoneRect { rect: rect(&f)?, zone: zone_from(f[4])? }
+        }
+        "zone-polygon" => {
+            if f.len() < 7 || f.len() % 2 == 0 || f.len() > 1 + 2 * MAX_ZONE_CORNERS {
+                return Err(format!("zone-polygon : {} champs", f.len()));
+            }
+            Command::ZoneShape { shape: ZoneShape::Polygon { corners: f[1..].chunks_exact(2).map(point).collect() }, zone: zone_from(f[0])? }
+        }
+        "zone-brush" => {
+            if f.len() < 4 || f.len() % 2 != 0 || f.len() > 2 + 2 * MAX_STROKE_POINTS {
+                return Err(format!("zone-brush : {} champs", f.len()));
+            }
+            let radius_m = u16::try_from(f[1]).map_err(|_| format!("rayon hors bornes : {}", f[1]))?;
+            Command::ZoneShape { shape: ZoneShape::Brush { radius_m, points: f[2..].chunks_exact(2).map(point).collect() }, zone: zone_from(f[0])? }
         }
         "bulldoze" => {
             need(4)?;
@@ -472,6 +494,8 @@ mod tests {
         let p = |x: i64, y: i64| Point::new(Fixed::from_raw(x), Fixed::from_raw(y));
         vec![
             Command::ZoneRect { rect: Rect::new(1, 2, 30, 40), zone: ZoneType::Commercial },
+            Command::ZoneShape { shape: ZoneShape::Polygon { corners: vec![p(1, -2), p(65_536, 9), p(7, 65_536)] }, zone: ZoneType::Residential },
+            Command::ZoneShape { shape: ZoneShape::Brush { radius_m: 12, points: vec![p(1, -2), p(5, 6)] }, zone: ZoneType::Unzoned },
             Command::BulldozeRect { rect: Rect::new(0, 0, 3, 3) },
             Command::BuildRoad { from: p(123_456, -7), to: p(9, 10), spec: RoadSpec::AVENUE },
             Command::BuildCurve { from: p(1, 2), to: p(3, 4), from_handle: p(-5, 6), to_handle: p(7, -8), spec: RoadSpec::HIGHWAY_RAMP },

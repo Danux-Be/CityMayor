@@ -76,7 +76,12 @@ tool-hint-road-start = Click to start the road.
 tool-hint-road-end = Click to end the road. Right-click to stop.
 tool-hint-curve-control = Click to set the bend of the curve.
 tool-hint-roundabout = Click to place the roundabout.
-tool-hint-zone = Drag to paint the zone.
+tool-hint-zone-start = Click to place the first corner of the zone.
+tool-hint-zone-next = Click to add a corner. Right-click removes the last one.
+tool-hint-zone-close = Click the first corner, or double-click, to close the zone.
+tool-hint-zone-brush = Hold and drag to paint the zone.
+tool-zone-polygon = Polygon
+zone-details = { $name }: { $area } m²
 tool-hint-bulldoze = Click a road, or drag over buildings.
 
 tool-hint-land = Click a blue parcel next to your city to buy it.

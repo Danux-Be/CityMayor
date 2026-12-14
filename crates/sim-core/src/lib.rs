@@ -94,6 +94,7 @@ pub mod water;
 pub mod waterworks;
 pub mod world;
 pub mod worldgen;
+pub mod zone_shape;
 pub mod zoning;
 
 pub use alerts::{Alert, AlertKind, Problem, Problems};
@@ -135,7 +136,8 @@ pub use world::{
     TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
-pub use zoning::{ZoneType, Zoning};
+pub use zone_shape::{MAX_ZONE_CORNERS, ZONE_BRUSH_RADII_M, ZoneChange, ZoneError, ZoneShape};
+pub use zoning::{ZONE_CELLS_PER_SIDE, ZoneCells, ZoneType, Zoning};
 
 /// Taille d'une tuile de terrain, en mètres. La grille est la source de vérité
 /// du MVP : elle simplifie le snapping, le zonage et les overlays. Le réseau

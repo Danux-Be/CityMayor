@@ -201,6 +201,11 @@ pub enum SimEvent {
         zone: ZoneType,
         changed: u32,
     },
+    /// Forme libre zonée : surface qui a changé (m²).
+    ZoneShapeApplied {
+        zone: ZoneType,
+        area_m2: u32,
+    },
     BuildingsBulldozed {
         rect: Rect,
         removed: u32,
@@ -1359,6 +1364,19 @@ impl World {
                     }
                     self.events.push(SimEvent::ZoneRectApplied { rect, zone, changed });
                 }
+                Command::ZoneShape { shape, zone } => match self.plan_zone(&shape, zone) {
+                    Ok(changes) => {
+                        let side = self.config.tile_size_m as u32 / crate::zoning::ZONE_CELLS_PER_SIDE;
+                        let area_m2 = changes.iter().map(|c| c.changed()).sum::<u32>() * side * side;
+                        for c in &changes {
+                            self.zoning.set_cells(c.tile, c.after);
+                        }
+                        self.growth_candidates_dirty = true;
+                        self.history.push(Edit { changes: vec![Change::Zones(changes)], cost_cents: 0 });
+                        self.events.push(SimEvent::ZoneShapeApplied { zone, area_m2 });
+                    }
+                    Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Zone(error) }),
+                },
                 Command::BulldozeRect { rect } => {
                     let mut removed = 0u32;
                     for tile in rect.tiles(width, height) {
@@ -3315,12 +3333,21 @@ impl World {
     fn can_revert(&self, change: &Change) -> bool {
         match change {
             Change::Heights(list) => self.heights_unlocked(list),
-            Change::Paint(_) => true,
+            Change::Paint(_) | Change::Zones(_) => true,
         }
     }
 
     fn revert(&mut self, change: &Change) {
         match change {
+            // Les tuiles bâties ou rezonées depuis gardent leur zone.
+            Change::Zones(list) => {
+                for c in list {
+                    if !self.zone_locked(c.tile) && self.zoning.cells(c.tile) == Some(c.after) {
+                        self.zoning.set_cells(c.tile, c.before);
+                    }
+                }
+                self.growth_candidates_dirty = true;
+            }
             Change::Paint(list) => {
                 for c in list {
                     self.set_paint(c.tile, c.before);

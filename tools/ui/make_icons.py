@@ -91,6 +91,7 @@ ICONS = {
     "zone_residential": house(8, 40, 1.0) + house(26, 40, 0.9, T) + p("M14 40 v-7 h4 v7"),
     "zone_commercial": p("M6 18 l4 -10 h28 l4 10 z") + p("M6 18 c0 4 9 4 9 0 c0 4 9 4 9 0 c0 4 9 4 9 0 c0 4 9 4 9 0") + p("M9 22 v18 h30 v-18") + r(14, 28, 9, 12, 1, H),
     "zone_industrial": p("M4 42 V24 l10 -6 v6 l10 -6 v6 l10 -6 V42 Z") + p("M36 42 V8 h6 v34") + p("M38 4 c2 -2 5 0 6 -2", T),
+    "polygon": p("M10 12 L34 6 L42 30 L22 42 L6 30 Z") + c(10, 12, 3, F) + c(34, 6, 3, F) + c(42, 30, 3, F) + c(22, 42, 3, F) + c(6, 30, 3, F),
     "zone_none": r(8, 8, 32, 32, 3) + p("M8 40 L40 8"),
     # --- familles de services
     "education": p("M4 18 L24 9 L44 18 L24 27 Z") + p("M12 22 v10 c6 6 18 6 24 0 v-10") + p("M44 18 v12", T),
