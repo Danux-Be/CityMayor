@@ -136,7 +136,7 @@ pub use world::{
     SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
-pub use zone_shape::{MAX_ZONE_CORNERS, ZONE_BRUSH_RADII_M, ZoneChange, ZoneError, ZoneShape};
+pub use zone_shape::{MAX_ZONE_CORNERS, ZONE_BRUSH_RADII_M, ZONE_ROAD_GAP_M, ZoneChange, ZoneError, ZoneShape};
 pub use zoning::{ZONE_CELLS_PER_SIDE, ZoneCells, ZoneType, Zoning};
 
 /// Taille d'une tuile de terrain, en mètres. La grille est la source de vérité

@@ -66,7 +66,15 @@ Une seule commande porte les deux gestes :
 de pinceau. Le nombre de points est borné, comme pour le terrassement.
 `ZoneRect` reste pour les anciennes parties et les scénarios.
 
-Refus : hors du territoire, polygone qui se recoupe ou de moins de 3 sommets.
+**Une rue attenante est obligatoire** :
+
+- une zone tracée à moins de 12 m d'un trottoir est prolongée jusqu'à lui ;
+- une zone qui ne touche aucune rue est refusée (une autoroute ne compte pas) ;
+- on peut agrandir vers le fond une zone du même type qui touche déjà la rue ;
+- dézoner reste possible partout.
+
+Refus aussi : hors du territoire, polygone qui se recoupe ou de moins de
+3 sommets.
 Les tuiles sous un bâtiment ou un service ne changent pas. Une zone peut
 enjamber une rue : ce sont les parcelles qui l'évitent.
 

@@ -3862,7 +3862,7 @@ fn world_cell_m2(world: &World) -> u32 {
 fn zone_ghost(world: &World, zone: ZoneType, shape: &ZoneShape, cursor: [f32; 2], closes: bool, plan: &Result<Vec<ZoneChange>, ZoneError>) -> urban::UrbanMesh {
     let mut data = urban::UrbanMesh::default();
     let [r, g, b, _] = if zone == ZoneType::Unzoned { [0.85, 0.85, 0.85, 1.0] } else { overlay_color(Overlay::Zone, zone as u8 as f32 / 3.0) };
-    let refused = matches!(plan, Err(ZoneError::SelfCrossing | ZoneError::TooManyCorners | ZoneError::NotOwned));
+    let refused = matches!(plan, Err(ZoneError::SelfCrossing | ZoneError::TooManyCorners | ZoneError::NotOwned | ZoneError::NoRoad));
     let line = if refused { [1.0, 0.3, 0.25, 0.95] } else { [r * 0.5 + 0.5, g * 0.5 + 0.5, b * 0.5 + 0.5, 0.95] };
     let n = sim_core::ZONE_CELLS_PER_SIDE as usize;
     let (width, cell) = (world.zoning().width(), world.config().tile_size_m as f32 / n as f32);

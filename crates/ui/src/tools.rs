@@ -1243,6 +1243,10 @@ mod tests {
     #[test]
     fn zones_are_drawn_corner_by_corner() {
         let mut w = world();
+        for y in [32.0, 192.0] {
+            w.queue(Command::BuildRoad { from: point([20.0, y]), to: point([400.0, y]), spec: RoadSpec::TWO_WAY });
+        }
+        w.tick();
         let mut tool = ToolController::default();
         let zone = Tool::Zone { zone: ZoneType::Residential, brush_m: None };
         tool.set_tool(zone);
@@ -1288,7 +1292,9 @@ mod tests {
 
     #[test]
     fn the_zoning_brush_follows_the_cursor() {
-        let w = world();
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: point([20.0, 40.0]), to: point([300.0, 40.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
         let mut tool = ToolController::default();
         tool.set_tool(Tool::Zone { zone: ZoneType::Commercial, brush_m: Some(12) });
         tool.press(Some([60.0, 60.0]));
