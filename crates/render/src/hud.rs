@@ -26,7 +26,8 @@ use city_ui::tools::{Ghost, ROUNDABOUT_RADII_M, Tool, ToolController};
 use sim_core::rail::TrackLevel;
 use sim_core::terraform::BRUSH_RADII_M;
 use sim_core::{
-    BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, ServiceGroup, ServiceKind, Surface, TerrainPlan, TerrainStroke, TileId, World, ZoneType,
+    BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, ServiceGroup, ServiceKind, Surface, TerrainPlan, TerrainStroke, TileId, World,
+    ZONE_BRUSH_RADII_M, ZoneChange, ZoneError, ZoneShape, ZoneType,
 };
 
 use crate::nature::ground_altitude_m;
@@ -204,6 +205,9 @@ pub struct Tools {
     brush_size: usize,
     paint: Option<Surface>,
     paint_size: usize,
+    /// Zonage : zone choisie, et rayon du pinceau (`None` : polygone).
+    zone: ZoneType,
+    zone_brush: Option<usize>,
     brush_strength: usize,
     contours: bool,
     budget_open: bool,
@@ -239,6 +243,8 @@ impl Default for Tools {
             brush_size: 1,
             paint: Some(Surface::Gravel),
             paint_size: 0,
+            zone: ZoneType::Residential,
+            zone_brush: None,
             brush_strength: 1,
             contours: true,
             budget_open: false,
@@ -475,6 +481,8 @@ enum Action {
     Brush(BrushKind),
     Paint(Option<Surface>),
     PaintSize(usize),
+    /// Zonage : polygone (`None`) ou pinceau.
+    ZoneShape(Option<usize>),
     BrushSize(usize),
     BrushStrength(usize),
     Contours,
@@ -811,7 +819,8 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::Paint(Some(Surface::Gravel)) => "road_gravel",
         Action::Paint(Some(_)) => "terrain",
         Action::Paint(None) => "paint",
-        Action::BrushSize(_) | Action::PaintSize(_) => "brush",
+        Action::BrushSize(_) | Action::PaintSize(_) | Action::ZoneShape(Some(_)) => "brush",
+        Action::ZoneShape(None) => "polygon",
         Action::Contours => "contours",
         Action::Undo => "undo",
         Action::Overlay(None) => "overlay_off",
@@ -953,7 +962,6 @@ pub(crate) struct HudFont(pub(crate) Handle<Font>);
 struct GhostMaterials {
     valid: Handle<StandardMaterial>,
     invalid: Handle<StandardMaterial>,
-    zones: [Handle<StandardMaterial>; 4],
     bulldoze: Handle<StandardMaterial>,
     /// Couleur portée par les sommets.
     terrain: Handle<StandardMaterial>,
@@ -993,12 +1001,6 @@ fn setup_hud(
     commands.insert_resource(GhostMaterials {
         valid: ghost_material(&mut materials, [0.3, 0.95, 0.5]),
         invalid: ghost_material(&mut materials, [1.0, 0.3, 0.25]),
-        zones: [
-            ghost_material(&mut materials, [0.7, 0.7, 0.7]),
-            ghost_material(&mut materials, [0.35, 0.9, 0.35]),
-            ghost_material(&mut materials, [0.3, 0.6, 1.0]),
-            ghost_material(&mut materials, [1.0, 0.8, 0.2]),
-        ],
         bulldoze: ghost_material(&mut materials, [1.0, 0.25, 0.2]),
         terrain: materials.add(StandardMaterial {
             base_color: Color::WHITE,
@@ -1352,6 +1354,12 @@ fn setup_hud(
         for zone in [ZoneType::Residential, ZoneType::Commercial, ZoneType::Industrial, ZoneType::Unzoned] {
             spawn_button(p, &hud_font, t(zone.message_key()), Action::Zone(zone), 0.0);
         }
+        spawn_button(p, &hud_font, t("tool-zone-polygon"), Action::ZoneShape(None), 0.0);
+        for (i, radius) in ZONE_BRUSH_RADII_M.iter().enumerate() {
+            let label = texts.format("terrain-size", &[("meters", Arg::from(u32::from(*radius) * 2))]);
+            spawn_button(p, &hud_font, label, Action::ZoneShape(Some(i)), 0.0);
+        }
+        spawn_button(p, &hud_font, t("terrain-undo"), Action::Undo, 0.0);
     });
 
     // --- barre d'outils
@@ -1985,7 +1993,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Road(i) => matches!(tools.controller.tool, Tool::Road { .. }) && tools.road == i,
         Action::Curved(c) => matches!(tools.controller.tool, Tool::Road { .. }) && tools.curved == c,
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
-        Action::Zone(z) => tools.controller.tool == Tool::Zone(z),
+        Action::Zone(z) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone == z,
+        Action::ZoneShape(b) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone_brush == b,
         Action::ServiceGroup(g) => tools.service_group == g,
         Action::Service(k) => tools.controller.tool == Tool::Service(k),
         Action::Brush(k) => matches!(tools.controller.tool, Tool::Terrain { .. }) && tools.brush == k,
@@ -2035,7 +2044,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 }
                 Category::Roads => road_tool(tools),
                 Category::Roundabout => Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[tools.roundabout] },
-                Category::Zoning => Tool::Zone(ZoneType::Residential),
+                Category::Zoning => zone_tool(tools),
                 Category::Bulldoze => Tool::Bulldoze,
                 Category::Land => Tool::Land,
                 Category::Dam => Tool::Dam,
@@ -2063,7 +2072,16 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             tools.roundabout = i;
             tools.controller.set_tool(Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[i] });
         }
-        Action::Zone(z) => tools.controller.set_tool(Tool::Zone(z)),
+        Action::Zone(z) => {
+            tools.zone = z;
+            let tool = zone_tool(tools);
+            tools.controller.set_tool(tool);
+        }
+        Action::ZoneShape(b) => {
+            tools.zone_brush = b;
+            let tool = zone_tool(tools);
+            tools.controller.set_tool(tool);
+        }
         Action::ServiceGroup(g) => {
             tools.service_group = g;
             tools.controller.set_tool(Tool::Select);
@@ -2168,6 +2186,10 @@ fn terrain_tool(tools: &Tools) -> Tool {
 
 fn paint_tool(tools: &Tools) -> Tool {
     Tool::Paint { surface: tools.paint, radius_m: BRUSH_RADII_M[tools.paint_size] }
+}
+
+fn zone_tool(tools: &Tools) -> Tool {
+    Tool::Zone { zone: tools.zone, brush_m: tools.zone_brush.map(|i| ZONE_BRUSH_RADII_M[i]) }
 }
 
 fn road_tool(tools: &Tools) -> Tool {
@@ -3555,7 +3577,7 @@ fn update_overlay(
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<&OrbitCamera>,
     mut overlay: Query<(&Mesh3d, &mut Visibility), With<OverlayMesh>>,
-    mut state: Local<(Option<Overlay>, f32, [u32; 4])>,
+    mut state: Local<(Option<Overlay>, f32, [u32; 4], u32)>,
 ) {
     let Ok((mesh, mut visibility)) = overlay.single_mut() else { return };
     let world = &sim.world;
@@ -3571,11 +3593,15 @@ fn update_overlay(
     };
     let window = if grid.width() <= 2 * VIEW_REACH_TILES { [0, 0, grid.width(), grid.height()] } else { view_window(world, focus, VIEW_REACH_TILES * block) };
     state.1 += time.delta_secs();
-    if state.0 == tools.overlay && state.1 < 2.0 && (state.2 == window || tools.overlay.is_none()) {
+    // L'outil de zonage montre les zones, sans ouvrir la vue.
+    let shown = tools.overlay.or_else(|| matches!(tools.controller.tool, Tool::Zone { .. }).then_some(Overlay::Zone));
+    let revision = world.zoning().revision();
+    let rezoned = shown == Some(Overlay::Zone) && state.3 != revision;
+    if state.0 == shown && !rezoned && state.1 < 2.0 && (state.2 == window || shown.is_none()) {
         return;
     }
-    *state = (tools.overlay, 0.0, window);
-    let Some(kind) = tools.overlay else {
+    *state = (shown, 0.0, window, revision);
+    let Some(kind) = shown else {
         *visibility = Visibility::Hidden;
         return;
     };
@@ -3585,6 +3611,12 @@ fn update_overlay(
         for x in (window[0]..window[2]).step_by(block as usize) {
             if !world.owns_tile(x, y) {
                 continue;
+            }
+            if kind == Overlay::Zone && block == 1 {
+                if let Some(tile) = grid.tile_at(x, y).filter(|t| world.zoning().is_mixed(*t)) {
+                    zone_tile_cells(world, tile, &mut positions, &mut colors, &mut indices);
+                    continue;
+                }
             }
             // Un bloc montre sa tuile la plus marquée.
             let value = (0..block * block).filter_map(|k| grid.tile_at(x + k % block, y + k / block)).filter_map(|tile| world.overlay_cell(kind, tile)).max();
@@ -3613,6 +3645,55 @@ fn update_overlay(
         *target = data;
     }
     *visibility = Visibility::Visible;
+}
+
+/// Les cellules zonées d'une tuile mixte, coins adoucis : un bord en biais se
+/// lit comme une ligne, pas comme un escalier.
+fn zone_tile_cells(world: &World, tile: TileId, positions: &mut Vec<[f32; 3]>, colors: &mut Vec<[f32; 4]>, indices: &mut Vec<u32>) {
+    let zoning = world.zoning();
+    let n = sim_core::ZONE_CELLS_PER_SIDE;
+    let cell = world.config().tile_size_m as f32 / n as f32;
+    let (tx, ty) = (tile.raw() % zoning.width(), tile.raw() / zoning.width());
+    let at = |x: i64, y: i64| -> ZoneType {
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else { return ZoneType::Unzoned };
+        zoning.grid().tile_at(x / n, y / n).and_then(|t| zoning.cells(t)).map_or(ZoneType::Unzoned, |c| c[(y % n * n + x % n) as usize])
+    };
+    let mut fan = |points: &[[f32; 2]], zone: ZoneType| {
+        let base = positions.len() as u32;
+        for p in points {
+            positions.push([p[0], ground_altitude_m(world, p[0], p[1]) + 0.7, p[1]]);
+            colors.push(overlay_color(Overlay::Zone, zone as u8 as f32 / 3.0));
+        }
+        for k in 2..points.len() as u32 {
+            indices.extend_from_slice(&[base, base + k, base + k - 1]);
+        }
+    };
+    for k in 0..i64::from(n * n) {
+        let (x, y) = (i64::from(tx * n) + k % i64::from(n), i64::from(ty * n) + k / i64::from(n));
+        let zone = at(x, y);
+        let mut outline = Vec::with_capacity(8);
+        // Coins dans l'ordre du contour ; `horizontal` : le côté qui arrive
+        // au coin suit x.
+        for (dx, dy, horizontal) in [(-1, -1, false), (1, -1, true), (1, 1, false), (-1, 1, true)] {
+            let corner = [(x as f32 + 0.5 + 0.5 * dx as f32) * cell, (y as f32 + 0.5 + 0.5 * dy as f32) * cell];
+            let along_x = [corner[0] - 0.5 * dx as f32 * cell, corner[1]];
+            let along_y = [corner[0], corner[1] - 0.5 * dy as f32 * cell];
+            let (side, facing) = (at(x + dx, y), at(x, y + dy));
+            if side != zone && facing != zone {
+                outline.extend(if horizontal { [along_x, along_y] } else { [along_y, along_x] });
+                // Le coin coupé revient à la zone voisine, si c'est la même
+                // des deux côtés.
+                if side == facing && side != ZoneType::Unzoned {
+                    fan(&if horizontal { [along_x, corner, along_y] } else { [along_y, corner, along_x] }, side);
+                }
+            } else {
+                outline.push(corner);
+            }
+        }
+        if zone != ZoneType::Unzoned {
+            fan(&outline, zone);
+        }
+    }
 }
 
 /// Courbes de niveau autour du point visé, quand l'outil terrain est ouvert :
@@ -3771,6 +3852,71 @@ fn parcel_fill(world: &World, column: u32, row: u32, color: [f32; 4], data: &mut
 fn fill_flat(data: &mut urban::UrbanMesh) {
     data.normals = vec![[0.0, 1.0, 0.0]; data.positions.len()];
     data.uvs = vec![[0.0, 0.0]; data.positions.len()];
+}
+
+/// Surface d'une cellule de zonage (m²).
+fn world_cell_m2(world: &World) -> u32 {
+    (world.config().tile_size_m as u32 / sim_core::ZONE_CELLS_PER_SIDE).pow(2)
+}
+
+/// Aperçu d'une zone : les cellules qui changent, le contour du polygone et
+/// ses sommets (ou le cercle du pinceau) ; rouge si la forme est refusée.
+fn zone_ghost(world: &World, zone: ZoneType, shape: &ZoneShape, cursor: [f32; 2], closes: bool, plan: &Result<Vec<ZoneChange>, ZoneError>) -> urban::UrbanMesh {
+    let mut data = urban::UrbanMesh::default();
+    let [r, g, b, _] = if zone == ZoneType::Unzoned { [0.85, 0.85, 0.85, 1.0] } else { overlay_color(Overlay::Zone, zone as u8 as f32 / 3.0) };
+    let refused = matches!(plan, Err(ZoneError::SelfCrossing | ZoneError::TooManyCorners | ZoneError::NotOwned));
+    let line = if refused { [1.0, 0.3, 0.25, 0.95] } else { [r * 0.5 + 0.5, g * 0.5 + 0.5, b * 0.5 + 0.5, 0.95] };
+    let n = sim_core::ZONE_CELLS_PER_SIDE as usize;
+    let (width, cell) = (world.zoning().width(), world.config().tile_size_m as f32 / n as f32);
+    for change in plan.iter().flatten() {
+        let (tx, ty) = ((change.tile.raw() % width) as usize * n, (change.tile.raw() / width) as usize * n);
+        let differs = |x: usize, y: usize| change.before[y * n + x] != change.after[y * n + x];
+        // Une tuile entière : un seul carré ; sinon une bande par ligne.
+        let whole = change.changed() as usize == n * n;
+        for y in 0..if whole { 1 } else { n } {
+            let mut x = 0;
+            while x < n {
+                let run = (x..n).take_while(|c| differs(*c, y)).count();
+                if run > 0 {
+                    let (x0, z0) = ((tx + x) as f32 * cell, (ty + y) as f32 * cell);
+                    let (x1, z1) = (x0 + run as f32 * cell, z0 + if whole { n as f32 } else { 1.0 } * cell);
+                    let base = data.positions.len() as u32;
+                    for (px, pz) in [(x0, z0), (x1, z0), (x1, z1), (x0, z1)] {
+                        data.positions.push([px, ground_altitude_m(world, px, pz) + 0.8, pz]);
+                        data.colors.push([r, g, b, 0.45]);
+                    }
+                    data.indices.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+                }
+                x += run.max(1);
+            }
+        }
+    }
+    match shape {
+        ZoneShape::Polygon { corners } => {
+            let corners: Vec<[f32; 2]> = corners.iter().map(|c| [c.x.to_f32(), c.y.to_f32()]).collect();
+            for (i, a) in corners.iter().enumerate() {
+                let last = i + 1 == corners.len();
+                // Le côté qui fermerait la zone reste discret jusqu'au clic.
+                let color = if last && !closes { [line[0], line[1], line[2], 0.4] } else { line };
+                if !last || corners.len() > 2 {
+                    transit::dash(world, *a, corners[(i + 1) % corners.len()], 0.7, color, &mut data);
+                }
+                let s = if closes && i == 0 { 1.8 } else { 1.0 };
+                transit::dash(world, [a[0] - s, a[1]], [a[0] + s, a[1]], 2.0 * s, line, &mut data);
+            }
+        }
+        ZoneShape::Brush { radius_m, .. } => {
+            let at = |k: u32| {
+                let a = k as f32 / 32.0 * std::f32::consts::TAU;
+                [cursor[0] + f32::from(*radius_m) * a.cos(), cursor[1] + f32::from(*radius_m) * a.sin()]
+            };
+            for k in 0..32 {
+                transit::dash(world, at(k), at(k + 1), 0.5, line, &mut data);
+            }
+        }
+    }
+    fill_flat(&mut data);
+    data
 }
 
 /// Aperçu d'un terrassement : le relief obtenu (remblai orange, déblai bleu,
@@ -3934,7 +4080,8 @@ fn update_ghost(
             let handle = if validity.is_ok() { &materials.valid } else { &materials.invalid };
             (roads::road_mesh(world, &strips), handle.clone())
         }
-        Some(Ghost::Area { rect, zone }) => {
+        Some(Ghost::Zone { zone, shape, cursor, closes, plan }) => (zone_ghost(world, *zone, shape, *cursor, *closes, plan), materials.terrain.clone()),
+        Some(Ghost::Area { rect }) => {
             let mut data = urban::UrbanMesh::default();
             let size = world.config().tile_size_m as f32;
             let (x0, y0, x1, y1) = (rect.min_x, rect.min_y, rect.max_x.min(rect.min_x + 96), rect.max_y.min(rect.min_y + 96));
@@ -3950,11 +4097,7 @@ fn update_ghost(
                     data.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], urban::Layer::Marking, [1.0; 3], [0.0, 1.0, 0.0]);
                 }
             }
-            let handle = match zone {
-                Some(z) => materials.zones[*z as usize].clone(),
-                None => materials.bulldoze.clone(),
-            };
-            (data, handle)
+            (data, materials.bulldoze.clone())
         }
         Some(Ghost::Terrain { center, stroke, plan, validity }) => {
             // Pente pas encore tracée : rien à signaler en rouge.
@@ -4370,6 +4513,16 @@ fn update_tooltip(
                 Err(error) => (texts.text(error.message_key()), *error != LandError::AlreadyOwned),
             }
         }
+        Some(Ghost::Zone { zone, plan, .. }) => match plan {
+            Ok(changes) => {
+                let cell = world_cell_m2(&sim.world);
+                let area = changes.iter().map(ZoneChange::changed).sum::<u32>() * cell;
+                let area = text::number(&texts, i64::from(area));
+                (format!("{}\n{hint}", texts.format("zone-details", &[("name", Arg::from(text::zone(&texts, *zone))), ("area", Arg::from(area))])), false)
+            }
+            Err(ZoneError::TooFewCorners | ZoneError::NoEffect) => (hint, false),
+            Err(error) => (texts.text(error.message_key()), true),
+        },
         Some(Ghost::Paint { stroke, plan, .. }) => match plan {
             Ok(_) => (texts.format("paint-details", &[("name", Arg::from(texts.text(stroke.surface.map_or("paint-natural", |s| s.message_key()))))]), false),
             Err(sim_core::TerraformError::NoEffect) => (String::new(), false),
@@ -4778,10 +4931,10 @@ struct TestPanels {
 
 fn tool_test_panels(step: usize) -> TestPanels {
     match step {
-        6 => TestPanels { budget: true, ..default() },
-        7 => TestPanels { overlay: Some(Overlay::LandValue), ..default() },
-        8 => TestPanels { overlay: Some(Overlay::Zone), inspect: Some([TEST_X + 4.0, 180.0]), ..default() },
-        9 => TestPanels { overlay: Some(Overlay::Traffic), ..default() },
+        8 => TestPanels { budget: true, ..default() },
+        9 => TestPanels { overlay: Some(Overlay::LandValue), ..default() },
+        10 => TestPanels { overlay: Some(Overlay::Zone), inspect: Some([TEST_X + 4.0, 180.0]), ..default() },
+        11 => TestPanels { overlay: Some(Overlay::Traffic), ..default() },
         _ => TestPanels::default(),
     }
 }
@@ -4790,13 +4943,26 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
     let road = Tool::Road { spec: RoadSpec::TWO_WAY, curved: false };
     let curve = Tool::Road { spec: RoadSpec::BOULEVARD, curved: true };
     let brush = |kind| Tool::Terrain { kind, radius_m: BRUSH_RADII_M[1], strength: 2 };
+    let zoning = |brush_m| Tool::Zone { zone: ZoneType::Residential, brush_m };
     let gravel = Tool::Paint { surface: Some(Surface::Gravel), radius_m: BRUSH_RADII_M[0] };
     let p = |dx: f32, dz: f32| [TEST_X + dx, TEST_Z + dz];
     vec![
         ("1-route-fantome", road, vec![(true, true, p(-100.0, 0.0)), (false, false, p(100.0, 0.0))]),
         ("2-route-posee", road, vec![(true, true, p(100.0, 0.0))]),
         ("3-courbe-fantome", curve, vec![(true, true, p(-100.0, 70.0)), (true, true, p(0.0, 150.0)), (false, false, p(110.0, 70.0))]),
-        ("4-zonage-fantome", Tool::Zone(ZoneType::Residential), vec![(true, false, p(-90.0, 14.0)), (false, false, p(80.0, 30.0))]),
+        (
+            "4-zonage-fantome",
+            zoning(None),
+            vec![
+                (true, true, p(-90.0, 14.0)),
+                (true, true, p(80.0, 10.0)),
+                (true, true, p(100.0, 46.0)),
+                (true, true, p(20.0, 70.0)),
+                (false, false, p(-70.0, 40.0)),
+            ],
+        ),
+        ("4b-zonage", zoning(None), vec![(true, true, p(-70.0, 40.0)), (true, true, p(-90.0, 14.0)), (false, false, p(0.0, 170.0))]),
+        ("4c-zonage-pinceau", zoning(Some(12)), vec![(true, false, p(-60.0, 90.0)), (false, false, p(0.0, 110.0)), (false, false, p(60.0, 80.0))]),
         ("5-rond-point-fantome", Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[1] }, vec![(false, false, p(0.0, -70.0))]),
         ("6-demolition-fantome", Tool::Bulldoze, vec![(false, false, p(0.0, 1.0))]),
         ("7-budget", Tool::Select, vec![]),
@@ -4861,6 +5027,7 @@ fn tool_test(
         tools.open = match tool {
             Tool::Terrain { .. } => Some(Category::Terrain),
             Tool::Paint { .. } => Some(Category::Paint),
+            Tool::Zone { .. } => Some(Category::Zoning),
             Tool::Service(kind) => {
                 tools.service_group = kind.group();
                 Some(Category::Services)

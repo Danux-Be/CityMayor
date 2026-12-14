@@ -14,7 +14,9 @@
 //! | Rond-point | un clic au centre |
 //! | Terrassement | maintenir et peindre (pente : glisser du bas au haut) |
 //! | Service | un clic près d'une route : la façade s'y aligne |
-//! | Zonage / démolition | glisser un rectangle de tuiles |
+//! | Zonage, polygone | un clic par sommet, puis sur le premier pour fermer |
+//! | Zonage, pinceau | maintenir et peindre |
+//! | Démolition | glisser un rectangle de tuiles |
 //! | Démolition d'une route | clic sur la route (sans glisser) |
 //! | Arrêt de bus | un clic au bord de la rue, du côté voulu |
 //! | Ligne de bus | un clic par arrêt, puis sur le premier pour fermer la boucle |
@@ -24,8 +26,9 @@
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, PaintChange, PaintStroke, Point, PowerLine, RailPlan, Rect, RoadSpec, SegmentId,
-    ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneType,
+    BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, MAX_ZONE_CORNERS, PaintChange, PaintStroke, Point, PowerLine, RailPlan, Rect, RoadSpec,
+    SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneChange, ZoneError,
+    ZoneShape, ZoneType,
     rail::{RailError, TrackLevel},
     transit::StopPlace,
 };
@@ -36,6 +39,12 @@ pub const STOP_PICK_M: f32 = 9.0;
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
 /// visant à peu près l'extrémité d'une route.
 pub const SNAP_RADIUS_M: f32 = 7.0;
+/// Distance au premier sommet d'une zone où le clic la ferme (m).
+pub const CLOSE_RADIUS_M: f32 = 8.0;
+/// Second clic au même endroit (double-clic) : ferme la zone (m).
+pub const REPEAT_RADIUS_M: f32 = 2.0;
+/// Un sommet de zone à moins de cette distance du bord du trottoir s'y pose (m).
+pub const KERB_SNAP_M: f32 = 3.0;
 /// Longueur minimale d'un tronçon (m).
 pub const MIN_ROAD_M: f32 = 8.0;
 /// Rayons proposés pour les ronds-points (m), petit/moyen/grand.
@@ -53,7 +62,13 @@ pub enum Tool {
     Roundabout {
         radius_m: i32,
     },
-    Zone(ZoneType),
+    /// Zonage en forme libre : polygone (un clic par sommet, puis sur le
+    /// premier ou deux fois au même endroit pour fermer), ou pinceau de
+    /// `brush_m` mètres de rayon.
+    Zone {
+        zone: ZoneType,
+        brush_m: Option<u16>,
+    },
     Bulldoze,
     /// Terrassement : outil, rayon (m), indice de force.
     Terrain {
@@ -120,7 +135,12 @@ impl Tool {
                 _ => "tool-hint-road-end",
             },
             Tool::Roundabout { .. } => "tool-hint-roundabout",
-            Tool::Zone(_) => "tool-hint-zone",
+            Tool::Zone { brush_m: Some(_), .. } => "tool-hint-zone-brush",
+            Tool::Zone { brush_m: None, .. } => match step {
+                0 => "tool-hint-zone-start",
+                1 | 2 => "tool-hint-zone-next",
+                _ => "tool-hint-zone-close",
+            },
             Tool::Bulldoze => "tool-hint-bulldoze",
             Tool::Land => "tool-hint-land",
             Tool::Paint { .. } => "tool-hint-paint",
@@ -202,10 +222,19 @@ pub enum Ghost {
         spec: RoadSpec,
         validity: Result<(), &'static str>,
     },
-    /// Rectangle de tuiles ; `zone: None` = démolition.
+    /// Rectangle de tuiles à démolir.
     Area {
         rect: Rect,
-        zone: Option<ZoneType>,
+    },
+    /// Forme à zoner, sommet visé compris, et ce qu'elle changerait.
+    Zone {
+        zone: ZoneType,
+        shape: ZoneShape,
+        /// Sommet visé (accroché) ou centre du pinceau.
+        cursor: [f32; 2],
+        /// Le clic fermerait le polygone.
+        closes: bool,
+        plan: Result<Vec<ZoneChange>, ZoneError>,
     },
     /// Terrassement : le geste en cours (ou un passage, au survol) et ce
     /// qu'il changerait.
@@ -389,8 +418,12 @@ impl ToolController {
     }
 
     /// Clic droit / Échap : annule le tracé en cours ; s'il n'y en a pas,
-    /// repose l'outil. Renvoie `true` si quelque chose a été annulé.
+    /// repose l'outil. Renvoie `true` si quelque chose a été annulé. Un
+    /// polygone de zonage se défait sommet par sommet.
     pub fn cancel(&mut self) -> bool {
+        if matches!(self.tool, Tool::Zone { brush_m: None, .. }) && self.points.pop().is_some() {
+            return true;
+        }
         if !self.points.is_empty() || self.drag_from.is_some() || !self.stops.is_empty() {
             self.points.clear();
             self.drag_from = None;
@@ -493,7 +526,26 @@ impl ToolController {
                 let r = radius_m as f32;
                 Ghost::Roundabout { center: cursor, radius_m: r, spec, validity: area_validity(world, cursor, r + 6.0) }
             }
-            Tool::Zone(zone) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: Some(zone) }),
+            Tool::Zone { zone, brush_m: Some(radius_m) } => {
+                let mut points: Vec<Point> = self.points.iter().map(|p| point(*p)).collect();
+                if points.is_empty() {
+                    points.push(point(cursor));
+                }
+                let shape = ZoneShape::Brush { radius_m, points };
+                let plan = world.plan_zone(&shape, zone);
+                Ghost::Zone { zone, shape, cursor, closes: false, plan }
+            }
+            Tool::Zone { zone, brush_m: None } => {
+                let closes = self.closes_polygon(cursor);
+                let target = if closes { self.points[0] } else { snap_to_kerb(world, cursor) };
+                let mut corners: Vec<Point> = self.points.iter().map(|p| point(*p)).collect();
+                if !closes {
+                    corners.push(point(target));
+                }
+                let shape = ZoneShape::Polygon { corners };
+                let plan = world.plan_zone(&shape, zone);
+                Ghost::Zone { zone, shape, cursor: target, closes, plan }
+            }
             Tool::Terrain { kind, radius_m, strength } => {
                 let mut points: Vec<Point> = self.points.iter().map(|p| point(*p)).collect();
                 if points.is_empty() || kind == BrushKind::Slope {
@@ -514,7 +566,7 @@ impl ToolController {
                 Ghost::Paint { center: cursor, stroke, plan }
             }
             Tool::Bulldoze => match self.drag_from {
-                Some(from) if dist(from, cursor) > 4.0 => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                Some(from) if dist(from, cursor) > 4.0 => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect }),
                 // Le quai d'une gare part avec elle (démolir la gare).
                 _ if street_stop_under(world, cursor).is_some() => Ghost::StopTarget { id: street_stop_under(world, cursor).unwrap_or_default() },
                 _ => match (road_under(world, cursor), dam_under(world, cursor), world.service_at(point(cursor))) {
@@ -525,10 +577,19 @@ impl ToolController {
                         (Some(id), ..) => Ghost::LineTarget { id },
                         (None, Some(at), _) => Ghost::RailTarget { at },
                         (None, None, Some(at)) => Ghost::MetroTarget { at },
-                        (None, None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect, zone: None }),
+                        (None, None, None) => self.area(world, cursor).map_or(Ghost::None, |rect| Ghost::Area { rect }),
                     },
                 },
             },
+        }
+    }
+
+    /// Un clic ici fermerait-il le polygone de zonage ? Sur le premier
+    /// sommet, ou une seconde fois sur le dernier (double-clic).
+    fn closes_polygon(&self, cursor: [f32; 2]) -> bool {
+        match self.points.as_slice() {
+            [first, .., last] if self.points.len() >= 3 => dist(*first, cursor) <= CLOSE_RADIUS_M || dist(*last, cursor) <= REPEAT_RADIUS_M,
+            _ => false,
         }
     }
 
@@ -547,10 +608,10 @@ impl ToolController {
 
     /// Bouton gauche enfoncé (début d'un glisser).
     pub fn press(&mut self, cursor: Option<[f32; 2]>) {
-        if matches!(self.tool, Tool::Zone(_) | Tool::Bulldoze) {
+        if self.tool == Tool::Bulldoze {
             self.drag_from = cursor;
         }
-        if let (Tool::Terrain { .. } | Tool::Paint { .. }, Some(cursor)) = (self.tool, cursor) {
+        if let (Tool::Terrain { .. } | Tool::Paint { .. } | Tool::Zone { brush_m: Some(_), .. }, Some(cursor)) = (self.tool, cursor) {
             self.points = vec![cursor];
             self.hold = 0.0;
         }
@@ -563,7 +624,7 @@ impl ToolController {
         // La peinture n'insiste pas sur place : repasser n'y change rien.
         let (radius_m, dabs) = match self.tool {
             Tool::Terrain { kind, radius_m, .. } if kind != BrushKind::Slope => (radius_m, true),
-            Tool::Paint { radius_m, .. } => (radius_m, false),
+            Tool::Paint { radius_m, .. } | Tool::Zone { brush_m: Some(radius_m), .. } => (radius_m, false),
             _ => return,
         };
         let room = |points: &Vec<[f32; 2]>| points.len() < sim_core::terraform::MAX_STROKE_POINTS;
@@ -591,7 +652,7 @@ impl ToolController {
     pub fn release(&mut self, world: &World, cursor: Option<[f32; 2]>) -> Vec<Command> {
         let Some(cursor) = cursor else {
             self.drag_from = None;
-            if matches!(self.tool, Tool::Terrain { .. } | Tool::Paint { .. }) {
+            if matches!(self.tool, Tool::Terrain { .. } | Tool::Paint { .. } | Tool::Zone { brush_m: Some(_), .. }) {
                 self.points.clear();
             }
             return Vec::new();
@@ -711,11 +772,29 @@ impl ToolController {
                     commands.push(Command::BuildRoundabout { center: point(cursor), radius_m: Fixed::from_int(radius_m), spec });
                 }
             }
-            Tool::Zone(zone) => {
-                if let Ghost::Area { rect, .. } = ghost {
-                    commands.push(Command::ZoneRect { rect, zone });
+            Tool::Zone { brush_m: Some(_), .. } => {
+                if let (false, Ghost::Zone { zone, shape, plan: Ok(_), .. }) = (self.points.is_empty(), ghost) {
+                    commands.push(Command::ZoneShape { shape, zone });
                 }
+                self.points.clear();
             }
+            Tool::Zone { brush_m: None, .. } => match ghost {
+                Ghost::Zone { zone, shape, closes: true, plan, .. } => {
+                    // Refusé (côtés croisés…) : on garde le tracé, à corriger.
+                    if plan.is_ok() {
+                        commands.push(Command::ZoneShape { shape, zone });
+                    }
+                    if plan.is_ok() || plan == Err(ZoneError::NoEffect) {
+                        self.points.clear();
+                    }
+                }
+                Ghost::Zone { cursor: corner, .. }
+                    if self.points.len() < MAX_ZONE_CORNERS && self.points.last().is_none_or(|p| dist(*p, corner) > REPEAT_RADIUS_M) =>
+                {
+                    self.points.push(corner);
+                }
+                _ => {}
+            },
             Tool::Terrain { .. } => {
                 // Geste annulé (clic droit) pendant l'appui : rien à faire.
                 if !self.points.is_empty() {
@@ -793,6 +872,22 @@ pub fn snap(world: &World, p: [f32; 2]) -> [f32; 2] {
         .map(|(_, q)| q)
         .or_else(|| snap_to_road(world, p))
         .unwrap_or(p)
+}
+
+/// Accroche d'un sommet de zone au bord du trottoir : la zone longe la rue
+/// au lieu de mordre dessus. Au milieu de la chaussée, rien (la zone peut
+/// enjamber une rue).
+#[must_use]
+pub fn snap_to_kerb(world: &World, p: [f32; 2]) -> [f32; 2] {
+    let roads = world.roads();
+    let Some((id, t, d)) = roads.nearest_on_road(point(p), Fixed::from_int(40)) else { return p };
+    let Some(seg) = roads.segment(id) else { return p };
+    let (edge, d) = (seg.spec.reach_m().to_f32(), d.to_f32());
+    if d < 0.1 || (d - edge).abs() > KERB_SNAP_M {
+        return p;
+    }
+    let axis = pair(seg.curve.eval(t));
+    [axis[0] + (p[0] - axis[0]) / d * edge, axis[1] + (p[1] - axis[1]) / d * edge]
 }
 
 /// Accroche sur l'axe d'une route proche : la simulation y coupera la route
@@ -1146,13 +1241,68 @@ mod tests {
     }
 
     #[test]
-    fn zoning_and_bulldozing_drag_rectangles() {
+    fn zones_are_drawn_corner_by_corner() {
         let mut w = world();
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Zone(ZoneType::Residential));
-        tool.press(Some([20.0, 20.0]));
-        let commands = tool.release(&w, Some([60.0, 44.0]));
-        assert_eq!(commands, vec![Command::ZoneRect { rect: Rect::new(2, 2, 7, 5), zone: ZoneType::Residential }]);
+        let zone = Tool::Zone { zone: ZoneType::Residential, brush_m: None };
+        tool.set_tool(zone);
+        for at in [[40.0, 40.0], [120.0, 50.0], [110.0, 120.0], [30.0, 100.0]] {
+            tool.press(Some(at));
+            assert!(tool.release(&w, Some(at)).is_empty());
+        }
+        // Le clic droit retire le dernier sommet.
+        assert!(tool.cancel());
+        assert_eq!(tool.step(), 3);
+        assert!(matches!(tool.ghost(&w, Some([44.0, 42.0])), Ghost::Zone { closes: true, plan: Ok(_), .. }));
+        let commands = tool.release(&w, Some([44.0, 42.0]));
+        let [Command::ZoneShape { shape: ZoneShape::Polygon { corners }, zone: ZoneType::Residential }] = commands.as_slice() else { panic!("{commands:?}") };
+        assert_eq!((corners.len(), tool.step()), (3, 0));
+        w.queue(commands[0].clone());
+        w.tick();
+        assert!(w.zoning().count(ZoneType::Residential) > 30);
+        // Double-clic : ferme aussi ; côtés croisés : le tracé reste.
+        for at in [[200.0, 200.0], [240.0, 200.0], [240.0, 240.0]] {
+            tool.release(&w, Some(at));
+        }
+        assert_eq!(tool.release(&w, Some([240.5, 240.5])).len(), 1);
+        for at in [[300.0, 200.0], [340.0, 240.0], [340.0, 200.0], [300.0, 240.0]] {
+            tool.release(&w, Some(at));
+        }
+        assert!(tool.release(&w, Some([300.0, 200.0])).is_empty());
+        assert_eq!(tool.step(), 4);
+        while tool.cancel() {}
+        assert_eq!(tool.tool, Tool::Select);
+    }
+
+    #[test]
+    fn zone_corners_stick_to_the_kerb() {
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: point([20.0, 100.0]), to: point([300.0, 100.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        let edge = RoadSpec::TWO_WAY.reach_m().to_f32();
+        let snapped = snap_to_kerb(&w, [150.0, 100.0 + edge + 2.0]);
+        assert!(dist(snapped, [150.0, 100.0 + edge]) < 0.1, "{snapped:?}");
+        assert_eq!(snap_to_kerb(&w, [150.0, 100.0 + edge + 20.0]), [150.0, 100.0 + edge + 20.0]);
+        assert_eq!(snap_to_kerb(&w, [150.0, 100.2]), [150.0, 100.2]);
+    }
+
+    #[test]
+    fn the_zoning_brush_follows_the_cursor() {
+        let w = world();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Zone { zone: ZoneType::Commercial, brush_m: Some(12) });
+        tool.press(Some([60.0, 60.0]));
+        tool.drag(Some([100.0, 60.0]), 0.02);
+        let commands = tool.release(&w, Some([100.0, 60.0]));
+        let [Command::ZoneShape { shape: ZoneShape::Brush { radius_m: 12, points }, .. }] = commands.as_slice() else { panic!("{commands:?}") };
+        assert!(points.len() > 10);
+        assert!(tool.release(&w, Some([100.0, 60.0])).is_empty(), "sans appui, rien");
+    }
+
+    #[test]
+    fn bulldozing_removes_the_road_under_the_cursor() {
+        let mut w = world();
+        let mut tool = ToolController::default();
         // Démolition d'une route par un simple clic dessus.
         w.queue(Command::BuildRoad { from: point([20.0, 100.0]), to: point([200.0, 100.0]), spec: RoadSpec::TWO_WAY });
         w.tick();

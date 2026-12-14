@@ -73,6 +73,7 @@ event-zone-applied = { $changed ->
     [one] 1 tile zoned as { $zone }
    *[other] { $changed } tiles zoned as { $zone }
 }
+event-zone-shape = { $area } m² zoned as { $zone }
 event-bulldozed = { $removed ->
     [one] 1 building demolished
    *[other] { $removed } buildings demolished

@@ -49,6 +49,7 @@ roundabout_large
 zone_residential
 zone_commercial
 zone_industrial
+polygon
 zone_none
 education
 health

@@ -26,7 +26,9 @@ Deux propriétés sont à garder :
   changent pas.
 - **Une sauvegarde est un scénario et un journal de commandes** rejoué à
   l'identique. Les calculs restent en entiers ou en `Fixed`, et le nouveau
-  comportement n'existe qu'à partir des **règles 26**.
+  comportement n'existe qu'à partir des **règles 26**. Le lot Z1 fait
+  exception : il n'ajoute qu'une commande, que les anciennes parties ne
+  contiennent pas, et sert donc aussi dans les villes existantes.
 
 ## Le zonage libre
 
@@ -40,9 +42,8 @@ plutôt un **masque de cellules de 2 m** (16 par tuile) :
 - le résultat ne dépend que de l'ordre des commandes ;
 - 2 m est plus fin qu'un trottoir : l'escalier ne se voit plus, et le contour
   affiché est lissé ;
-- une carte de 1 024 tuiles fait 4 096 × 4 096 cellules, soit 16 Mo en
-  entier. Seuls les blocs de 64 × 64 cellules qui contiennent une zone sont
-  stockés.
+- une tuile uniforme, le cas presque partout, reste une seule valeur ; seules
+  les tuiles que traverse un bord gardent leurs 16 cellules.
 
 La tuile de 8 m reste la maille de la valeur foncière, de la pollution et de
 la desserte. Sa zone se **déduit** du masque (zone majoritaire, si elle couvre
@@ -54,10 +55,10 @@ au moins un quart de la tuile).
 |---|---|
 | Polygone | Un clic par sommet ; clic sur le premier sommet (ou double-clic) pour fermer |
 | Pinceau | Bouton maintenu, trois rayons |
-| Clic droit, Échap | Retire le dernier sommet, puis repose l'outil |
+| Clic droit, Échap | Retire le dernier sommet ; sans tracé en cours, repose l'outil |
 | Zone « non zonée » | Les mêmes gestes effacent |
 
-Les sommets s'accrochent au bord des trottoirs et aux sommets déjà posés. Le
+Les sommets s'accrochent au bord des trottoirs. Le
 fantôme montre la forme avant de valider. Le geste s'annule (Ctrl+Z).
 
 Une seule commande porte les deux gestes :
@@ -66,7 +67,8 @@ de pinceau. Le nombre de points est borné, comme pour le terrassement.
 `ZoneRect` reste pour les anciennes parties et les scénarios.
 
 Refus : hors du territoire, polygone qui se recoupe ou de moins de 3 sommets.
-Les cellules sous un bâtiment, un service ou une route ne changent pas.
+Les tuiles sous un bâtiment ou un service ne changent pas. Une zone peut
+enjamber une rue : ce sont les parcelles qui l'évitent.
 
 ## Les parcelles
 
@@ -134,7 +136,7 @@ catalogue restent utilisés quand ils tiennent sur la parcelle.
 
 | Lot | Contenu | On valide sur |
 |---|---|---|
-| Z1 | Masque de 2 m, `ZoneShape`, polygone et pinceau, affichage, règles 26 | Une zone tracée le long d'une rue courbe |
+| Z1 | Masque de 2 m, `ZoneShape`, polygone et pinceau, affichage | Une zone tracée le long d'une rue courbe |
 | Z2 | Parcelles variables, parcelles bâties figées, découpage local | Un îlot en biais ; une rue ajoutée dans un quartier bâti |
 | Z3 | Capacité à la surface, équilibrage, scénarios convertis | Population et budget de la démo comparés à la 0.0.7 |
 | B1 | Volumes et toits procéduraux | Captures de quartiers |
@@ -145,6 +147,20 @@ catalogue restent utilisés quand ils tiennent sur la parcelle.
 Entre Z2 et B1, les nouvelles parcelles portent les modèles actuels quand ils
 tiennent, sinon le générateur de secours. Le jeu reste jouable à chaque lot,
 mais son allure sera provisoire : mieux vaut ne publier de version qu'après B1.
+
+## Ce que font les autres : City Masterplan
+
+Regardé le 2026-12-14. Le jeu n'est pas sorti (« Coming soon » sur Steam) :
+ce sont des annonces et des captures, pas des faits vérifiés en jeu.
+
+- **Zonage non carré** annoncé pour la plupart des zones, encore en réglage
+  (FAQ du studio, mai 2026) : même but que le nôtre, remplir les recoins
+  qu'une grille laisse vides. Le geste n'est pas décrit.
+- **Bibliothèque de modèles et génération procédurale** : le même mélange que
+  nos lots B1 à B4.
+- Les captures montrent des immeubles mitoyens et profonds (à viser en Z2),
+  des cours et des puits de lumière sous des toits plats encombrés (B1), des
+  bow-windows, des corniches et des escaliers de secours (B2).
 
 ## Risques
 

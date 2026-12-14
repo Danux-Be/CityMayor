@@ -71,6 +71,9 @@ pub enum Command {
     /// Peint une zone. N'affecte pas les tuiles déjà bâties (dézonifier ou
     /// changer une zone sous un bâtiment impose de le démolir d'abord).
     ZoneRect { rect: Rect, zone: ZoneType },
+    /// Zone une forme libre (polygone ou trait de pinceau), à 2 m près.
+    /// Annulable ; n'affecte pas les tuiles bâties.
+    ZoneShape { shape: crate::zone_shape::ZoneShape, zone: ZoneType },
     /// Démolit les bâtiments du rectangle et remet les tuiles en "non zoné".
     BulldozeRect { rect: Rect },
     /// Construit une route droite entre deux points (mètres, coordonnées
@@ -208,6 +211,8 @@ pub enum CommandError {
     Rail(crate::rail::RailError),
     /// Voie de métro refusée.
     Metro(crate::rail::RailError),
+    /// Forme de zone refusée.
+    Zone(crate::zone_shape::ZoneError),
 }
 
 impl CommandError {
@@ -230,6 +235,7 @@ impl CommandError {
             CommandError::Transit(inner) => inner.message_key(),
             CommandError::Rail(inner) => inner.message_key(),
             CommandError::Metro(inner) => inner.metro_message_key(),
+            CommandError::Zone(inner) => inner.message_key(),
         }
     }
 }
@@ -251,6 +257,7 @@ impl core::fmt::Display for CommandError {
             CommandError::Transit(inner) => write!(f, "transports : {inner:?}"),
             CommandError::Rail(inner) => write!(f, "voie ferrée : {inner:?}"),
             CommandError::Metro(inner) => write!(f, "métro : {inner:?}"),
+            CommandError::Zone(inner) => write!(f, "zonage refusé : {inner:?}"),
         }
     }
 }

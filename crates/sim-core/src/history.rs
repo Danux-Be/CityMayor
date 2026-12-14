@@ -33,6 +33,8 @@ pub enum Change {
     Heights(Vec<HeightChange>),
     /// Peinture du sol.
     Paint(Vec<crate::paint::PaintChange>),
+    /// Zonage en forme libre.
+    Zones(Vec<crate::zone_shape::ZoneChange>),
 }
 
 /// Un geste du joueur.
