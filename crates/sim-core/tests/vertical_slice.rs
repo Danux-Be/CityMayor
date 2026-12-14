@@ -900,3 +900,38 @@ fn power_plants_cost_upkeep_and_old_saves_ignore_power() {
     assert!(old.power().is_none());
     assert!(!old.has_overlay(sim_core::Overlay::Electricity));
 }
+
+#[test]
+fn a_wide_building_is_found_and_bulldozed_from_the_end_of_its_yard() {
+    let mut world = World::new(instant_roads(), 5, Terrain::flat(64, 64));
+    world.queue(Command::BuildRoad { from: p(4, 20), to: p(60, 20), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::ZoneRect { rect: Rect::new(4, 21, 60, 26), zone: ZoneType::Residential });
+    run(&mut world, 2_000);
+    let size = world.config().tile_size_m;
+    let tile_at = |q: Point| ((q.x.floor_to_int() / size) as u32, (q.y.floor_to_int() / size) as u32);
+    // Une parcelle large, et le milieu d'une case de son fond, loin de sa
+    // tuile porteuse.
+    let (lot, end) = world
+        .lots()
+        .iter()
+        .filter(|l| l.cells >= 3 && world.buildings().at(l.tile).is_some())
+        .find_map(|l| {
+            let plot = l.plot();
+            let end = plot.at(plot.half_width - Fixed::from_int(2), Fixed::from_int(2) - plot.half_depth);
+            let (x, y) = tile_at(end);
+            (world.zoning().grid().tile_at(x, y) != Some(l.tile)).then_some((*l, end))
+        })
+        .expect("un bâtiment large");
+    assert_eq!(world.building_tile_at(end), Some(lot.tile));
+    let (x, y) = tile_at(end);
+    let rect = Rect::new(x, y, x, y);
+    let id = world.buildings().at(lot.tile).unwrap();
+    let doomed = world.parcels_under(rect);
+    assert!(doomed.iter().any(|(b, _)| *b == id), "le fantôme le montre");
+    let before = world.snapshot().buildings;
+    world.queue(Command::BulldozeRect { rect });
+    world.tick();
+    assert!(world.buildings().at(lot.tile).is_none(), "démoli");
+    assert!(world.snapshot().buildings < before);
+    assert!(doomed.iter().all(|(b, _)| world.buildings().get(*b).is_none()), "tout ce qui était montré est tombé");
+}
