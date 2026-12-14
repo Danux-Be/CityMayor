@@ -602,16 +602,32 @@ impl RoadNetwork {
         let steps_new = curve.suggested_steps().max(1);
         let mut new_pts = Vec::new();
         curve.sample_into(steps_new, &mut new_pts);
+        // Rejet rapide : seules les cordes dont le rectangle touche celui de la
+        // route (avec une marge pour les arrondis) peuvent la croiser.
+        let margin = Fixed::ONE;
+        let boxes: Vec<_> = new_pts.windows(2).map(|v| (v[0].x.min(v[1].x), v[0].y.min(v[1].y), v[0].x.max(v[1].x), v[0].y.max(v[1].y))).collect();
+        let mut close = Vec::new();
         let mut out = Vec::new();
         let mut samples = Vec::new();
         for (id, seg) in self.segments() {
             if ignore.contains(&seg.a) || ignore.contains(&seg.b) || self.is_ring_segment(id) {
                 continue;
             }
+            let (x0, y0, x1, y1) = seg.curve.control_bounds();
+            let (x0, y0, x1, y1) = (x0 - margin, y0 - margin, x1 + margin, y1 + margin);
+            close.clear();
+            close.extend((0..boxes.len()).filter(|j| {
+                let b = boxes[*j];
+                b.0 <= x1 && b.2 >= x0 && b.1 <= y1 && b.3 >= y0
+            }));
+            if close.is_empty() {
+                continue;
+            }
             let steps = seg.curve.suggested_steps().max(1);
             seg.curve.sample_into(steps, &mut samples);
             'chords: for (k, w) in samples.windows(2).enumerate() {
-                for (j, v) in new_pts.windows(2).enumerate() {
+                for &j in &close {
+                    let v = &new_pts[j..=j + 1];
                     if let Some((ts, tn)) = chord_intersection(w[0], w[1], v[0], v[1]) {
                         let t_seg = Fixed::from_raw((i64::from(k as u32) * crate::fixed::ONE_RAW + ts.raw()) / i64::from(steps));
                         let t_new = Fixed::from_raw((i64::from(j as u32) * crate::fixed::ONE_RAW + tn.raw()) / i64::from(steps_new));

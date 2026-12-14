@@ -240,11 +240,7 @@ impl World {
                 x >= bounds[0] * size - margin && y >= bounds[1] * size - margin && x <= (bounds[2] + 1) * size + margin && y <= (bounds[3] + 1) * size + margin
             };
             // La courbe tient dans le rectangle de ses points de contrôle.
-            let hull = [seg.curve.p0, seg.curve.c0, seg.curve.c1, seg.curve.p1];
-            let span = |k: fn(&Point) -> Fixed| {
-                hull.iter().map(k).fold((Fixed::from_int(i32::MAX / 2), Fixed::from_int(i32::MIN / 2)), |(lo, hi), v| (lo.min(v), hi.max(v)))
-            };
-            let ((x0, x1), (y0, y1)) = (span(|p| p.x), span(|p| p.y));
+            let (x0, y0, x1, y1) = seg.curve.control_bounds();
             let apart = |lo: Fixed, hi: Fixed, b0: i32, b1: i32| hi.floor_to_int() < b0 * size - margin || lo.floor_to_int() > (b1 + 1) * size + margin;
             if apart(x0, x1, bounds[0], bounds[2]) || apart(y0, y1, bounds[1], bounds[3]) {
                 continue;
