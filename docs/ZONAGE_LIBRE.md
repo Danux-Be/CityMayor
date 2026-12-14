@@ -119,7 +119,28 @@ fantôme montre ce qui tombera.
 
 La capacité d'un bâtiment suit son nombre de **cases de façade** : trois cases
 logent autant que trois petits bâtiments, soit la même population par mètre de
-rue qu'avant. Le lot Z3 vérifie l'équilibre (budget, paliers, pollution).
+rue qu'avant.
+
+### Équilibre (lot Z3)
+
+La démo, une fois remplie (12 000 ticks), avec les règles de la 0.0.7 puis
+avec les parcelles variables :
+
+| | Règles 25 (0.0.7) | Règles 26 | Écart |
+|---|---|---|---|
+| Bâtiments | 1 357 | 916 | −32 % |
+| Habitants | 30 379 | 30 756 | +1 % |
+| Emplois | 8 800 | 8 844 | +1 % |
+| Impôts (par mois) | 295 832 $ | 299 112 $ | +1 % |
+| Tuiles polluées (air > 30 %) | 3 392 | 3 392 | 0 % |
+| Bruit moyen sur les logements | 5,1 % | 4,9 % | stable |
+| Risque total d'incendie | 16 904 | 13 876 | −18 % |
+
+Aucun réglage n'a été changé. La ville se remplit un peu plus vite (+21 %
+d'habitants à 3 000 ticks), puis rejoint le même palier. Il y a moins de
+départs de feu, mais chacun touche un bâtiment plus grand.
+`wider_parcels_keep_the_city_balanced` surveille population, emplois et impôts
+à 5 % près.
 
 ## Les bâtiments procéduraux
 

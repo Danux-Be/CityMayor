@@ -2025,3 +2025,27 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod balance_tests {
+    /// Les parcelles variables (règles 26) ne changent pas l'équilibre d'une
+    /// ville remplie : moins de bâtiments, autant d'habitants et d'impôts.
+    #[test]
+    fn wider_parcels_keep_the_city_balanced() {
+        let grown = |rules: u32| {
+            let mut w = super::demo_city_with_rules(rules);
+            w.set_rules(rules);
+            for _ in 0..6_000 {
+                w.tick();
+            }
+            let (s, b) = (w.snapshot(), w.budget_estimate());
+            (s.buildings, [i64::from(s.population), i64::from(s.jobs), b.residential_tax_cents + b.business_tax_cents])
+        };
+        let (many, before) = grown(sim_core::PARCEL_RULES - 1);
+        let (fewer, after) = grown(sim_core::PARCEL_RULES);
+        assert!(fewer * 5 < many * 4, "{fewer} bâtiments contre {many}");
+        for (a, b) in after.iter().zip(&before) {
+            assert!((a - b).abs() * 20 <= *b, "plus de 5 % d'écart : {after:?} contre {before:?}");
+        }
+    }
+}
