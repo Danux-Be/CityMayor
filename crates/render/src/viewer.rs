@@ -3679,6 +3679,31 @@ impl Tour {
                 views.push((format!("angle-{k:02}"), Vec3::new(x, nature::ground_altitude_m(world, x, z) + 5.0, z), out[0].atan2(out[1]), 0.2, 26.0));
             }
         }
+        // `CITYMAYOR_SHAPES` : deux immeubles procéduraux par forme, vus de la
+        // rue (`forme-l-0-rue`) puis de la cour (`forme-l-0-cour`).
+        if std::env::var_os("CITYMAYOR_SHAPES").is_some() {
+            let roads = urban::RoadIndex::new(&scene::roads(world));
+            let mut seen: std::collections::HashMap<crate::massing::Shape, u32> = std::collections::HashMap::new();
+            views.clear();
+            for (_, b) in world.buildings().iter().filter(|(_, b)| b.complete) {
+                let Some(site) = urban::site_for(world, &roads, b.tile) else { continue };
+                let Some(massing) = crate::massing::Massing::of(&site.lot, site.kind, site.capacity) else { continue };
+                let count = seen.entry(massing.shape).or_default();
+                if *count >= 2 {
+                    continue;
+                }
+                let name = format!("forme-{:?}-{count}", massing.shape).to_lowercase();
+                *count += 1;
+                let lot = &site.lot;
+                let yaw = lot.front[0].atan2(lot.front[1]);
+                let at = |f: f32, up: f32| {
+                    let [x, z] = lot.at(0.0, f);
+                    Vec3::new(x, nature::ground_altitude_m(world, x, z) + up, z)
+                };
+                views.push((format!("{name}-rue"), at(lot.ahead, 7.0), yaw + 0.5, 0.15, 30.0));
+                views.push((format!("{name}-cour"), at(0.0, 4.0), yaw + std::f32::consts::PI + 0.45, 0.75, 55.0));
+            }
+        }
         // Une vue par service déjà posé (`CITYMAYOR_SERVICES=1`), et rien d'autre.
         if std::env::var_os("CITYMAYOR_SERVICES").is_some() {
             for s in world.services() {

@@ -124,7 +124,7 @@ const HOMES: [&[Skin]; 3] = [
         skin(Layer::Ashlar, Layer::Plaster, STONE_TINT),
         skin(Layer::Villa, Layer::Plaster, STONE_TINT),
         skin(Layer::Ashlar, Layer::Plaster, STONE_TINT),
-        modern(Layer::Modern, Layer::Cedar, [0.8, 0.76, 0.7]),
+        modern(Layer::Modern, Layer::Cedar, [0.52, 0.5, 0.48]),
     ],
 ];
 
@@ -308,7 +308,13 @@ impl Massing {
     /// Dessine l'immeuble et sa parcelle.
     pub(crate) fn push(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
         let floor = self.floor(world, lot);
-        parcel_ground(world, mesh, lot, -lot.back, lot.ahead, self.yard.0, self.yard.1);
+        // Au loin, rien ne se voit sous un corps qui va d'un mitoyen à l'autre.
+        let body = self.blocks[0].fp;
+        let hidden = lot.far && body.width() >= lot.half_width * 2.0;
+        let front = if hidden { body.f0 } else { lot.ahead };
+        if front + lot.back > 0.05 {
+            parcel_ground(world, mesh, lot, -lot.back, front, self.yard.0, self.yard.1);
+        }
         for b in self.blocks.iter().filter(|b| b.y0 <= 0.0) {
             plinth(world, mesh, lot, &b.fp, floor);
         }
@@ -325,9 +331,18 @@ impl Massing {
         }
     }
 
+    /// Ardoise sombre et bleutée, zinc clair, tuiles à la teinte de l'immeuble.
+    fn cover_tint(&self, layer: Layer) -> [f32; 3] {
+        match layer {
+            Layer::Slate => [0.5, 0.54, 0.62],
+            Layer::Zinc => [0.86, 0.9, 0.96],
+            _ => self.roof_tint,
+        }
+    }
+
     /// Le mur en `r` est-il sur la limite de parcelle (mitoyen, aveugle) ?
     fn party(lot: &Lot, r: f32) -> bool {
-        r.abs() > lot.half_width - 0.3
+        r.abs() > lot.half_width - 0.3 && lot.party[usize::from(r > 0.0)]
     }
 
     /// Murs d'un bloc, sans ce que cachent les blocs voisins.
@@ -380,7 +395,15 @@ impl Massing {
             let top = y1.min(SHOP_FLOOR_M);
             match self.shop.filter(|_| street) {
                 Some(layer) => fitted_wall(mesh, p, q, floor + y0, floor + top, floor, layer, WHITE, out),
-                None => mesh.wall(p, q, floor + y0, floor + top, floor, self.skin.blind, self.skin.blind_tint, out),
+                None => {
+                    // Côté cour : un étage de fenêtres, puis un bandeau plein
+                    // (le rez-de-chaussée commercial est plus haut).
+                    let windows = if blind || y0 > 0.1 || length < bay_m(self.skin.facade) * 0.55 { y0 } else { FLOOR_M.min(top) };
+                    if windows > y0 {
+                        fitted_wall(mesh, p, q, floor + y0, floor + windows, floor, self.skin.facade, self.skin.tint, out);
+                    }
+                    mesh.wall(p, q, floor + windows, floor + top, floor, self.skin.blind, self.skin.blind_tint, out);
+                }
             }
             from = top;
         }
@@ -417,7 +440,7 @@ impl Massing {
                 let (mid, ridge, over) = ((t0 + t1) * 0.5, eave + half * slope, 0.35);
                 let profile = [(t0 - over, eave - over * slope), (mid, ridge), (t1 + over, eave - over * slope)];
                 let range = if along { (fp.r0 - if ends[0] { 0.0 } else { 0.3 }, fp.r1 + if ends[1] { 0.0 } else { 0.3 }) } else { (fp.f0 - 0.3, fp.f1 + 1.0) };
-                extrude(mesh, lot, along, range, &profile, &[layer; 2], self.roof_tint);
+                extrude(mesh, lot, along, range, &profile, &[layer; 2], self.cover_tint(layer));
                 let walls = if along { (fp.r0, fp.r1) } else { (fp.f0, fp.f1) };
                 cap(mesh, lot, along, walls, &[(t0, eave), (mid, ridge), (t1, eave)], &caps);
                 if along && !lot.far {
@@ -429,7 +452,7 @@ impl Massing {
                 let inset = 0.85f32.min(fp.depth() * 0.2);
                 let mid = (fp.f0 + fp.f1) * 0.5;
                 let profile = [(fp.f0, eave), (fp.f0 + inset, eave + lower), (mid, eave + top), (fp.f1 - inset, eave + lower), (fp.f1, eave)];
-                extrude(mesh, lot, true, (fp.r0, fp.r1), &profile, &[layer, Layer::Zinc, Layer::Zinc, layer], self.roof_tint);
+                extrude(mesh, lot, true, (fp.r0, fp.r1), &profile, &[layer, Layer::Zinc, Layer::Zinc, layer], self.cover_tint(layer));
                 cap(mesh, lot, true, (fp.r0, fp.r1), &profile, &caps);
                 if !lot.far {
                     for (edge, sign) in [(fp.f1, 1.0), (fp.f0, -1.0)] {
@@ -447,7 +470,7 @@ impl Massing {
                 } else {
                     ([(fp.r0, eave + rise), (fp.r1 + over, eave - over * slope)], [(fp.r0, eave), (fp.r0, eave + rise), (fp.r1, eave)])
                 };
-                extrude(mesh, lot, false, (fp.f0, fp.f1), &profile, &[layer], self.roof_tint);
+                extrude(mesh, lot, false, (fp.f0, fp.f1), &profile, &[layer], self.cover_tint(layer));
                 cap(mesh, lot, false, (fp.f0, fp.f1), &wall, &caps);
                 // Le mitoyen monte jusqu'au haut du pan.
                 let r = if high > 0.0 { fp.r1 } else { fp.r0 };
@@ -522,7 +545,7 @@ impl Massing {
     fn yard_walls(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
         let w = lot.half_width;
         let back = -lot.back + 0.1;
-        let free = |r: f32, f: f32| !self.blocks.iter().any(|b| r > b.fp.r0 - 0.3 && r < b.fp.r1 + 0.3 && f > b.fp.f0 - 0.1 && f < b.fp.f1 + 0.1);
+        let free = |r: f32, f: f32| !self.blocks.iter().any(|b| r > b.fp.r0 - 0.3 && r < b.fp.r1 + 0.3 && f > b.fp.f0 - 0.5 && f < b.fp.f1 + 0.1);
         let start = self.blocks[0].fp.f0;
         let mut piece = |fp: Footprint| {
             let mid = [(fp.r0 + fp.r1) * 0.5, (fp.f0 + fp.f1) * 0.5];
@@ -696,5 +719,90 @@ fn rooftop(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, top: f32, modern: bo
                 extrude(mesh, lot, true, (row.r0, row.r1), &[(row.f0 - 0.01, top), (row.f0, top + 0.9)], &[Layer::Concrete], [0.6, 0.6, 0.62]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::scene;
+    use crate::urban::{RoadIndex, site_for};
+
+    fn parcel(cells: u32, depth: f32, wealth: u8, tile: u32) -> Lot {
+        Lot {
+            tile: sim_core::TileId::new(tile),
+            center: [100.0, 100.0],
+            front: [0.0, 1.0],
+            right: [1.0, 0.0],
+            back: depth - 4.0,
+            ahead: 4.0,
+            half_width: cells as f32 * 4.0 - 0.15,
+            wealth,
+            far: false,
+            cells,
+            rows: 0,
+            corner: 0.0,
+            street: u64::from(tile / 6),
+            party: [tile % 3 != 0, tile % 5 != 0],
+        }
+    }
+
+    #[test]
+    fn every_shape_fits_its_parcel() {
+        let world = scene::blank_map();
+        let mut shapes: HashMap<Shape, u32> = HashMap::new();
+        for tile in 0..600u32 {
+            let lot = parcel(tile % 4 + 1, 8.0 + (tile / 4 % 13) as f32 * 2.0, (tile % 3) as u8, tile);
+            for (kind, capacity) in [(BuildingKind::Household, 32), (BuildingKind::Household, 48), (BuildingKind::Shop, 16), (BuildingKind::Shop, 30)] {
+                let Some(m) = Massing::of(&lot, kind, capacity) else { continue };
+                *shapes.entry(m.shape).or_default() += 1;
+                for (i, b) in m.blocks.iter().enumerate() {
+                    assert!(b.fp.width() > 1.5 && b.fp.depth() > 1.5 && b.y1 > b.y0 + 2.0, "{:?} : {b:?}", m.shape);
+                    let inside = b.fp.r0 >= -lot.half_width - 0.2 && b.fp.r1 <= lot.half_width + 0.2 && b.fp.f0 >= -lot.back && b.fp.f1 <= lot.ahead;
+                    assert!(inside, "{:?} déborde : {b:?} sur {lot:?}", m.shape);
+                    // Deux volumes au sol ne se traversent pas.
+                    for o in m.blocks[..i].iter().filter(|o| o.y0 < b.y1 && b.y0 < o.y1) {
+                        let apart = b.fp.r0 >= o.fp.r1 - 0.01 || o.fp.r0 >= b.fp.r1 - 0.01 || b.fp.f0 >= o.fp.f1 - 0.01 || o.fp.f0 >= b.fp.f1 - 0.01;
+                        assert!(apart, "{:?} : {b:?} traverse {o:?}", m.shape);
+                    }
+                }
+                let mut mesh = UrbanMesh::default();
+                m.push(&world, &mut mesh, &lot);
+                assert!(mesh.is_sane() && mesh.vertex_count() < 6_000, "{:?} : {} sommets", m.shape, mesh.vertex_count());
+                let mut far = UrbanMesh::default();
+                m.push(&world, &mut far, &Lot { far: true, ..lot });
+                assert!(far.vertex_count() < 260 + 60 * lot.cells as usize, "{:?} au loin : {} sommets", m.shape, far.vertex_count());
+            }
+        }
+        eprintln!("{shapes:?}");
+        for shape in [Shape::Bar, Shape::L, Shape::T, Shape::U, Shape::Court, Shape::Podium, Shape::Slab] {
+            assert!(shapes.get(&shape).is_some_and(|n| *n > 10), "{shape:?} trop rare : {shapes:?}");
+        }
+    }
+
+    #[test]
+    fn the_demo_city_is_mostly_procedural() {
+        let mut world = scene::demo_city();
+        for _ in 0..3_000 {
+            world.tick();
+        }
+        let roads = RoadIndex::new(&scene::roads(&world));
+        let (mut built, mut catalog) = (0, 0);
+        let mut shapes: HashMap<Shape, u32> = HashMap::new();
+        for (_, b) in world.buildings().iter() {
+            let Some(site) = site_for(&world, &roads, b.tile).filter(|s| s.lot.rows == 0 && b.kind != BuildingKind::Factory) else { continue };
+            match Massing::of(&site.lot, site.kind, site.capacity) {
+                Some(m) => {
+                    built += 1;
+                    *shapes.entry(m.shape).or_default() += 1;
+                }
+                None => catalog += 1,
+            }
+        }
+        eprintln!("{built} procéduraux, {catalog} du catalogue, {shapes:?}");
+        assert!(built > catalog, "{built} contre {catalog}");
+        assert!(shapes.len() >= 5, "{shapes:?}");
     }
 }

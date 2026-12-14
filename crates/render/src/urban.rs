@@ -616,6 +616,8 @@ pub struct Lot {
     pub corner: f32,
     /// Graine commune à un tronçon de rue : son caractère.
     pub street: u64,
+    /// Une parcelle voisine touche-t-elle le côté gauche, le côté droit ?
+    pub party: [bool; 2],
 }
 
 impl Lot {
@@ -638,6 +640,28 @@ impl Lot {
         let f = dx * self.front[0] + dz * self.front[1];
         r.abs() <= self.half_width && (-self.back..=self.ahead).contains(&f)
     }
+}
+
+/// Une autre parcelle touche-t-elle la façade à gauche, à droite ? Avant les
+/// parcelles variables, on le suppose.
+fn neighbours(world: &World, lot: &sim_core::Lot) -> [bool; 2] {
+    if !lot.is_parcel() {
+        return [true; 2];
+    }
+    let m = sim_core::Fixed::from_int;
+    let plot = lot.plot();
+    let grid = world.zoning().grid();
+    let size = world.config().tile_size_m;
+    [-1, 1].map(|side| {
+        // Un mètre et demi à côté, à mi-profondeur du rang de façade.
+        let out = (plot.half_width + m(3).mul(sim_core::Fixed::HALF)).mul(m(side));
+        let p = plot.at(out, plot.half_depth - lot.depth.mul(sim_core::Fixed::HALF));
+        let (x, y) = (p.x.floor_to_int().div_euclid(size), p.y.floor_to_int().div_euclid(size));
+        (-2..=2).flat_map(|dy| (-2..=2).map(move |dx| (x + dx, y + dy))).any(|(x, y)| {
+            let tile = u32::try_from(x).ok().zip(u32::try_from(y).ok()).and_then(|(x, y)| grid.tile_at(x, y));
+            tile.and_then(|t| world.lots().at(t)).is_some_and(|o| o.tile != lot.tile && o.plot().contains(p, sim_core::Fixed::ZERO))
+        })
+    })
 }
 
 /// Rangs de tuiles zonées qu'une parcelle peut annexer derrière elle.
@@ -686,7 +710,11 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
             back += size;
             let _ = k;
         }
-        return fit_lot(world, roads, tile, center, front, half_w, back, half_d).map(|l| Lot { cells: u32::from(lot.cells), ..l });
+        return fit_lot(world, roads, tile, center, front, half_w, back, half_d).map(|l| Lot {
+            cells: u32::from(lot.cells),
+            party: neighbours(world, lot),
+            ..l
+        });
     }
     let grid = world.zoning().grid();
     let (x, y) = grid.xy(tile)?;
@@ -784,6 +812,7 @@ fn fit_lot(world: &World, roads: &RoadIndex, tile: TileId, center: [f32; 2], fro
         cells: 1,
         rows: 0,
         corner: 0.0,
+        party: [true; 2],
         street: street_seed(world, tile),
     })
 }
@@ -1052,6 +1081,11 @@ pub(crate) fn flat_roof(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, top: f3
     let inner_fp = Footprint { r0: fp.r0 + inset, r1: fp.r1 - inset, f0: fp.f0 + inset, f1: fp.f1 - inset };
     let inner = inner_fp.corners(lot);
     let up = [0.0, 1.0, 0.0];
+    if lot.far && dice.is_none() {
+        // Au loin, le creux derrière l'acrotère ne se voit pas.
+        cuboid(mesh, lot, fp, top, top + parapet, Layer::Concrete, Layer::FlatRoof, WHITE);
+        return;
+    }
     let slab: Vec<[f32; 3]> = inner.iter().map(|p| [p[0], top, p[1]]).collect();
     mesh.surface(&slab, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::FlatRoof, WHITE, up);
     let c = fp.center(lot);
@@ -1945,6 +1979,7 @@ pub fn service_lot(plot: &sim_core::Plot, far: bool) -> Lot {
         cells: ((half_width * 2.0 / crate::catalog::CELL_M).round() as u32).max(1),
         rows: 0,
         corner: 0.0,
+        party: [true; 2],
         street: 0,
     }
 }

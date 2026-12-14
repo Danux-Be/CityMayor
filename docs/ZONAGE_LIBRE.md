@@ -157,6 +157,23 @@ Le chantier et la version lointaine viennent de la même recette : les étages
 montent un par un, et au loin il ne reste que les volumes. Les modèles du
 catalogue restent utilisés quand ils tiennent sur la parcelle.
 
+### Ce que fait B1 (`crates/render/src/massing.rs`)
+
+- **Style européen mitoyen** : façade au trottoir, pignons aveugles contre les
+  voisins (avec fenêtres quand le terrain d'à côté est libre), cour ou jardin
+  derrière.
+- **Sept formes**, selon la largeur et la profondeur : barre, L, T, U, cour
+  fermée, socle avec tour (bureaux), barre isolée dans son jardin. Les ailes
+  sont plus basses que le corps sur rue.
+- **Toits** : deux pans en tuile ou en ardoise, mansarde à lucarnes, un pan sur
+  les ailes, toit plat avec attique, édicule, climatiseurs et panneaux.
+- **Fenêtres entières** : la texture s'ajuste à un nombre entier de travées.
+- **Au catalogue** : pavillons, petits commerces, usines, angles de rue, et un
+  immeuble sur cinq là où un modèle tient.
+
+`CITYMAYOR_TOUR=1 CITYMAYOR_CORNERS=1 CITYMAYOR_SHAPES=1` photographie deux
+immeubles par forme, côté rue et côté cour.
+
 ## Lots
 
 | Lot | Contenu | On valide sur |
@@ -164,7 +181,7 @@ catalogue restent utilisés quand ils tiennent sur la parcelle.
 | Z1 | Masque de 2 m, `ZoneShape`, polygone et pinceau, affichage | Une zone tracée le long d'une rue courbe |
 | Z2 | Parcelles variables, parcelles bâties figées, capacité par case | Un îlot en biais ; une rue ajoutée dans un quartier bâti |
 | Z3 | Équilibrage, scénarios convertis | Population et budget de la démo comparés à la 0.0.7 |
-| B1 | Volumes et toits procéduraux | Captures de quartiers |
+| B1 (fait) | Volumes et toits procéduraux | Captures de quartiers |
 | B2 | Façades et kit de pièces Blender | Captures de près |
 | B3 | Styles de quartier, chantiers, montée de niveau | Une ville qui grandit |
 | B4 | Mélange avec le catalogue, performances | Images par seconde, pose d'une route |
