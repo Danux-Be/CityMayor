@@ -278,10 +278,6 @@ pub struct Plot {
 }
 
 impl Plot {
-    fn of_lot(lot: &Lot) -> Self {
-        Self { center: lot.center, front: lot.front, half_width: lot.width.mul(Fixed::HALF), half_depth: lot.depth.mul(Fixed::HALF) }
-    }
-
     #[must_use]
     pub fn right(&self) -> Point {
         Point::new(-self.front.y, self.front.x)
@@ -390,7 +386,7 @@ impl World {
 
     /// Cette parcelle à bâtir mord-elle sur un service ?
     pub(crate) fn lot_under_service(&self, lot: &Lot) -> bool {
-        let plot = Plot::of_lot(lot);
+        let plot = lot.plot();
         self.services().iter().any(|s| s.plot.overlaps(&plot))
     }
 
@@ -486,7 +482,7 @@ impl World {
         }
         let half_tile = Fixed::from_ratio(size, 2);
         let taken = |tile: TileId| match self.lots().at(tile) {
-            Some(lot) => Plot::of_lot(lot).overlaps(&plot),
+            Some(lot) => lot.plot().overlaps(&plot),
             // Bâtiment sans parcelle (route disparue) : sa tuile.
             None => heights
                 .xy(tile)
@@ -691,7 +687,7 @@ mod tests {
         assert!(w.buildings().live_count() > 5, "{} bâtiments", w.buildings().live_count());
         let plot = w.services()[0].plot;
         for (_, b) in w.buildings().iter() {
-            assert!(!Plot::of_lot(w.lots().at(b.tile).unwrap()).overlaps(&plot));
+            assert!(!w.lots().at(b.tile).unwrap().plot().overlaps(&plot));
         }
         for tile in w.tiles_near(&plot, Fixed::ZERO) {
             assert_eq!(w.zoning().get(tile), Some(ZoneType::Unzoned));

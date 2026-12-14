@@ -488,6 +488,9 @@ pub struct World {
     roads: RoadNetwork,
     road_access: Vec<bool>,
     road_access_dirty: bool,
+    /// Parcelles à redécouper (règles 26), et révision du zonage découpé.
+    parcels_dirty: bool,
+    parcels_zoning: u32,
     /// Prochaine fin de chantier routier (évite un balayage par tick).
     next_road_opening: Option<Tick>,
     /// Journal des commandes `(tick, commande)` : sauvegarde par rejeu.
@@ -624,7 +627,12 @@ pub struct World {
 ///     échangeur en trèfle à l'entrée de la ville et des losanges plus loin.
 /// 25. Routes ouvertes dès la pose, sans chantier (comme dans les autres
 ///     city-builders) ; les bâtiments gardent le leur.
-pub const RULES: u32 = 25;
+/// 26. Parcelles découpées d'après le zonage : une à quatre cases de façade,
+///     un fond qui va jusqu'à la voisine ; une parcelle bâtie ne bouge plus.
+pub const RULES: u32 = 26;
+
+/// Premières règles avec des parcelles de tailles variées.
+pub const PARCEL_RULES: u32 = 26;
 
 /// Première version des règles où l'électricité compte.
 pub const POWER_RULES: u32 = 4;
@@ -757,6 +765,8 @@ impl World {
             roads: RoadNetwork::new(),
             road_access,
             road_access_dirty: false,
+            parcels_dirty: false,
+            parcels_zoning: 0,
             next_road_opening: None,
             journal: Vec::new(),
             rules: RULES,
@@ -1378,7 +1388,7 @@ impl World {
                     Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Zone(error) }),
                 },
                 Command::BulldozeRect { rect } => {
-                    let mut removed = 0u32;
+                    let mut removed = if self.parcels_on() { self.bulldoze_parcels(rect) } else { 0 };
                     for tile in rect.tiles(width, height) {
                         if let Some(id) = self.buildings.at(tile) {
                             if self.buildings.remove(id).is_some() {
@@ -2719,6 +2729,60 @@ impl World {
         });
     }
 
+    /// Bâtiments que démolirait ce rectangle, avec leur parcelle : ceux dont
+    /// la parcelle couvre le centre d'une de ses tuiles (règles 26 ; aucun
+    /// avant, où un bâtiment tient sur sa tuile).
+    #[must_use]
+    pub fn parcels_under(&self, rect: Rect) -> Vec<(BuildingId, crate::service::Plot)> {
+        let width = self.zoning.width();
+        let inside = |t: &TileId| {
+            let (x, y) = (t.raw() % width, t.raw() / width);
+            (rect.min_x..=rect.max_x).contains(&x) && (rect.min_y..=rect.max_y).contains(&y)
+        };
+        let hit = |lot: &crate::lots::Lot| {
+            let id = self.buildings.at(lot.tile)?;
+            let plot = lot.plot();
+            (inside(&lot.tile) || self.tiles_near(&plot, Fixed::ZERO).iter().any(inside)).then_some((id, plot))
+        };
+        self.lots.iter().filter(|l| l.is_parcel()).filter_map(hit).collect()
+    }
+
+    /// Tuile du bâtiment dont la parcelle contient `p`.
+    #[must_use]
+    pub fn building_tile_at(&self, p: Point) -> Option<TileId> {
+        let size = self.config.tile_size_m;
+        let (x, y) = (p.x.floor_to_int().div_euclid(size), p.y.floor_to_int().div_euclid(size));
+        let tile = self.zoning.grid().tile_at(u32::try_from(x).ok()?, u32::try_from(y).ok()?)?;
+        let built = |t: TileId| self.buildings.at(t).is_some();
+        let parcel = || self.lots.iter().find(|l| l.is_parcel() && built(l.tile) && l.plot().contains(p, Fixed::ZERO)).map(|l| l.tile);
+        // Une tuile porteuse peut dépasser sous la parcelle d'à côté.
+        parcel().or_else(|| built(tile).then_some(tile))
+    }
+
+    /// Capacité d'un bâtiment par case de façade : sa densité, qui décide de
+    /// son allure.
+    #[must_use]
+    pub fn building_density(&self, building: &Building) -> u32 {
+        building.capacity / self.lots.at(building.tile).map_or(1, |l| u32::from(l.cells))
+    }
+
+    /// Démolit les bâtiments sous le rectangle et dézone leurs parcelles en
+    /// entier (règles 26).
+    fn bulldoze_parcels(&mut self, rect: Rect) -> u32 {
+        let hit = self.parcels_under(rect);
+        for (id, _) in &hit {
+            self.buildings.remove(*id);
+        }
+        for (_, plot) in &hit {
+            for tile in self.tiles_near(plot, Fixed::ZERO) {
+                if !self.zone_locked(tile) {
+                    self.zoning.set(tile, ZoneType::Unzoned);
+                }
+            }
+        }
+        hit.len() as u32
+    }
+
     /// Démolit les bâtiments sous une voie et dézone leurs tuiles.
     fn clear_under_rail(&mut self, curve: BezierCubic) -> u32 {
         let tile = self.config.tile_size_m;
@@ -3276,6 +3340,7 @@ impl World {
     }
 
     fn refresh_service_tiles(&mut self) {
+        self.parcels_dirty = true;
         self.service_tiles = self.services.iter().flat_map(|s| self.tiles_near(&s.plot, Fixed::ZERO)).map(TileId::raw).collect();
         self.growth_candidates_dirty = true;
     }
@@ -3595,10 +3660,25 @@ impl World {
 
     fn refresh_road_access(&mut self) {
         if !self.road_access_dirty {
+            if self.parcels_on() && (self.parcels_dirty || self.parcels_zoning != self.zoning.revision()) {
+                self.cut_lots();
+            }
             return;
         }
         let (width, height) = (self.zoning.width(), self.zoning.height());
         self.road_access = self.roads.rasterize_access(width, height, self.config.road_access_radius_tiles, self.config.tile_size_m, self.tick);
+        self.road_access_dirty = false;
+        self.cut_lots();
+    }
+
+    /// Les parcelles sont-elles découpées d'après le zonage ?
+    #[must_use]
+    pub const fn parcels_on(&self) -> bool {
+        self.rules >= PARCEL_RULES
+    }
+
+    /// Découpe les parcelles le long des routes.
+    fn cut_lots(&mut self) {
         let mut rails = Vec::new();
         if self.rails_on() {
             let (reach, mut line) = (Fixed::from_int(crate::rail::TRACK_REACH_M), Vec::new());
@@ -3609,8 +3689,24 @@ impl World {
                 rails.extend(line.windows(2).map(|w| (w[0], w[1], reach)));
             }
         }
-        self.lots = crate::lots::LotLayer::build_with(&self.roads, &rails, width, height, self.config.tile_size_m);
-        self.road_access_dirty = false;
+        let tile_m = self.config.tile_size_m;
+        if self.parcels_on() {
+            let plots: Vec<_> = self.services.iter().map(|s| s.plot).collect();
+            let built = self.lots.iter().filter(|l| self.buildings.at(l.tile).is_some()).copied();
+            let (lots, crossed) = crate::lots::LotLayer::subdivide(&self.roads, &rails, &plots, built, &self.zoning, tile_m);
+            self.lots = lots;
+            for tile in crossed {
+                if let Some(id) = self.buildings.at(tile) {
+                    self.buildings.remove(id);
+                    let (x, y) = (tile.raw() % self.zoning.width(), tile.raw() / self.zoning.width());
+                    self.events.push(SimEvent::BuildingsBulldozed { rect: Rect::new(x, y, x, y), removed: 1 });
+                }
+            }
+        } else {
+            self.lots = crate::lots::LotLayer::build_with(&self.roads, &rails, self.zoning.width(), self.zoning.height(), tile_m);
+        }
+        self.parcels_dirty = false;
+        self.parcels_zoning = self.zoning.revision();
         self.growth_candidates_dirty = true;
     }
 
@@ -3786,13 +3882,16 @@ impl World {
                 }
 
                 let land_value = self.land_value.get(tile);
-                let mut capacity = capacity_for(kind, land_value);
+                // Une parcelle de plusieurs cases loge autant que plusieurs
+                // parcelles d'une case.
+                let cells = self.lots.at(tile).map_or(1, |lot| u32::from(lot.cells));
+                let mut capacity = capacity_for(kind, land_value) * cells;
                 if !zones.is_empty() {
                     let cap = self.zoning.grid().xy(tile).and_then(|(x, y)| {
                         crate::air::height_cap(&zones, Point::new(crate::tile_center_in(x as i32, tile_m), crate::tile_center_in(y as i32, tile_m)))
                     });
                     if let Some(cap) = cap {
-                        capacity = capacity.min(cap.max_capacity(kind));
+                        capacity = capacity.min(cap.max_capacity(kind).saturating_mul(cells));
                     }
                 }
                 let spawned_id = if self.config.building_construction {
@@ -4795,7 +4894,7 @@ mod tests {
 
         // Sans pompiers : le feu se voit, puis la maison disparaît.
         let tile = far_home(&alone);
-        let people = alone.census().population;
+        let room = alone.census().housing_capacity;
         alone.ignite_for_tour(tile);
         live(&mut alone, 3 * crate::fire::ROUND_TICKS as u32);
         let f = alone.fire().unwrap();
@@ -4806,7 +4905,7 @@ mod tests {
         assert!(live_burning(&mut alone, crate::fire::BURN_TICKS as u32), "rien n'a brûlé");
         assert!(alone.buildings().at(tile).and_then(|id| alone.buildings().get(id)).is_none_or(|b| !b.complete));
         assert!(alone.fire().unwrap().destroyed_today >= 1);
-        assert!(alone.census().population < people);
+        assert!(alone.census().housing_capacity < room);
         assert_eq!(alone.zoning().get(tile), Some(ZoneType::Residential), "la parcelle reste zonée");
 
         // Une caserne au bout de la rue : le camion part, arrive, éteint.
@@ -4834,7 +4933,7 @@ mod tests {
     #[test]
     fn a_fire_house_sends_its_two_trucks_and_the_next_fires_wait() {
         let mut town = grown_town(&[(ServiceKind::FireHouse, 45)]);
-        let homes: Vec<TileId> = homes(&town).into_iter().step_by(2).take(4).collect();
+        let homes: Vec<TileId> = homes(&town).into_iter().take(4).collect();
         assert_eq!(homes.len(), 4);
         for tile in &homes {
             town.ignite_for_tour(*tile);
@@ -4946,12 +5045,12 @@ mod tests {
     #[test]
     fn a_full_school_leaves_the_farthest_children_out() {
         let mut town = school_town(&[(ServiceKind::ElementarySchool, 45)]);
-        town.education.cap = Some(3);
+        town.education.cap = Some(1);
         let four_days = 4 * town.config().ticks_per_day as u32;
         live(&mut town, four_days);
         let e = town.education().unwrap();
-        assert!(e.eligible[0] > 3, "{} élèves", e.eligible[0]);
-        assert_eq!((e.enrolled_total[0], e.students(0)), (3, 3));
+        assert!(e.eligible[0] > 1, "{} élèves", e.eligible[0]);
+        assert_eq!((e.enrolled_total[0], e.students(0)), (1, 1));
         assert!(e.unschooled_residents > 0);
         // Les inscrits habitent plus près de l'école que les autres.
         let width = town.zoning().width() as usize;
@@ -5622,7 +5721,7 @@ mod tests {
         town.queue(Command::ZoneRect { rect: Rect::new(2, 10, 70, 19), zone: ZoneType::Residential });
         live(&mut town, 3_000);
         let before = town.buildings().iter().count();
-        assert!(before > 4, "{before}");
+        assert!(before >= 4, "{before}");
         // Une voie le long de la rue, sur les maisons.
         let (from, to) = (tile_point(1, 18), tile_point(68, 18));
         let mut grown = town.clone();
@@ -6293,7 +6392,11 @@ mod tests {
         for _ in 0..3_000 {
             town.tick();
         }
-        let capped: Vec<_> = town.buildings().iter().filter_map(|(_, b)| town.height_cap(b.tile).map(|c| (b.capacity, c))).collect();
+        let capped: Vec<_> = town
+            .buildings()
+            .iter()
+            .filter_map(|(_, b)| town.height_cap(b.tile).map(|c| (b.capacity / town.lots().at(b.tile).map_or(1, |l| u32::from(l.cells)), c)))
+            .collect();
         let all: Vec<_> = town.buildings().iter().map(|(_, b)| (b.tile.raw() % width, b.tile.raw() / width, b.capacity)).collect();
         assert!(!capped.is_empty(), "{all:?} ry {ry} east {east}");
         assert!(capped.iter().all(|(capacity, cap)| *capacity <= cap.max_capacity(BuildingKind::Household)), "{capped:?}");

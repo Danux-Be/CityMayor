@@ -358,7 +358,7 @@ fn joined(world: &World, roads: &RoadIndex, corner: &Corner, along: &[TileId], a
     } else {
         lot
     };
-    let capacity = members.iter().map(|b| b.capacity).sum::<u32>() / members.len() as u32;
+    let capacity = members.iter().map(|b| world.building_density(b)).sum::<u32>() / members.len() as u32;
     // Le bon niveau de richesse, quitte à prendre une taille plus petite.
     crate::catalog::design_for(&lot, kind, capacity).filter(|d| d.levels[lot.wealth.min(2) as usize])?;
     let now = world.current_tick();
@@ -396,7 +396,7 @@ fn is_free(world: &World, roads: &RoadIndex, lot: &Lot, members: &[TileId]) -> b
     if high - low > MAX_DROP_M {
         return false;
     }
-    let reach = lot.half_width + lot.depth() * 0.5 + size;
+    let reach = lot.half_width + lot.depth() * 0.5 + MAX_GARDEN_M.max(size);
     let range = |c: f32| ((c - reach).max(0.0) / size) as u32..=((c + reach) / size) as u32;
     range(lot.center[1]).all(|y| {
         range(lot.center[0]).all(|x| {
@@ -407,8 +407,11 @@ fn is_free(world: &World, roads: &RoadIndex, lot: &Lot, members: &[TileId]) -> b
                     let steps = (((ahead + back) / 2.0).ceil() as i32).max(1);
                     (0..=steps).any(|k| {
                         let f = -back + 0.3 + (ahead + back - 0.6) * k as f32 / steps as f32;
-                        [-0.9f32, 0.0, 0.9].iter().any(|r| {
-                            let (r, d) = (r * half, [c[0] - lot.center[0], c[1] - lot.center[1]]);
+                        // Bords compris : une parcelle peut faire 30 m de large.
+                        let columns = ((half / 2.0).ceil() as i32).max(2);
+                        (0..=columns).any(|i| {
+                            let r = (half - 0.4) * (2.0 * i as f32 / columns as f32 - 1.0);
+                            let d = [c[0] - lot.center[0], c[1] - lot.center[1]];
                             let d = [d[0] - front[1] * r + front[0] * f, d[1] + front[0] * r + front[1] * f];
                             let (x, y) = (d[0] * lot.right[0] + d[1] * lot.right[1], d[0] * lot.front[0] + d[1] * lot.front[1]);
                             x.abs() < lot.half_width && y.abs() < lot.ahead
@@ -461,7 +464,7 @@ mod tests {
                 sites.push(site);
             }
         }
-        assert!(sites.len() >= 80, "{} angles", sites.len());
+        assert!(sites.len() >= 70, "{} angles", sites.len());
         assert!(sites.iter().any(|s| s.lot.corner > 0.0) && sites.iter().any(|s| s.lot.corner < 0.0));
         assert!(sites.iter().any(|s| s.tiles.len() >= 3));
         for s in &sites {

@@ -201,6 +201,8 @@ pub const CONTAINER_WAGON: usize = 29;
 /// tête au bout de son soufflet, demi-longueur de la caisse du milieu
 /// soufflets compris, caisse de queue du soufflet au nez (m).
 const TRAM_HEAD_REAR_M: f32 = 4.76;
+/// Demi-largeur de rue où une rame peut barrer un passage (m).
+const TRAM_STREET_HALF_M: f32 = 11.0;
 const TRAM_MIDDLE_HALF_M: f32 = 3.46;
 const TRAM_TAIL_M: f32 = 9.36;
 /// Longueur des caisses qui suivent la tête (m).
@@ -3128,6 +3130,25 @@ impl TrafficView {
                     crossings[i].danger = true;
                 }
             }
+        }
+        // Une rame de tram est plus longue que ce que sa tête surveille : ses
+        // caisses barrent aussi le passage, même arrêtée dans un virage.
+        let trams: Vec<_> = self.vehicles.iter().filter(|v| v.model == TRAM).flat_map(|v| v.boxes(&self.network)).collect();
+        for c in crossings.iter_mut().filter(|c| !c.danger && !trams.is_empty()) {
+            let Some(strip) = self.network.strips.get(c.strip as usize) else { continue };
+            let (a, b) = (strip.path.at(c.s[0]).0, strip.path.at(c.s[1]).0);
+            let (q, t) = ([(a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5], [b[0] - a[0], b[2] - a[2]]);
+            let span = (t[0] * t[0] + t[1] * t[1]).sqrt().max(1e-3);
+            c.danger = trams.iter().any(|(pose, ahead, behind)| {
+                let d = [pose.position[0] - q[0], pose.position[2] - q[1]];
+                d[0].abs() + d[1].abs() < 40.0
+                    && (0..=8).any(|k| {
+                        let along = -behind + (ahead + behind) * k as f32 / 8.0;
+                        let p = [d[0] + pose.direction[0] * along, d[1] + pose.direction[2] * along];
+                        let (s, o) = ((p[0] * t[0] + p[1] * t[1]) / span, (p[0] * t[1] - p[1] * t[0]) / span);
+                        s.abs() < span * 0.5 + 1.2 && o.abs() < TRAM_STREET_HALF_M
+                    })
+            });
         }
         self.vehicles.retain(|v| !(v.leaving && v.scale <= 0.0));
         self.guard_stops += guard_stops;

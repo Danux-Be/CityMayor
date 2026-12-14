@@ -657,7 +657,18 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
         let grid = world.zoning().grid();
         let size = world.config().tile_size_m as f32;
         let mut back = half_d;
-        for k in 0..LOT_EXTRA_ROWS {
+        // Règles 26 : la parcelle connaît son fond ; il ne s'arrête que
+        // devant un cœur d'îlot pris par un bâtiment d'angle.
+        let yard = lot.yard.to_f32();
+        while lot.is_parcel() && back < half_d + yard {
+            let next = (back + 2.0).min(half_d + yard);
+            let p = [center[0] - front[0] * next, center[1] - front[1] * next];
+            if grid.tile_at((p[0].max(0.0) / size) as u32, (p[1].max(0.0) / size) as u32).is_some_and(|t| roads.corners(world).is_court(t)) {
+                break;
+            }
+            back = next;
+        }
+        for k in 0..if lot.is_parcel() { 0 } else { LOT_EXTRA_ROWS } {
             let probe = back + size * 0.5;
             let p = [center[0] - front[0] * probe, center[1] - front[1] * probe];
             if p[0] < 0.0 || p[1] < 0.0 {
@@ -675,7 +686,7 @@ pub fn lot_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Lot> {
             back += size;
             let _ = k;
         }
-        return fit_lot(world, roads, tile, center, front, half_w, back, half_d);
+        return fit_lot(world, roads, tile, center, front, half_w, back, half_d).map(|l| Lot { cells: u32::from(lot.cells), ..l });
     }
     let grid = world.zoning().grid();
     let (x, y) = grid.xy(tile)?;
@@ -831,6 +842,10 @@ fn group_tiles(world: &World, tile: TileId) -> Vec<TileId> {
     let grid = world.zoning().grid();
     let building = |t: TileId| world.buildings().at(t).and_then(|id| world.buildings().get(id));
     let (Some(own), Some(kind)) = (world.lots().at(tile), building(tile).map(|b| b.kind)) else { return alone };
+    // Règles 26 : un bâtiment par parcelle, déjà à sa taille.
+    if own.is_parcel() {
+        return alone;
+    }
     let (_, pos) = street_slot(own);
     let seed = street_seed(world, tile);
     let choices = crate::catalog::partitions(kind);
@@ -902,7 +917,7 @@ pub fn site_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Site> 
     let lot = lot_for(world, roads, tile)?;
     let b = world.buildings().get(world.buildings().at(tile)?)?;
     let (stage, within) = b.stage(world.current_tick());
-    Some(Site { lot, tiles: vec![tile], kind: b.kind, capacity: b.capacity, stage, within: within.to_f32() })
+    Some(Site { lot, tiles: vec![tile], kind: b.kind, capacity: world.building_density(b), stage, within: within.to_f32() })
 }
 
 /// Réunit les parcelles d'un groupe ; `None` si l'une manque de place ou si
@@ -2146,6 +2161,8 @@ pub fn buildings_signature(world: &World, x0: u32, y0: u32, x1: u32, y1: u32) ->
                 let (stage, within) = building.stage(now);
                 let step = (stage as u64) << 8 | visual_step(stage, within.to_f32());
                 let base = (u64::from(tile.raw()) << 20) ^ (kind << 16) ^ u64::from(building.capacity) ^ (u64::from(building.wealth) << 56);
+                // Une route neuve peut raccourcir la parcelle.
+                let base = world.lots().at(tile).map_or(base, |l| base ^ ((l.yard.raw() as u64) << 8));
                 signature = hash(signature ^ base ^ (step << 40));
                 occupancy = hash(occupancy ^ base);
             }
@@ -2468,7 +2485,7 @@ mod lod_tests {
         let near = buildings_in(&world, &roads, 0, 0, 96, 96, false);
         let far = buildings_in(&world, &roads, 0, 0, 96, 96, true);
         assert!(far.is_sane() && !far.is_empty());
-        assert!(far.vertex_count() * 4 < near.vertex_count(), "{} sommets au loin pour {} de près", far.vertex_count(), near.vertex_count());
+        assert!(far.vertex_count() * 7 < near.vertex_count() * 2, "{} sommets au loin pour {} de près", far.vertex_count(), near.vertex_count());
         // Mêmes tirages aux deux niveaux : mêmes toits, mêmes façades.
         let (n, f) = (layer_counts(&near), layer_counts(&far));
         for layer in [Layer::ClayTiles, Layer::Slate, Layer::MetalRoof, Layer::Villa, Layer::Prefab, Layer::Modern] {

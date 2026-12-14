@@ -1400,7 +1400,7 @@ pub fn buildings(world: &World) -> Vec<BuildingBlock> {
             continue;
         };
         let ground = altitude_m(world, building.tile);
-        let height = building_height_m(building.kind, building.capacity);
+        let height = building_height_m(building.kind, world.building_density(building));
         // Fondations : sur une pente, la boîte descend sous le sol au lieu de
         // flotter au-dessus du côté aval.
         let foundation = FOUNDATION_DEPTH_M;
