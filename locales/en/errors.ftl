@@ -26,6 +26,7 @@ error-service-under-road = A service building is in the way of the road.
 error-zone-corners = A zone needs at least three corners.
 error-zone-too-many-corners = Too many corners. Close this zone and start another.
 error-zone-crossing = The sides of the zone cross each other.
+error-zone-no-road = A zone must be next to a road.
 error-zone-no-effect = Already zoned this way, or built up.
 error-terrain-no-effect = Nothing to change here.
 error-terrain-locked = Locked: building, its street, or map edge.

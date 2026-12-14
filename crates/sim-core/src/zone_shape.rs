@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::fixed::Fixed;
 use crate::ids::TileId;
 use crate::road::Point;
 use crate::terraform::MAX_STROKE_POINTS;
@@ -16,6 +17,12 @@ use crate::zoning::{ZONE_CELLS, ZONE_CELLS_PER_SIDE, ZoneCells, ZoneType};
 pub const ZONE_BRUSH_RADII_M: [u16; 3] = [6, 12, 24];
 /// Sommets au plus dans un polygone.
 pub const MAX_ZONE_CORNERS: usize = 128;
+
+/// Une zone tracée à moins que cela d'un trottoir est prolongée jusqu'à lui (m).
+pub const ZONE_ROAD_GAP_M: i32 = 12;
+/// Profondeur où une zone peut en prolonger une autre, pareille, qui touche
+/// déjà la rue (m).
+const ZONE_DEPTH_M: i32 = 40;
 
 /// Forme à zoner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,12 +60,14 @@ pub enum ZoneError {
     SelfCrossing,
     /// Tout est hors de la ville.
     NotOwned,
+    /// Aucune route attenante (règles 26).
+    NoRoad,
     /// Déjà zoné ainsi, ou tout est bâti.
     NoEffect,
 }
 
 impl ZoneError {
-    pub const ALL: [Self; 5] = [Self::TooFewCorners, Self::TooManyCorners, Self::SelfCrossing, Self::NotOwned, Self::NoEffect];
+    pub const ALL: [Self; 6] = [Self::TooFewCorners, Self::TooManyCorners, Self::SelfCrossing, Self::NotOwned, Self::NoRoad, Self::NoEffect];
 
     #[must_use]
     pub const fn message_key(self) -> &'static str {
@@ -67,6 +76,7 @@ impl ZoneError {
             Self::TooManyCorners => "error-zone-too-many-corners",
             Self::SelfCrossing => "error-zone-crossing",
             Self::NotOwned => "error-land-not-owned",
+            Self::NoRoad => "error-zone-no-road",
             Self::NoEffect => "error-zone-no-effect",
         }
     }
@@ -130,21 +140,28 @@ impl Mask {
         let n = i64::from(ZONE_CELLS_PER_SIDE);
         *self.tiles.entry((y / n * width + x / n) as u32).or_default() |= 1 << (y % n * n + x % n);
     }
+
+    fn has(&self, tile: TileId, cell: usize) -> bool {
+        self.tiles.get(&tile.raw()).is_some_and(|bits| bits >> cell & 1 == 1)
+    }
 }
 
 impl World {
     /// Ce qu'une forme zonerait, dans l'ordre des tuiles. Les tuiles bâties,
     /// sous un service ou hors de la ville ne changent pas.
     ///
+    /// Règles 26 : une zone touche toujours une rue. Tracée à quelques mètres
+    /// du trottoir, elle est prolongée jusqu'à lui ; plus loin, refusée.
+    ///
     /// # Errors
-    /// Forme invalide, hors de la ville ou sans effet.
+    /// Forme invalide, hors de la ville, sans rue attenante ou sans effet.
     pub fn plan_zone(&self, shape: &ZoneShape, zone: ZoneType) -> Result<Vec<ZoneChange>, ZoneError> {
         let zoning = self.zoning();
         let side = i64::from(ZONE_CELLS_PER_SIDE);
         let (w, h) = (i64::from(zoning.width()) * side, i64::from(zoning.height()) * side);
         // Côté d'une cellule en unités `Fixed` brutes : les centres sont exacts.
         let cell = i64::from(self.config().tile_size_m) * crate::fixed::ONE_RAW / side;
-        let mask = match shape {
+        let mut mask = match shape {
             ZoneShape::Polygon { corners } => polygon_mask(&simple_polygon(corners)?, cell, w, h),
             ZoneShape::Brush { radius_m, points } => {
                 if points.is_empty() {
@@ -153,6 +170,7 @@ impl World {
                 brush_mask(points, i64::from((*radius_m).clamp(ZONE_BRUSH_RADII_M[0], ZONE_BRUSH_RADII_M[2])), cell, w, h)
             }
         };
+        let attached = !self.parcels_on() || zone == ZoneType::Unzoned || self.attach_to_streets(&mut mask, zone);
         let (mut changes, mut inside, mut outside) = (Vec::new(), false, false);
         let width = zoning.width();
         for (raw, bits) in mask.tiles {
@@ -177,10 +195,102 @@ impl World {
             }
         }
         match (changes.is_empty(), outside && !inside) {
+            (false, _) if !attached => Err(ZoneError::NoRoad),
             (false, _) => Ok(changes),
             (true, true) => Err(ZoneError::NotOwned),
             (true, false) => Err(ZoneError::NoEffect),
         }
+    }
+
+    /// Prolonge la forme jusqu'aux trottoirs proches ; dit si elle touche une
+    /// rue, directement ou par une zone pareille qui la touche déjà.
+    ///
+    /// Tous les mètres le long de chaque rue, un rayon part du trottoir. Il
+    /// franchit le terrain libre (au plus [`ZONE_ROAD_GAP_M`]) et les cellules
+    /// déjà de cette zone, jamais une autre zone.
+    fn attach_to_streets(&self, mask: &mut Mask, zone: ZoneType) -> bool {
+        let (zoning, size) = (self.zoning(), self.config().tile_size_m);
+        let width = zoning.width();
+        // Rues trop loin de la forme : écartées d'emblée.
+        let Some(bounds) = mask
+            .tiles
+            .keys()
+            .map(|t| [(t % width) as i32, (t / width) as i32])
+            .fold(None, |b: Option<[i32; 4]>, [x, y]| Some(b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)])))
+        else {
+            return false;
+        };
+        let cell_at = |p: Point| -> Option<(TileId, usize)> {
+            let cell = size / ZONE_CELLS_PER_SIDE as i32;
+            let (x, y) = (u32::try_from(p.x.floor_to_int()).ok()?, u32::try_from(p.y.floor_to_int()).ok()?);
+            let (size, cell) = (size as u32, cell as u32);
+            let tile = zoning.grid().tile_at(x / size, y / size)?;
+            Some((tile, (y % size / cell * ZONE_CELLS_PER_SIDE + x % size / cell) as usize))
+        };
+        let (mut attached, mut filled) = (false, Vec::new());
+        let mut line = Vec::new();
+        for (id, seg) in self.roads().segments() {
+            if !seg.spec.class.serves_lots() || self.roads().is_ring_segment(id) {
+                continue;
+            }
+            let reach = seg.spec.reach_m();
+            let margin = ZONE_DEPTH_M + reach.ceil_to_int() + size;
+            let near = |p: Point| {
+                let (x, y) = (p.x.floor_to_int(), p.y.floor_to_int());
+                x >= bounds[0] * size - margin && y >= bounds[1] * size - margin && x <= (bounds[2] + 1) * size + margin && y <= (bounds[3] + 1) * size + margin
+            };
+            // La courbe tient dans le rectangle de ses points de contrôle.
+            let hull = [seg.curve.p0, seg.curve.c0, seg.curve.c1, seg.curve.p1];
+            let span = |k: fn(&Point) -> Fixed| {
+                hull.iter().map(k).fold((Fixed::from_int(i32::MAX / 2), Fixed::from_int(i32::MIN / 2)), |(lo, hi), v| (lo.min(v), hi.max(v)))
+            };
+            let ((x0, x1), (y0, y1)) = (span(|p| p.x), span(|p| p.y));
+            let apart = |lo: Fixed, hi: Fixed, b0: i32, b1: i32| hi.floor_to_int() < b0 * size - margin || lo.floor_to_int() > (b1 + 1) * size + margin;
+            if apart(x0, x1, bounds[0], bounds[2]) || apart(y0, y1, bounds[1], bounds[3]) {
+                continue;
+            }
+            seg.curve.sample_into(seg.curve.suggested_steps(), &mut line);
+            for w in line.windows(2) {
+                let length = w[0].distance(w[1]);
+                if length.is_zero() || !(near(w[0]) || near(w[1])) {
+                    continue;
+                }
+                let dir = Point::new((w[1].x - w[0].x).div(length), (w[1].y - w[0].y).div(length));
+                for step in 0..length.ceil_to_int() {
+                    let s = Fixed::from_int(step);
+                    let axis = Point::new(w[0].x + dir.x.mul(s), w[0].y + dir.y.mul(s));
+                    for side in [Fixed::ONE, -Fixed::ONE] {
+                        let (mut gap, start) = (0, filled.len());
+                        let mut hit = false;
+                        for out in 1..=ZONE_DEPTH_M {
+                            let o = (reach + Fixed::from_int(out)).mul(side);
+                            let Some((tile, cell)) = cell_at(Point::new(axis.x - dir.y.mul(o), axis.y + dir.x.mul(o))) else { break };
+                            if mask.has(tile, cell) {
+                                hit = true;
+                                break;
+                            }
+                            let here = zoning.cells(tile).map_or(ZoneType::Unzoned, |c| c[cell]);
+                            if here == zone {
+                                continue;
+                            }
+                            gap += 1;
+                            if here != ZoneType::Unzoned || gap > ZONE_ROAD_GAP_M || self.service_tile(tile) {
+                                break;
+                            }
+                            filled.push((tile, cell));
+                        }
+                        attached |= hit;
+                        if !hit {
+                            filled.truncate(start);
+                        }
+                    }
+                }
+            }
+        }
+        for (tile, cell) in filled {
+            *mask.tiles.entry(tile.raw()).or_default() |= 1 << cell;
+        }
+        attached
     }
 
     /// Un bâtiment ou un service fige la zone de sa tuile.
@@ -246,7 +356,7 @@ fn brush_mask(points: &[Point], radius_m: i64, cell: i64, w: i64, h: i64) -> Mas
 mod tests {
     use super::*;
     use crate::command::{Command, CommandError};
-    use crate::fixed::Fixed;
+    use crate::road::RoadSpec;
     use crate::terrain::Terrain;
     use crate::territory::Territory;
     use crate::world::{SimConfig, SimEvent};
@@ -259,8 +369,71 @@ mod tests {
         ZoneShape::Polygon { corners: corners.iter().map(|(x, y)| p(*x, *y)).collect() }
     }
 
+    /// Sans rue : les formes seules, avec les règles d'avant l'accroche.
     fn world() -> World {
-        World::new(SimConfig::default(), 1, Terrain::flat(64, 64))
+        let mut w = World::new(SimConfig::default(), 1, Terrain::flat(64, 64));
+        w.set_rules(crate::world::PARCEL_RULES - 1);
+        w
+    }
+
+    /// Une rue de 20 à 480 m, à y = 100.
+    fn street() -> World {
+        let mut w = World::new(SimConfig::default(), 1, Terrain::flat(64, 64));
+        w.queue(Command::BuildRoad { from: p(20, 100), to: p(480, 100), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        w
+    }
+
+    fn zone_at(w: &World, x: u32, y: u32) -> ZoneType {
+        w.zoning().cells(w.zoning().grid().tile_at(x / 8, y / 8).unwrap()).unwrap()[(y % 8 / 2 * 4 + x % 8 / 2) as usize]
+    }
+
+    #[test]
+    fn a_zone_needs_a_street_beside_it() {
+        let mut w = street();
+        let far = polygon(&[(100, 130), (200, 130), (200, 160), (100, 160)]);
+        assert_eq!(w.plan_zone(&far, ZoneType::Residential), Err(ZoneError::NoRoad));
+        w.queue(Command::ZoneShape { shape: far.clone(), zone: ZoneType::Residential });
+        assert!(w.tick().events.contains(&SimEvent::CommandRejected { error: CommandError::Zone(ZoneError::NoRoad) }));
+        // Derrière une zone pareille qui touche la rue, elle l'agrandit ;
+        // derrière une autre zone, elle n'a toujours pas de rue.
+        w.queue(Command::ZoneShape { shape: polygon(&[(60, 106), (300, 106), (300, 130), (60, 130)]), zone: ZoneType::Residential });
+        w.tick();
+        assert!(w.plan_zone(&far, ZoneType::Residential).is_ok());
+        assert_eq!(w.plan_zone(&far, ZoneType::Commercial), Err(ZoneError::NoRoad));
+        // Dézoner reste possible partout.
+        w.queue(Command::ZoneShape { shape: far.clone(), zone: ZoneType::Residential });
+        w.tick();
+        assert!(w.plan_zone(&far, ZoneType::Unzoned).is_ok());
+        // Une autoroute ne dessert rien.
+        let mut w = World::new(SimConfig::default(), 1, Terrain::flat(64, 64));
+        w.queue(Command::BuildRoad { from: p(20, 100), to: p(480, 100), spec: RoadSpec::HIGHWAY });
+        w.tick();
+        assert_eq!(w.plan_zone(&polygon(&[(60, 112), (300, 112), (300, 130), (60, 130)]), ZoneType::Residential), Err(ZoneError::NoRoad));
+    }
+
+    #[test]
+    fn a_zone_near_a_street_reaches_its_kerb() {
+        // Le bord de la zone est à une dizaine de mètres du trottoir.
+        for shape in
+            [polygon(&[(100, 115), (200, 115), (200, 140), (100, 140)]), ZoneShape::Brush { radius_m: 12, points: (100..=200).map(|x| p(x, 127)).collect() }]
+        {
+            let mut w = street();
+            w.queue(Command::ZoneShape { shape, zone: ZoneType::Commercial });
+            w.tick();
+            for x in (104..196).step_by(2) {
+                for y in (107..139).step_by(2) {
+                    assert_eq!(zone_at(&w, x, y), ZoneType::Commercial, "{x}, {y}");
+                }
+                assert_eq!(zone_at(&w, x, 100), ZoneType::Unzoned, "la chaussée reste libre");
+                assert_eq!(zone_at(&w, x, 92), ZoneType::Unzoned, "l'autre côté aussi");
+            }
+            assert_eq!(zone_at(&w, 80, 108), ZoneType::Unzoned, "rien au-delà de la forme");
+            // Un seul geste à annuler.
+            w.queue(Command::Undo);
+            w.tick();
+            assert_eq!(w.zoning().count(ZoneType::Unzoned), 64 * 64);
+        }
     }
 
     fn cells(changes: &[ZoneChange]) -> u32 {
@@ -334,6 +507,7 @@ mod tests {
     #[test]
     fn only_the_city_is_zoned() {
         let mut w = World::new(SimConfig::default(), 1, Terrain::flat(512, 512));
+        w.set_rules(crate::world::PARCEL_RULES - 1);
         w.set_territory(Territory::starting(512, 512, 128));
         let outside = polygon(&[(3_000, 900), (3_100, 900), (3_100, 1_000)]);
         w.queue(Command::ZoneShape { shape: outside, zone: ZoneType::Residential });

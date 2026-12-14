@@ -629,6 +629,7 @@ pub struct World {
 ///     city-builders) ; les bâtiments gardent le leur.
 /// 26. Parcelles découpées d'après le zonage : une à quatre cases de façade,
 ///     un fond qui va jusqu'à la voisine ; une parcelle bâtie ne bouge plus.
+///     Une zone en forme libre touche toujours une rue, et s'y colle.
 pub const RULES: u32 = 26;
 
 /// Premières règles avec des parcelles de tailles variées.
