@@ -72,50 +72,46 @@ enjamber une rue : ce sont les parcelles qui l'évitent.
 
 ## Les parcelles
 
-Elles partent **des rues**, car un bâtiment sans accès ne sert à rien. Pour
-chaque côté de chaque route :
+*(Lot Z2, règles 26 : `LotLayer::subdivide`.)* Elles partent **des rues**, car
+un bâtiment sans accès ne sert à rien :
 
-1. **Mesurer la profondeur zonée** tous les 2 m, perpendiculairement à la
-   rue : jusqu'au bord de la zone, à une autre emprise (route, rail, service)
-   ou à la moitié de l'îlot si la rue d'en face est zonée aussi.
-2. **Couper en bandes** là où la zone change, où la profondeur saute, ou à un
-   carrefour.
-3. **Découper chaque bande en façades** de largeur variable, tirée d'une
-   graine (route, côté, rang) ; le reste se répartit, sans parcelle résiduelle.
-4. **Former la parcelle** : un quadrilatère calé sur la rue, rétréci s'il le
-   faut pour rester dans la zone.
+1. **Couper le rang de façade** de chaque côté de chaque rue en cases
+   d'environ 8 m, réunies par 1 à 4 selon un motif tiré d'une graine (rue,
+   côté, suite de six cases). Une case seule reste à chaque carrefour, pour
+   les bâtiments d'angle. Dans une courbe, la plus grande parcelle qui tient.
+2. **Faire pousser les fonds** : toutes les parcelles s'allongent ensemble,
+   2 m à la fois, jusqu'à une voisine, une rue, un rail, un service, le bord de
+   la zone ou 24 m. Deux rues dos à dos se partagent ainsi l'îlot.
 
 | Zone | Façade | Profondeur |
 |---|---|---|
-| Résidentielle | 12 à 28 m | 16 à 32 m |
-| Commerciale | 12 à 36 m | 16 à 40 m |
-| Industrielle | 24 à 64 m | 24 à 64 m |
+| Résidentielle, commerciale | 1 à 4 cases (8 à 32 m) | 8 à 32 m |
+| Industrielle | presque toujours 2 à 4 cases | 8 à 32 m |
 
-Les valeurs sont un point de départ à régler en jeu. Une façade d'au moins
-12 m garantit une tuile porteuse par parcelle (la diagonale d'une tuile fait
-11,3 m). Le cœur d'un grand îlot reste un jardin : pour y bâtir, on y trace
-une rue.
+Le cœur d'un grand îlot reste un jardin : pour y bâtir, on y trace une rue.
+Une parcelle peut dépasser le bord de la zone de 1,5 m, la tolérance du calcul.
 
 ### Ce qui est bâti ne bouge plus
-
-C'est le point délicat. Aujourd'hui `LotLayer` se recalcule en entier à chaque
-route, sans risque puisque la grille de 8 m change peu. Avec des largeurs
-variables, une rue ajoutée redécouperait des parcelles déjà bâties. Donc :
 
 - une parcelle **bâtie est figée** : elle est reprise telle quelle, et le
   découpage se fait autour ;
 - si sa route est coupée en deux par un carrefour, elle se rattache au
   tronçon qui passe devant sa façade ;
-- si sa route disparaît, elle perd sa desserte, comme aujourd'hui ;
-- seules les routes **touchées** par un tracé ou un zonage sont redécoupées.
-  C'est aussi ce qui évite de refaire venir le gel corrigé en #82.
+- si sa route disparaît, elle perd sa desserte ;
+- une rue neuve au fond du jardin raccourcit la parcelle ; en travers de la
+  façade, elle démolit le bâtiment.
+
+Tout est recalculé à chaque route ou zonage, et non la seule zone touchée :
+la pose d'une rue sur la démo reste à ~165 ms au pire (200 ms en #82).
+
+Démolir vise la parcelle entière : toucher un coin du jardin suffit, et le
+fantôme montre ce qui tombera.
 
 ### Capacité
 
-Un bâtiment vaut aujourd'hui une tuile (64 m²). Sa capacité suivra la
-**surface de plancher** : emprise × étages, divisée par une surface par
-habitant ou par emploi. Le réglage vise la même population par mètre de rue
-qu'aujourd'hui, pour ne pas dérégler le budget, les paliers et les services.
+La capacité d'un bâtiment suit son nombre de **cases de façade** : trois cases
+logent autant que trois petits bâtiments, soit la même population par mètre de
+rue qu'avant. Le lot Z3 vérifie l'équilibre (budget, paliers, pollution).
 
 ## Les bâtiments procéduraux
 
@@ -137,8 +133,8 @@ catalogue restent utilisés quand ils tiennent sur la parcelle.
 | Lot | Contenu | On valide sur |
 |---|---|---|
 | Z1 | Masque de 2 m, `ZoneShape`, polygone et pinceau, affichage | Une zone tracée le long d'une rue courbe |
-| Z2 | Parcelles variables, parcelles bâties figées, découpage local | Un îlot en biais ; une rue ajoutée dans un quartier bâti |
-| Z3 | Capacité à la surface, équilibrage, scénarios convertis | Population et budget de la démo comparés à la 0.0.7 |
+| Z2 | Parcelles variables, parcelles bâties figées, capacité par case | Un îlot en biais ; une rue ajoutée dans un quartier bâti |
+| Z3 | Équilibrage, scénarios convertis | Population et budget de la démo comparés à la 0.0.7 |
 | B1 | Volumes et toits procéduraux | Captures de quartiers |
 | B2 | Façades et kit de pièces Blender | Captures de près |
 | B3 | Styles de quartier, chantiers, montée de niveau | Une ville qui grandit |
@@ -167,6 +163,6 @@ ce sont des annonces et des captures, pas des faits vérifiés en jeu.
 | Risque | Réponse |
 |---|---|
 | Une ancienne sauvegarde se rejoue autrement | Tout derrière les règles 26 ; le test de rejeu tourne sous les deux |
-| Bâtiments déplacés ou perdus après une route | Parcelles figées, et un test qui ajoute et retire des routes au hasard |
-| Le gel à la pose revient | Découpage local ; mesure avec `CITYMAYOR_ROADTEST=1` |
+| Bâtiments déplacés ou perdus après une route | Parcelles figées (`built_parcels_never_move`) |
+| Le gel à la pose revient | Mesure à chaque lot avec `CITYMAYOR_ROADTEST=1` |
 | Économie déréglée | Le lot Z3 compare la démo avant et après |

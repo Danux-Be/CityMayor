@@ -2546,9 +2546,7 @@ fn pick(world: &World, ground: [f32; 2]) -> Option<Selected> {
     if let Some(id) = city_ui::tools::stop_under(world, ground) {
         return Some(Selected::BusStop(id));
     }
-    let size = world.config().tile_size_m as f32;
-    let tile = world.zoning().grid().tile_at((ground[0] / size) as u32, (ground[1] / size) as u32);
-    if let Some(tile) = tile.filter(|t| world.buildings().at(*t).is_some()) {
+    if let Some(tile) = world.building_tile_at(city_ui::tools::point(ground)) {
         return Some(Selected::Building(tile));
     }
     if let Some(service) = world.service_at(city_ui::tools::point(ground)) {
@@ -3143,7 +3141,7 @@ fn problem_icons(
         for (tile, problems) in &board.troubled {
             let Some(problem) = problems.worst() else { continue };
             let Some(b) = world.buildings().at(*tile).and_then(|id| world.buildings().get(id)) else { continue };
-            let (arch, floors) = urban::archetype(b.kind, b.capacity);
+            let (arch, floors) = urban::archetype(b.kind, world.building_density(b));
             let [x, z] = tile_center(world, *tile);
             // Au-dessus du panache de fumée pour un feu.
             let above = if problem == sim_core::Problem::Burning { 60.0 } else { 6.0 };
@@ -4094,6 +4092,19 @@ fn update_ghost(
                     let (ax, az) = (x as f32 * size + 0.4, y as f32 * size + 0.4);
                     let (bx, bz) = (ax + size - 0.8, az + size - 0.8);
                     let quad = [corner(ax, az), corner(bx, az), corner(bx, bz), corner(ax, bz)];
+                    data.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], urban::Layer::Marking, [1.0; 3], [0.0, 1.0, 0.0]);
+                }
+            }
+            // Les bâtiments touchés tombent avec toute leur parcelle.
+            for (_, plot) in world.parcels_under(*rect) {
+                let [a, b, c, d] = plot.corners().map(|p| [p.x.to_f32(), p.y.to_f32()]);
+                let mix = |p: [f32; 2], q: [f32; 2], t: f32| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+                let at = |i: u8, j: u8| {
+                    let p = mix(mix(a, b, f32::from(i) / 4.0), mix(d, c, f32::from(i) / 4.0), f32::from(j) / 4.0);
+                    [p[0], ground_altitude_m(world, p[0], p[1]) + 0.6, p[1]]
+                };
+                for (i, j) in (0..16).map(|k| (k % 4, k / 4)) {
+                    let quad = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
                     data.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], urban::Layer::Marking, [1.0; 3], [0.0, 1.0, 0.0]);
                 }
             }

@@ -222,7 +222,9 @@ impl<'a> Locks<'a> {
         let size = Fixed::from_int(world.config().tile_size_m);
         let grid = world.zoning().grid();
         let mut back = lot.depth.mul(Fixed::HALF);
-        for _ in 0..LOT_EXTRA_ROWS {
+        // Règles 26 : la parcelle connaît son fond.
+        back += lot.yard;
+        for _ in 0..if lot.is_parcel() { 0 } else { LOT_EXTRA_ROWS } {
             let probe = back + size.mul(Fixed::HALF);
             let p = Point::new(lot.center.x - lot.front.x.mul(probe), lot.center.y - lot.front.y.mul(probe));
             if p.x < Fixed::ZERO || p.y < Fixed::ZERO {

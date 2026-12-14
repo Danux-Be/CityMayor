@@ -364,7 +364,8 @@ fn growth_scales_to_a_million_inhabitant_map() {
 
     let s = world.snapshot();
     assert!(s.population > 150_000, "population: {} (croissance bridée ?)", s.population);
-    assert!(s.buildings > 9_000, "bâtiments: {}", s.buildings);
+    // Règles 26 : des bâtiments plus grands, donc moins nombreux.
+    assert!(s.buildings > 6_000, "bâtiments: {}", s.buildings);
     assert_eq!(s.road_segments, 31);
     assert!(s.population <= s.housing_capacity, "occupants > capacité");
     assert!(s.jobs > 10_000, "emplois: {}", s.jobs);
@@ -759,7 +760,8 @@ fn commuters_get_routes_and_roads_get_loaded() {
 
 #[test]
 fn some_commuters_walk_and_old_saves_keep_driving() {
-    let world = commuter_town();
+    // Mêmes parcelles des deux côtés : celles d'avant les règles 26.
+    let world = commuter_town_with(sim_core::PARCEL_RULES - 1);
     let (walkers, vehicles) = world.traffic().modes();
     eprintln!("{walkers} à pied, {vehicles} en voiture");
     assert!(walkers > 0 && vehicles > 0, "{walkers} à pied, {vehicles} en voiture");

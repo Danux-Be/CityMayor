@@ -152,7 +152,7 @@ pub(crate) fn fire_effects(
             if distance > FIRE_RANGE_M {
                 return None;
             }
-            let (arch, floors) = urban::archetype(b.kind, b.capacity);
+            let (arch, floors) = urban::archetype(b.kind, world.building_density(b));
             let radius = lot.width.min(lot.depth).to_f32() * 0.32;
             Some(Shown {
                 distance,
