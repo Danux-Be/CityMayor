@@ -389,23 +389,23 @@ fn hash(mut x: u64) -> u64 {
 }
 
 /// Tirages successifs à partir d'une graine.
-struct Dice(u64);
+pub(crate) struct Dice(pub(crate) u64);
 
 impl Dice {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = hash(self.0);
         self.0
     }
-    fn unit(&mut self) -> f32 {
+    pub(crate) fn unit(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }
-    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+    pub(crate) fn range(&mut self, lo: f32, hi: f32) -> f32 {
         lo + (hi - lo) * self.unit()
     }
-    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, items: &[T]) -> T {
         items[(self.next() % items.len() as u64) as usize]
     }
-    fn chance(&mut self, p: f32) -> bool {
+    pub(crate) fn chance(&mut self, p: f32) -> bool {
         self.unit() < p
     }
 }
@@ -996,34 +996,35 @@ pub fn archetype_height_m(archetype: Archetype, floors: u32) -> f32 {
     }
 }
 
-const PLASTER_TINTS: [[f32; 3]; 6] = [[1.0, 0.97, 0.9], [1.0, 0.95, 0.82], [0.98, 0.9, 0.84], [0.92, 0.95, 0.98], [1.0, 1.0, 1.0], [0.95, 0.92, 0.86]];
+pub(crate) const PLASTER_TINTS: [[f32; 3]; 6] =
+    [[1.0, 0.97, 0.9], [1.0, 0.95, 0.82], [0.98, 0.9, 0.84], [0.92, 0.95, 0.98], [1.0, 1.0, 1.0], [0.95, 0.92, 0.86]];
 const SIDING_TINTS: [[f32; 3]; 5] = [[1.0, 1.0, 1.0], [0.85, 0.92, 1.0], [0.88, 0.96, 0.88], [1.0, 0.94, 0.84], [0.8, 0.8, 0.82]];
 const ROOF_TINTS: [[f32; 3]; 4] = [[1.0, 1.0, 1.0], [0.85, 0.75, 0.72], [0.7, 0.62, 0.6], [1.05, 0.95, 0.85]];
-const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+pub(crate) const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 
 /// Rectangle d'emprise dans le repère de la parcelle : de `r0` à `r1` (droite),
 /// de `f0` à `f1` (avant).
 #[derive(Clone, Copy, Debug)]
-struct Footprint {
-    r0: f32,
-    r1: f32,
-    f0: f32,
-    f1: f32,
+pub(crate) struct Footprint {
+    pub(crate) r0: f32,
+    pub(crate) r1: f32,
+    pub(crate) f0: f32,
+    pub(crate) f1: f32,
 }
 
 impl Footprint {
-    fn corners(&self, lot: &Lot) -> [[f32; 2]; 4] {
+    pub(crate) fn corners(&self, lot: &Lot) -> [[f32; 2]; 4] {
         // Sens trigonométrique vu de dessus : arrière-gauche, arrière-droit,
         // avant-droit, avant-gauche.
         [lot.at(self.r0, self.f0), lot.at(self.r1, self.f0), lot.at(self.r1, self.f1), lot.at(self.r0, self.f1)]
     }
-    fn center(&self, lot: &Lot) -> [f32; 2] {
+    pub(crate) fn center(&self, lot: &Lot) -> [f32; 2] {
         lot.at((self.r0 + self.r1) * 0.5, (self.f0 + self.f1) * 0.5)
     }
-    fn width(&self) -> f32 {
+    pub(crate) fn width(&self) -> f32 {
         self.r1 - self.r0
     }
-    fn depth(&self) -> f32 {
+    pub(crate) fn depth(&self) -> f32 {
         self.f1 - self.f0
     }
 }
@@ -1044,7 +1045,7 @@ fn walls(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, y0: f32, y1: f32, base
 }
 
 /// Toit plat à acrotère : dalle, relevés intérieurs et extérieurs, couvertine.
-fn flat_roof(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, top: f32, dice: &mut Dice) {
+pub(crate) fn flat_roof(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, top: f32, dice: Option<&mut Dice>) {
     let parapet = 0.7;
     let inset = 0.25;
     let outer = fp.corners(lot);
@@ -1065,6 +1066,7 @@ fn flat_roof(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, top: f32, dice: &m
         mesh.surface(&cap, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, WHITE, up);
     }
     // Édicule technique (cage d'escalier, machinerie) sur les grands toits.
+    let Some(dice) = dice else { return };
     if fp.width() > 6.0 && dice.chance(0.3) {
         let w = dice.range(1.6, 2.6);
         let r = dice.range(fp.r0 + 1.0, fp.r1 - 1.0 - w);
@@ -1076,7 +1078,7 @@ fn flat_roof(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, top: f32, dice: &m
 
 /// Pavé : quatre murs et un dessus.
 #[allow(clippy::too_many_arguments)]
-fn cuboid(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, y0: f32, y1: f32, side: Layer, top_layer: Layer, tint: [f32; 3]) {
+pub(crate) fn cuboid(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, y0: f32, y1: f32, side: Layer, top_layer: Layer, tint: [f32; 3]) {
     walls(mesh, lot, fp, y0, y1, y0, side, side, tint);
     let top: Vec<[f32; 3]> = fp.corners(lot).iter().map(|p| [p[0], y1, p[1]]).collect();
     mesh.surface(&top, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], top_layer, tint, [0.0, 1.0, 0.0]);
@@ -1085,7 +1087,7 @@ fn cuboid(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, y0: f32, y1: f32, sid
 /// Toit en pente au-dessus d'une emprise : à deux pans (faîtage parallèle à
 /// la rue, pignons sur les côtés) ou en croupe (quatre pans).
 #[allow(clippy::too_many_arguments)]
-fn pitched_roof(
+pub(crate) fn pitched_roof(
     mesh: &mut UrbanMesh,
     lot: &Lot,
     fp: &Footprint,
@@ -1170,13 +1172,13 @@ fn pitched_roof(
 }
 
 /// Socle : du terrain (le plus bas de l'emprise, un peu enterré) au plancher.
-fn plinth(world: &World, mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, floor: f32) {
+pub(crate) fn plinth(world: &World, mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, floor: f32) {
     let low = fp.corners(lot).iter().map(|c| ground_altitude_m(world, c[0], c[1])).fold(f32::INFINITY, f32::min);
     walls(mesh, lot, fp, low - 1.0, floor, floor, Layer::Concrete, Layer::Concrete, [0.85, 0.84, 0.82]);
 }
 
 /// Altitude du plancher : le point le plus haut de l'emprise + une marche.
-fn floor_level(world: &World, lot: &Lot, fp: &Footprint) -> f32 {
+pub(crate) fn floor_level(world: &World, lot: &Lot, fp: &Footprint) -> f32 {
     fp.corners(lot).iter().map(|c| ground_altitude_m(world, c[0], c[1])).fold(f32::NEG_INFINITY, f32::max) + 0.3
 }
 
@@ -1211,7 +1213,7 @@ fn hedge(world: &World, mesh: &mut UrbanMesh, lot: &Lot, area: Footprint, height
 }
 
 /// Porte d'entrée plaquée sur la façade avant, centrée en `r`.
-fn front_door(mesh: &mut UrbanMesh, lot: &Lot, r: f32, f: f32, floor: f32) {
+pub(crate) fn front_door(mesh: &mut UrbanMesh, lot: &Lot, r: f32, f: f32, floor: f32) {
     let [w, h] = Layer::Door.size_m();
     let a = lot.at(r - w * 0.5, f + 0.03);
     let b = lot.at(r + w * 0.5, f + 0.03);
@@ -1248,6 +1250,19 @@ fn design_footprint(lot: &Lot, design: &crate::catalog::Design) -> Footprint {
 /// Pelouse des parcelles du catalogue, proche de l'herbe du terrain.
 const LAWN_TINT: [f32; 3] = [0.6, 0.76, 0.56];
 
+/// Sol de la parcelle entre deux profondeurs : un carreau par case et par
+/// 8 m, pour épouser le terrain.
+pub(crate) fn parcel_ground(world: &World, mesh: &mut UrbanMesh, lot: &Lot, f0: f32, f1: f32, layer: Layer, tint: [f32; 3]) {
+    let rows = ((f1 - f0) / 8.0).ceil().max(1.0) as u32;
+    let (w, d) = (lot.half_width * 2.0 / lot.cells as f32, (f1 - f0) / rows as f32);
+    for i in 0..lot.cells {
+        for j in 0..rows {
+            let (r0, f0) = (-lot.half_width + w * i as f32, f0 + d * j as f32);
+            ground_patch(world, mesh, lot, &Footprint { r0, r1: r0 + w, f0, f1: f0 + d }, layer, tint, 0.09);
+        }
+    }
+}
+
 /// Bâtiment du catalogue : sol de la parcelle, socle, puis le modèle.
 fn catalog_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, design: &crate::catalog::Design) {
     let fp = design_footprint(lot, design);
@@ -1265,20 +1280,17 @@ fn catalog_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, design: &cra
         if f1 - f0 < 0.1 {
             continue;
         }
-        let rows = ((f1 - f0) / 8.0).ceil() as u32;
-        let (w, d) = (lot.half_width * 2.0 / lot.cells as f32, (f1 - f0) / rows as f32);
-        for i in 0..lot.cells {
-            for j in 0..rows {
-                let (r0, f0) = (-lot.half_width + w * i as f32, f0 + d * j as f32);
-                ground_patch(world, mesh, lot, &Footprint { r0, r1: r0 + w, f0, f1: f0 + d }, layer, tint, 0.09);
-            }
-        }
+        parcel_ground(world, mesh, lot, f0, f1, layer, tint);
     }
     plinth(world, mesh, lot, &fp, floor);
     crate::catalog::push_design(mesh, lot, design, floor);
 }
 
 fn finished_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: BuildingKind, capacity: u32) {
+    if let Some(massing) = crate::massing::Massing::of(lot, kind, capacity) {
+        massing.push(world, mesh, lot);
+        return;
+    }
     if let Some(design) = crate::catalog::design_for(lot, kind, capacity) {
         catalog_building(world, mesh, lot, design);
         return;
@@ -1296,6 +1308,11 @@ fn finished_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
 /// Emprise, plancher et hauteur de l'enveloppe d'un bâtiment : mêmes tirages
 /// que sa construction finale (le chantier montre le bon volume).
 fn shell(world: &World, lot: &Lot, kind: BuildingKind, capacity: u32) -> (Footprint, f32, f32) {
+    if let Some(massing) = crate::massing::Massing::of(lot, kind, capacity) {
+        let (fp, height) = massing.main_volume();
+        let floor = massing.floor(world, lot);
+        return (fp, floor, floor + height);
+    }
     if let Some(design) = crate::catalog::design_for(lot, kind, capacity) {
         let fp = design_footprint(lot, design);
         let floor = floor_level(world, lot, &fp);
@@ -1605,6 +1622,9 @@ fn building_dice(tile: TileId) -> Dice {
 /// Emprise d'un logement à jardin (des arbres peuvent l'entourer) ; `None`
 /// pour les autres bâtiments.
 fn garden_house(site: &Site) -> Option<Footprint> {
+    if crate::massing::Massing::of(&site.lot, site.kind, site.capacity).is_some() {
+        return None;
+    }
     if let Some(design) = crate::catalog::design_for(&site.lot, site.kind, site.capacity) {
         // Avec ses annexes (abri, piscine, haies), jusqu'au fond du modèle.
         return design.family.has_garden().then(|| {
@@ -1836,7 +1856,7 @@ fn apartments(world: &World, mesh: &mut UrbanMesh, lot: &Lot, floors: u32, dice:
     };
     walls(mesh, lot, &fp, floor, top, floor, facade, facade, tint);
     front_door(mesh, lot, 0.0, front, floor);
-    flat_roof(mesh, lot, &fp, top, dice);
+    flat_roof(mesh, lot, &fp, top, Some(dice));
 }
 
 fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors: u32, dice: &mut Dice) {
@@ -1875,7 +1895,7 @@ fn shop(world: &World, mesh: &mut UrbanMesh, lot: &Lot, arch: Archetype, floors:
     if floors > 0 {
         walls(mesh, lot, &fp, ground_top, top, ground_top, upper, upper, upper_tint);
     }
-    flat_roof(mesh, lot, &fp, top, dice);
+    flat_roof(mesh, lot, &fp, top, Some(dice));
 }
 
 fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
@@ -1895,7 +1915,7 @@ fn factory(world: &World, mesh: &mut UrbanMesh, lot: &Lot, dice: &mut Dice) {
     if dice.chance(0.6) {
         pitched_roof(mesh, lot, &fp, eave, 12f32.to_radians(), false, Layer::MetalRoof, [0.9, 0.92, 0.95], Layer::Industrial, tint, floor);
     } else {
-        flat_roof(mesh, lot, &fp, eave, dice);
+        flat_roof(mesh, lot, &fp, eave, Some(dice));
     }
     // Cheminée de brique.
     if dice.chance(0.12) {
