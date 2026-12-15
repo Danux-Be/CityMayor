@@ -10,6 +10,11 @@
 //! Le style est européen et mitoyen : façade au trottoir, murs aveugles sur
 //! les limites de parcelle, cour ou jardin derrière.
 //!
+//! # Quartiers
+//! La ville se partage en quartiers d'environ 240 m aux contours irréguliers
+//! (cellules de Voronoï). Chacun a un caractère, `District`, qui choisit les
+//! matériaux, les toits et les détails ; la richesse choisit dans sa palette.
+//!
 //! # Déterminisme
 //! Tout se tire de la tuile, de la rue, de la richesse et de la densité :
 //! rien à sauvegarder, et un immeuble ne change pas quand la ville pousse.
@@ -19,7 +24,7 @@ use sim_core::{BuildingKind, World};
 use crate::kit::{Kit, Spot, Swap, place};
 use crate::nature::ground_altitude_m;
 use crate::urban::{
-    Archetype, Dice, FLOOR_M, Footprint, Layer, Lot, PLASTER_TINTS, SHOP_FLOOR_M, UrbanMesh, WHITE, archetype, flat_roof, floor_level, front_door,
+    Archetype, Dice, FLOOR_M, Footprint, Layer, Lot, PLASTER_TINTS, SHOP_FLOOR_M, UrbanMesh, WHITE, archetype, flat_roof, floor_level, front_door, hash,
     parcel_ground, plinth, tile_hash,
 };
 
@@ -91,6 +96,7 @@ struct Skin {
 #[derive(Clone, Debug)]
 pub struct Massing {
     pub shape: Shape,
+    pub district: District,
     blocks: Vec<Block>,
     skin: Skin,
     /// Vitrine du rez-de-chaussée.
@@ -136,36 +142,149 @@ const fn modern(facade: Layer, blind: Layer, blind_tint: [f32; 3]) -> Skin {
     Skin { facade, tint: WHITE, blind, blind_tint, modern: true }
 }
 
-/// Habillages possibles : logements et commerces à étages, par richesse.
-const HOMES: [&[Skin]; 3] = [
-    &[
-        skin(Layer::BrickWindows, Layer::Brick, WHITE),
-        skin(Layer::PlasterWindows, Layer::Plaster, WHITE),
-        modern(Layer::Prefab, Layer::Concrete, [0.92, 0.92, 0.9]),
-    ],
-    &[
-        skin(Layer::LightBrick, Layer::Plaster, [1.0, 0.9, 0.78]),
-        skin(Layer::PlasterWindows, Layer::Plaster, WHITE),
-        skin(Layer::BrickWindows, Layer::Brick, WHITE),
-        skin(Layer::Hotel, Layer::Plaster, WHITE),
-        modern(Layer::Apartment, Layer::Concrete, [0.95, 0.94, 0.9]),
-    ],
-    &[
-        skin(Layer::Ashlar, Layer::Plaster, STONE_TINT),
-        skin(Layer::Villa, Layer::Plaster, STONE_TINT),
-        skin(Layer::Ashlar, Layer::Plaster, STONE_TINT),
-        modern(Layer::Modern, Layer::Cedar, [0.52, 0.5, 0.48]),
-    ],
-];
+/// Caractère d'un quartier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum District {
+    /// Faubourg de brique : tuiles, escaliers de secours, lofts.
+    Brick,
+    /// Pierre de taille : mansardes, balcons de fer, corniches alignées.
+    Stone,
+    /// Enduits clairs et tuiles : maisons de ville, jardinets, bow-windows.
+    Plaster,
+    /// Quartier moderne : béton, toits plats, balcons, retraits.
+    Modern,
+}
 
-const OFFICES: &[Skin] = &[
-    modern(Layer::Office, Layer::Concrete, [0.75, 0.75, 0.75]),
-    modern(Layer::CurtainWall, Layer::Concrete, [0.85, 0.87, 0.9]),
-    modern(Layer::Fins, Layer::Concrete, WHITE),
-    modern(Layer::ConcreteGrid, Layer::Concrete, [0.9, 0.88, 0.82]),
-    skin(Layer::Loft, Layer::Brick, WHITE),
-    skin(Layer::Ashlar, Layer::Plaster, STONE_TINT),
-];
+/// Côté d'une cellule de quartier (m).
+const DISTRICT_M: f32 = 240.0;
+
+impl District {
+    pub const ALL: [Self; 4] = [Self::Brick, Self::Stone, Self::Plaster, Self::Modern];
+
+    /// Quartier du point `(x, z)` : graine de la cellule de Voronoï la plus
+    /// proche (une graine par carré de `DISTRICT_M`, placée au hasard).
+    #[must_use]
+    pub fn at(p: [f32; 2]) -> (Self, u64) {
+        let (cx, cz) = ((p[0] / DISTRICT_M).floor() as i64, (p[1] / DISTRICT_M).floor() as i64);
+        let mut best = (f32::MAX, 0u64);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let (x, z) = (cx + dx, cz + dz);
+                let h = hash((x as u64).wrapping_mul(0x1F1F_1F1F) ^ (z as u64).wrapping_mul(0x9E37_79B9) ^ 0xD157_0000);
+                let jitter = |k: u32| ((h >> k) & 0xFFFF) as f32 / 65_535.0 * 0.8 + 0.1;
+                let seed = [(x as f32 + jitter(0)) * DISTRICT_M, (z as f32 + jitter(16)) * DISTRICT_M];
+                let d = (seed[0] - p[0]).powi(2) + (seed[1] - p[1]).powi(2);
+                if d < best.0 {
+                    best = (d, h);
+                }
+            }
+        }
+        let h = best.1;
+        // Brique et enduits sont les plus courants ; le moderne, le plus rare.
+        let district = match (h >> 40) % 20 {
+            0..=5 => Self::Brick,
+            6..=9 => Self::Stone,
+            10..=15 => Self::Plaster,
+            _ => Self::Modern,
+        };
+        (district, h)
+    }
+
+    /// Logements et commerces à étages : habillages par richesse.
+    fn homes(self, wealth: u8) -> &'static [Skin] {
+        const BRICK: [&[Skin]; 3] = [
+            &[
+                skin(Layer::BrickWindows, Layer::Brick, WHITE),
+                skin(Layer::BrickWindows, Layer::Brick, WHITE),
+                skin(Layer::LightBrick, Layer::Plaster, [1.0, 0.9, 0.78]),
+            ],
+            &[skin(Layer::LightBrick, Layer::Plaster, [1.0, 0.9, 0.78]), skin(Layer::BrickWindows, Layer::Brick, WHITE)],
+            &[skin(Layer::LightBrick, Layer::Plaster, [1.0, 0.9, 0.78]), skin(Layer::Ashlar, Layer::Plaster, STONE_TINT)],
+        ];
+        const STONE: [&[Skin]; 3] = [
+            &[skin(Layer::PlasterWindows, Layer::Plaster, WHITE), skin(Layer::Hotel, Layer::Plaster, WHITE)],
+            &[skin(Layer::Ashlar, Layer::Plaster, STONE_TINT), skin(Layer::Hotel, Layer::Plaster, WHITE), skin(Layer::Ashlar, Layer::Plaster, STONE_TINT)],
+            &[skin(Layer::Ashlar, Layer::Plaster, STONE_TINT), skin(Layer::Ashlar, Layer::Plaster, STONE_TINT), skin(Layer::Villa, Layer::Plaster, STONE_TINT)],
+        ];
+        const PLASTER: [&[Skin]; 3] = [
+            &[
+                skin(Layer::PlasterWindows, Layer::Plaster, WHITE),
+                skin(Layer::PlasterWindows, Layer::Plaster, WHITE),
+                skin(Layer::BrickWindows, Layer::Brick, WHITE),
+            ],
+            &[
+                skin(Layer::PlasterWindows, Layer::Plaster, WHITE),
+                skin(Layer::Hotel, Layer::Plaster, WHITE),
+                skin(Layer::LightBrick, Layer::Plaster, [1.0, 0.9, 0.78]),
+            ],
+            &[skin(Layer::Villa, Layer::Plaster, STONE_TINT), skin(Layer::PlasterWindows, Layer::Plaster, WHITE)],
+        ];
+        const MODERN: [&[Skin]; 3] = [
+            &[
+                modern(Layer::Prefab, Layer::Concrete, [0.92, 0.92, 0.9]),
+                modern(Layer::Prefab, Layer::Concrete, [0.92, 0.92, 0.9]),
+                modern(Layer::Apartment, Layer::Concrete, [0.95, 0.94, 0.9]),
+            ],
+            &[modern(Layer::Apartment, Layer::Concrete, [0.95, 0.94, 0.9]), modern(Layer::Prefab, Layer::Concrete, [0.92, 0.92, 0.9])],
+            &[modern(Layer::Modern, Layer::Cedar, [0.52, 0.5, 0.48]), modern(Layer::Apartment, Layer::Concrete, [0.95, 0.94, 0.9])],
+        ];
+        let table = match self {
+            Self::Brick => BRICK,
+            Self::Stone => STONE,
+            Self::Plaster => PLASTER,
+            Self::Modern => MODERN,
+        };
+        table[usize::from(wealth.min(2))]
+    }
+
+    fn offices(self) -> &'static [Skin] {
+        const BRICK: &[Skin] =
+            &[skin(Layer::Loft, Layer::Brick, WHITE), skin(Layer::Loft, Layer::Brick, WHITE), modern(Layer::ConcreteGrid, Layer::Concrete, [0.9, 0.88, 0.82])];
+        const STONE: &[Skin] = &[
+            skin(Layer::Ashlar, Layer::Plaster, STONE_TINT),
+            modern(Layer::Office, Layer::Concrete, [0.75, 0.75, 0.75]),
+            modern(Layer::CurtainWall, Layer::Concrete, [0.85, 0.87, 0.9]),
+        ];
+        const PLASTER: &[Skin] = &[
+            modern(Layer::Office, Layer::Concrete, [0.75, 0.75, 0.75]),
+            modern(Layer::ConcreteGrid, Layer::Concrete, [0.9, 0.88, 0.82]),
+            skin(Layer::Loft, Layer::Brick, WHITE),
+        ];
+        const MODERN: &[Skin] = &[
+            modern(Layer::CurtainWall, Layer::Concrete, [0.85, 0.87, 0.9]),
+            modern(Layer::Fins, Layer::Concrete, WHITE),
+            modern(Layer::Office, Layer::Concrete, [0.75, 0.75, 0.75]),
+        ];
+        match self {
+            Self::Brick => BRICK,
+            Self::Stone => STONE,
+            Self::Plaster => PLASTER,
+            Self::Modern => MODERN,
+        }
+    }
+
+    /// Tuiles ou ardoise, et teinte des toits du quartier.
+    fn roofing(self, h: u64) -> (Layer, [f32; 3]) {
+        let tints = [WHITE, [0.88, 0.8, 0.78], [1.05, 0.95, 0.85], [0.92, 0.94, 0.98]];
+        let tint = tints[(h >> 8) as usize % tints.len()];
+        match self {
+            Self::Stone => (Layer::Slate, tint),
+            Self::Brick if (h >> 12) % 4 == 0 => (Layer::Slate, tint),
+            _ => (Layer::ClayTiles, tint),
+        }
+    }
+
+    /// Part des immeubles de quatre étages et plus coiffés d'une mansarde.
+    fn mansards(self, wealth: u8) -> f32 {
+        match self {
+            Self::Stone => 0.9,
+            Self::Brick => 0.15,
+            Self::Plaster if wealth == 2 => 0.5,
+            Self::Plaster => 0.25,
+            Self::Modern => 0.0,
+        }
+    }
+}
 
 /// Couches dont la teinte varie d'un immeuble à l'autre.
 fn tintable(layer: Layer) -> bool {
@@ -196,10 +315,11 @@ impl Massing {
         let mut dice = Dice(tile_hash(lot.tile, 0xB10C_5EED));
         let offices = arch == Archetype::Offices;
         let shop = matches!(arch, Archetype::Shop | Archetype::Offices);
-        // La rue a son caractère, avec des écarts.
+        // Le quartier donne le caractère, la rue le précise, avec des écarts.
+        let (district, quarter) = District::at(lot.center);
         let odd = dice.next();
-        let seed = if odd % 100 < 45 { odd / 100 } else { lot.street };
-        let skins = if offices { OFFICES } else { HOMES[lot.wealth.min(2) as usize] };
+        let seed = if odd % 100 < 30 { odd / 100 } else { lot.street };
+        let skins = if offices { district.offices() } else { district.homes(lot.wealth) };
         let mut skin = skins[(seed % skins.len() as u64) as usize];
         if tintable(skin.facade) {
             skin.tint = dice.pick(&PLASTER_TINTS);
@@ -214,7 +334,12 @@ impl Massing {
         let mut dress = Dress { wealth: lot.wealth, ..Dress::default() };
         let marquees = ["facade.marquise_rouge", "facade.marquise_vert", "facade.marquise_bleu", "facade.marquise_ocre"];
         dress.marquee = (shop.is_some() && !offices && dice.chance(0.6)).then(|| dice.pick(&marquees));
-        dress.front_garden = arch == Archetype::Townhouse && lot.depth() > 14.0 && dice.chance(0.7);
+        let garden_odds = match district {
+            District::Plaster => 0.85,
+            District::Stone => 0.4,
+            _ => 0.65,
+        };
+        dress.front_garden = arch == Archetype::Townhouse && lot.depth() > 14.0 && dice.chance(garden_odds);
         let setback = match skin.facade {
             _ if dress.front_garden => dice.range(2.6, 3.4),
             Layer::Apartment => 1.35,
@@ -233,8 +358,9 @@ impl Massing {
         let ground = if shop.is_some() { SHOP_FLOOR_M } else { 0.0 };
         let at = |n: u32| ground + n as f32 * FLOOR_M;
 
-        let tile = dice.pick(&[Layer::ClayTiles, Layer::ClayTiles, Layer::Slate]);
-        let mansard = !skin.modern && floors >= 4 && dice.chance(if lot.wealth == 2 { 0.85 } else { 0.45 });
+        let (tile, district_tint) = district.roofing(quarter);
+        let tile = if dice.chance(0.12) { dice.pick(&[Layer::ClayTiles, Layer::Slate]) } else { tile };
+        let mansard = !skin.modern && floors >= 4 && dice.chance(district.mansards(lot.wealth));
         let mansard_layer = dice.pick(&[Layer::Zinc, Layer::Slate]);
         let deep = dice.range(10.0, 12.5);
         // Un fond trop court pour une cour : le corps prend toute la place.
@@ -333,15 +459,17 @@ impl Massing {
             _ if shop.is_some() => dice.pick(&[(Layer::Sidewalk, [0.94, 0.92, 0.88]), (Layer::Gravel, WHITE)]),
             _ => dice.pick(&[GARDEN, GARDEN, (Layer::Gravel, WHITE)]),
         };
-        let roof_tint = dice.pick(&[WHITE, [0.88, 0.8, 0.78], [1.05, 0.95, 0.85], [0.92, 0.94, 0.98]]);
+        let roof_tint = if dice.chance(0.25) { dice.pick(&[WHITE, [0.88, 0.8, 0.78], [1.05, 0.95, 0.85], [0.92, 0.94, 0.98]]) } else { district_tint };
         let bays = bay_count(width, skin.facade);
         let storeys = ((blocks[0].y1 - ground) / FLOOR_M + 0.01) as u32;
         let bowed = matches!(skin.facade, Layer::BrickWindows | Layer::LightBrick | Layer::PlasterWindows | Layer::Hotel);
-        dress.bow = bowed && lot.wealth >= 1 && bays >= 4 && storeys >= 3 && shape != Shape::Slab && dice.chance(0.45);
-        dress.escape = skin.facade == Layer::BrickWindows && lot.wealth == 0 && storeys >= 3 && dice.chance(0.5);
-        dress.balconies = dice.chance(0.6);
+        let bow_odds = if district == District::Plaster { 0.6 } else { 0.3 };
+        dress.bow = bowed && lot.wealth >= 1 && bays >= 4 && storeys >= 3 && shape != Shape::Slab && dice.chance(bow_odds);
+        let escape_odds = if district == District::Brick { 0.65 } else { 0.3 };
+        dress.escape = skin.facade == Layer::BrickWindows && lot.wealth == 0 && storeys >= 3 && dice.chance(escape_odds);
+        dress.balconies = dice.chance(if district == District::Stone { 0.85 } else { 0.5 });
         dress.garage = arch == Archetype::Townhouse && bays >= 3 && dice.chance(0.4);
-        Self { shape, blocks, skin, shop, yard, walled: shape != Shape::Slab && rest > 3.0, roof_tint, dress }
+        Self { shape, district, blocks, skin, shop, yard, walled: shape != Shape::Slab && rest > 3.0, roof_tint, dress }
     }
 
     /// Particularité à photographier (`CITYMAYOR_SHAPES`).
@@ -1248,7 +1376,8 @@ mod tests {
     fn parcel(cells: u32, depth: f32, wealth: u8, tile: u32) -> Lot {
         Lot {
             tile: sim_core::TileId::new(tile),
-            center: [100.0, 100.0],
+            // Un quartier différent toutes les douze parcelles environ.
+            center: [100.0 + (tile / 12 % 17) as f32 * 230.0, 100.0 + (tile / 12 / 17) as f32 * 230.0],
             front: [0.0, 1.0],
             right: [1.0, 0.0],
             back: depth - 4.0,
@@ -1306,18 +1435,46 @@ mod tests {
         let roads = RoadIndex::new(&scene::roads(&world));
         let (mut built, mut catalog) = (0, 0);
         let mut shapes: HashMap<Shape, u32> = HashMap::new();
+        let mut districts: HashMap<District, u32> = HashMap::new();
         for (_, b) in world.buildings().iter() {
             let Some(site) = site_for(&world, &roads, b.tile).filter(|s| s.lot.rows == 0 && b.kind != BuildingKind::Factory) else { continue };
             match Massing::of(&site.lot, site.kind, site.capacity) {
                 Some(m) => {
                     built += 1;
                     *shapes.entry(m.shape).or_default() += 1;
+                    *districts.entry(m.district).or_default() += 1;
                 }
                 None => catalog += 1,
             }
         }
-        eprintln!("{built} procéduraux, {catalog} du catalogue, {shapes:?}");
+        eprintln!("{built} procéduraux, {catalog} du catalogue, {shapes:?}, {districts:?}");
         assert!(built > catalog, "{built} contre {catalog}");
         assert!(shapes.len() >= 5, "{shapes:?}");
+        assert!(districts.len() >= 3, "{districts:?}");
+    }
+
+    #[test]
+    fn districts_are_large_and_varied() {
+        // Sur 4 km de côté, échantillonné tous les 20 m.
+        let mut count: HashMap<District, u32> = HashMap::new();
+        let mut cells = std::collections::HashSet::new();
+        let (mut same, mut pairs) = (0, 0);
+        for i in 0..200 {
+            for j in 0..200 {
+                let p = [i as f32 * 20.0, j as f32 * 20.0];
+                let (d, h) = District::at(p);
+                assert_eq!((d, h), District::at(p), "stable");
+                *count.entry(d).or_default() += 1;
+                cells.insert(h);
+                // Un voisin à 40 m est presque toujours du même quartier.
+                pairs += 1;
+                same += u32::from(District::at([p[0] + 40.0, p[1]]).1 == h);
+            }
+        }
+        eprintln!("{count:?}, {} quartiers, {same}/{pairs}", cells.len());
+        assert_eq!(count.len(), 4, "{count:?}");
+        assert!(count.values().all(|&n| n > 200 * 200 / 12), "{count:?}");
+        assert!((200..=380).contains(&cells.len()), "{} quartiers", cells.len());
+        assert!(same * 100 > pairs * 75, "{same}/{pairs}");
     }
 }

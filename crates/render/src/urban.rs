@@ -381,7 +381,7 @@ fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 /// Hachage déterministe (splitmix64).
-fn hash(mut x: u64) -> u64 {
+pub(crate) fn hash(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
