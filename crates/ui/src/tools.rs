@@ -210,6 +210,13 @@ pub enum Ghost {
         length_m: f32,
         /// `Err(clé)` : raison du refus, traduite par l'interface.
         validity: Result<(), &'static str>,
+        /// Accroches retenues, à dessiner (alignements, angle).
+        guides: Vec<Guide>,
+        /// Angle (°) avec la direction de référence du départ, s'il y en a
+        /// une (tronçon précédent, route accrochée).
+        angle_deg: Option<f32>,
+        /// Pente du terrain d'un bout à l'autre (%).
+        slope_pct: f32,
     },
     /// Point de contrôle posé, arrivée pas encore choisie (route courbe).
     Control {
@@ -357,6 +364,14 @@ pub struct ToolController {
     hold: f32,
     /// Ligne de bus en cours : arrêts choisis (identifiants).
     stops: Vec<u32>,
+    /// Route droite en cours : direction du tronçon précédent, référence
+    /// des angles du suivant.
+    heading: Option<[f32; 2]>,
+    /// Accroches du tracé de route.
+    pub snaps: Snaps,
+    /// Maj enfoncée : accroches coupées le temps du geste (les nœuds et
+    /// les routes accrochent toujours).
+    pub free: bool,
 }
 
 /// Un passage du pinceau tous les… (s), bouton maintenu sur place.
@@ -364,7 +379,17 @@ const DAB_S: f32 = 0.1;
 
 impl Default for ToolController {
     fn default() -> Self {
-        Self { tool: Tool::Select, points: Vec::new(), drag_from: None, tangent: None, hold: 0.0, stops: Vec::new() }
+        Self {
+            tool: Tool::Select,
+            points: Vec::new(),
+            drag_from: None,
+            tangent: None,
+            hold: 0.0,
+            stops: Vec::new(),
+            heading: None,
+            snaps: Snaps::default(),
+            free: false,
+        }
     }
 }
 
@@ -398,6 +423,7 @@ impl ToolController {
         self.points.clear();
         self.drag_from = None;
         self.tangent = None;
+        self.heading = None;
         self.stops.clear();
     }
 
@@ -428,6 +454,7 @@ impl ToolController {
             self.points.clear();
             self.drag_from = None;
             self.tangent = None;
+            self.heading = None;
             self.stops.clear();
             return true;
         }
@@ -510,14 +537,24 @@ impl ToolController {
                 _ => Ghost::None,
             },
             Tool::Road { spec, curved } => {
-                let end = snap(world, cursor);
+                let snaps = if self.free { Snaps::NONE } else { self.snaps };
                 match (self.points.as_slice(), curved) {
-                    ([from], false) => road_ghost(world, *from, end, None, spec),
+                    ([from], false) => {
+                        let reference = self.heading.or_else(|| road_direction_at(world, *from));
+                        let end = snap_end(world, *from, reference, cursor, snaps);
+                        with_guides(road_ghost(world, *from, end.point, None, spec), end, reference, *from)
+                    }
                     ([from], true) => match self.tangent {
-                        Some(t) => road_ghost(world, *from, end, Some(smooth_control(*from, t, end)), spec),
+                        Some(t) => {
+                            let end = snap_end(world, *from, None, cursor, Snaps { angle: false, length: false, ..snaps });
+                            with_guides(road_ghost(world, *from, end.point, Some(smooth_control(*from, t, end.point)), spec), end, Some(t), *from)
+                        }
                         None => Ghost::Control { from: *from, control: cursor },
                     },
-                    ([from, control], true) => road_ghost(world, *from, end, Some(*control), spec),
+                    ([from, control], true) => {
+                        let end = snap_end(world, *from, None, cursor, Snaps { angle: false, length: false, ..snaps });
+                        with_guides(road_ghost(world, *from, end.point, Some(*control), spec), end, unit(*from, *control), *from)
+                    }
                     _ => Ghost::None,
                 }
             }
@@ -747,12 +784,14 @@ impl ToolController {
                 _ => self.points = vec![cursor],
             },
             Tool::Road { curved, .. } => {
-                let target = if curved && self.points.len() == 1 { cursor } else { snap(world, cursor) };
+                let target =
+                    if curved && self.points.len() == 1 { cursor } else { snap_start(world, cursor, if self.free { Snaps::NONE } else { self.snaps }) };
                 match ghost {
                     Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), .. } => {
                         // Direction d'arrivée, pour prolonger sans cassure.
                         let control = if curved { self.points.get(1).copied().or_else(|| self.tangent.map(|t| smooth_control(from, t, to))) } else { None };
                         self.tangent = control.and_then(|c| unit(c, to)).or_else(|| curved.then(|| unit(from, to)).flatten());
+                        self.heading = if curved { None } else { unit(from, to) };
                         commands.push(Command::BuildCurve {
                             from: point(from),
                             to: point(to),
@@ -970,7 +1009,205 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
     } else {
         Ok(())
     };
-    Ghost::Road { from, to, from_handle, to_handle, spec, length_m, validity }
+    let rise = (world.altitude_at(point(to)) - world.altitude_at(point(from))).to_f32();
+    let slope_pct = if length_m > 0.5 { rise / length_m * 100.0 } else { 0.0 };
+    Ghost::Road { from, to, from_handle, to_handle, spec, length_m, validity, guides: Vec::new(), angle_deg: None, slope_pct }
+}
+
+/// Accroches du tracé de route, activables une à une.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snaps {
+    /// Angle par pas de [`ANGLE_STEP_DEG`] avec la direction de référence.
+    pub angle: bool,
+    /// Longueur par pas de [`LENGTH_STEP_M`].
+    pub length: bool,
+    /// Prolongement et perpendiculaire des routes voisines.
+    pub align: bool,
+    /// Grille des tuiles.
+    pub grid: bool,
+}
+
+impl Snaps {
+    /// Aucune accroche (Maj enfoncée) : nœuds et routes accrochent encore.
+    pub const NONE: Self = Self { angle: false, length: false, align: false, grid: false };
+}
+
+impl Default for Snaps {
+    fn default() -> Self {
+        Self { angle: true, length: true, align: true, grid: false }
+    }
+}
+
+/// Pas des angles accrochés (°).
+pub const ANGLE_STEP_DEG: f32 = 15.0;
+/// Écart (°) en deçà duquel l'angle s'accroche.
+const ANGLE_CATCH_DEG: f32 = 4.0;
+/// Pas des longueurs accrochées (m), la largeur d'une tuile.
+pub const LENGTH_STEP_M: f32 = 8.0;
+/// Distance (m) en deçà de laquelle le curseur s'aligne.
+const ALIGN_CATCH_M: f32 = 3.0;
+/// Portée (m) des alignements : nœuds plus loin ignorés.
+const ALIGN_RANGE_M: f32 = 400.0;
+
+/// Ligne ou angle à dessiner près du tracé.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Guide {
+    /// Alignement (pointillés) de `a` à `b`.
+    Line { a: [f32; 2], b: [f32; 2] },
+    /// Arc au point `at`, de la direction `from` à la direction `to`.
+    Angle { at: [f32; 2], from: [f32; 2], to: [f32; 2] },
+}
+
+/// Arrivée retenue, et les guides qui l'expliquent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnappedEnd {
+    pub point: [f32; 2],
+    pub guides: Vec<Guide>,
+}
+
+/// Départ d'une route : nœud ou route proche, sinon la grille.
+#[must_use]
+pub fn snap_start(world: &World, cursor: [f32; 2], snaps: Snaps) -> [f32; 2] {
+    let snapped = snap(world, cursor);
+    if snapped != cursor || !snaps.grid {
+        return snapped;
+    }
+    grid_point(world, cursor)
+}
+
+fn grid_point(world: &World, p: [f32; 2]) -> [f32; 2] {
+    let size = world.config().tile_size_m as f32;
+    p.map(|v| (v / size).round() * size)
+}
+
+/// Arrivée d'un tronçon parti de `from`. Un nœud ou une route proche
+/// l'emporte (carrefour) ; sinon l'angle, puis l'alignement, puis la
+/// longueur, puis la grille.
+#[must_use]
+pub fn snap_end(world: &World, from: [f32; 2], reference: Option<[f32; 2]>, cursor: [f32; 2], snaps: Snaps) -> SnappedEnd {
+    let snapped = snap(world, cursor);
+    if snapped != cursor {
+        return SnappedEnd { point: snapped, guides: Vec::new() };
+    }
+    let mut guides = Vec::new();
+    let length = dist(from, cursor);
+    if length < 1.0 {
+        return SnappedEnd { point: cursor, guides };
+    }
+    // Direction accrochée : un multiple de 15° de la référence (de l'axe
+    // des x sans référence).
+    let base = reference.unwrap_or([1.0, 0.0]);
+    let mut direction = [(cursor[0] - from[0]) / length, (cursor[1] - from[1]) / length];
+    let mut ray = false;
+    if snaps.angle {
+        let turn = (base[0] * direction[1] - base[1] * direction[0]).atan2(base[0] * direction[0] + base[1] * direction[1]).to_degrees();
+        let rounded = (turn / ANGLE_STEP_DEG).round() * ANGLE_STEP_DEG;
+        if (turn - rounded).abs() <= ANGLE_CATCH_DEG {
+            let (sin, cos) = rounded.to_radians().sin_cos();
+            direction = [base[0] * cos - base[1] * sin, base[0] * sin + base[1] * cos];
+            ray = true;
+        }
+    }
+    let along = |d: f32| [from[0] + direction[0] * d, from[1] + direction[1] * d];
+    let mut point = if ray { along(length) } else { cursor };
+    // Alignement : prolongement ou perpendiculaire d'une route voisine.
+    let mut aligned = false;
+    if snaps.align {
+        let mut best: Option<(f32, [f32; 2], [f32; 2])> = None;
+        for (origin, axis) in alignment_lines(world, cursor, from) {
+            let candidate = if ray {
+                // Croisement du rayon accroché et de la ligne.
+                line_crossing(from, direction, origin, axis).filter(|q| dist(*q, from) > 1.0)
+            } else {
+                let t = (cursor[0] - origin[0]) * axis[0] + (cursor[1] - origin[1]) * axis[1];
+                Some([origin[0] + axis[0] * t, origin[1] + axis[1] * t])
+            };
+            let Some(q) = candidate else { continue };
+            let off = dist(q, point);
+            if off <= ALIGN_CATCH_M && best.is_none_or(|(d, ..)| off < d) {
+                best = Some((off, q, origin));
+            }
+        }
+        if let Some((_, q, origin)) = best {
+            point = q;
+            aligned = true;
+            guides.push(Guide::Line { a: origin, b: q });
+        }
+    }
+    if !aligned {
+        if snaps.length {
+            let d = dist(from, point);
+            let rounded = (d / LENGTH_STEP_M).round() * LENGTH_STEP_M;
+            let unit_dir = unit(from, point).unwrap_or(direction);
+            point = [from[0] + unit_dir[0] * rounded, from[1] + unit_dir[1] * rounded];
+        } else if snaps.grid && !ray {
+            point = grid_point(world, point);
+        }
+    }
+    if ray {
+        guides.push(Guide::Angle { at: from, from: base, to: direction });
+    }
+    SnappedEnd { point, guides }
+}
+
+/// Lignes d'alignement près du curseur : pour chaque bout de route voisin
+/// (hors le départ), son prolongement et sa perpendiculaire.
+fn alignment_lines(world: &World, cursor: [f32; 2], from: [f32; 2]) -> Vec<([f32; 2], [f32; 2])> {
+    let roads = world.roads();
+    let mut lines = Vec::new();
+    for (_, seg) in roads.segments() {
+        for (node, t) in [(seg.a, Fixed::ZERO), (seg.b, Fixed::ONE)] {
+            let Some(n) = roads.node(node) else { continue };
+            let origin = [n.pos.x.to_f32(), n.pos.y.to_f32()];
+            if dist(origin, cursor) > ALIGN_RANGE_M || dist(origin, from) < 0.5 {
+                continue;
+            }
+            let Some(axis) = curve_direction(&seg.curve, t) else { continue };
+            lines.push((origin, axis));
+            lines.push((origin, [-axis[1], axis[0]]));
+        }
+    }
+    lines
+}
+
+/// Croisement du rayon `from + s·dir` et de la droite `origin + t·axis`
+/// (en avant du départ seulement).
+fn line_crossing(from: [f32; 2], dir: [f32; 2], origin: [f32; 2], axis: [f32; 2]) -> Option<[f32; 2]> {
+    let denom = dir[0] * axis[1] - dir[1] * axis[0];
+    if denom.abs() < 1e-3 {
+        return None;
+    }
+    let s = ((origin[0] - from[0]) * axis[1] - (origin[1] - from[1]) * axis[0]) / denom;
+    (s > 0.0).then(|| [from[0] + dir[0] * s, from[1] + dir[1] * s])
+}
+
+/// Direction d'une route au point `p` (nœud ou point de son axe) : la
+/// référence des angles d'une route qui en part.
+fn road_direction_at(world: &World, p: [f32; 2]) -> Option<[f32; 2]> {
+    let roads = world.roads();
+    let (id, t, _) = roads.nearest_on_road(point(p), Fixed::from_int(2))?;
+    curve_direction(&roads.segment(id)?.curve, t)
+}
+
+/// Direction (unitaire) d'une courbe en `t`. Une route droite a des
+/// poignées nulles, donc une dérivée nulle à ses bouts : on prend la corde
+/// d'un petit pas le long de la courbe.
+fn curve_direction(curve: &sim_core::spline::BezierCubic, t: Fixed) -> Option<[f32; 2]> {
+    let step = Fixed::from_ratio(1, 64);
+    let (t0, t1) = if t + step > Fixed::ONE { (t - step, t) } else { (t, t + step) };
+    let (a, b) = (curve.eval(t0), curve.eval(t1));
+    unit([a.x.to_f32(), a.y.to_f32()], [b.x.to_f32(), b.y.to_f32()])
+}
+
+/// Ajoute au fantôme d'une route les guides de son arrivée et son angle.
+fn with_guides(mut ghost: Ghost, end: SnappedEnd, reference: Option<[f32; 2]>, from: [f32; 2]) -> Ghost {
+    if let Ghost::Road { guides, angle_deg, to, from_handle, .. } = &mut ghost {
+        *guides = end.guides;
+        // Direction de départ : la poignée si la route est courbe.
+        let start = if *from_handle == [0.0, 0.0] { unit(from, *to) } else { unit([0.0, 0.0], *from_handle) };
+        *angle_deg = reference.zip(start).map(|(r, s)| (r[0] * s[0] + r[1] * s[1]).clamp(-1.0, 1.0).acos().to_degrees());
+    }
+    ghost
 }
 
 /// Barrage sous le curseur.
@@ -1158,9 +1395,10 @@ mod tests {
         tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
         assert!(tool.release(&w, Some([40.0, 40.0])).is_empty());
         assert_eq!(tool.step(), 1);
-        let ghost = tool.ghost(&w, Some([140.0, 40.0]));
-        assert!(matches!(ghost, Ghost::Road { validity: Ok(()), length_m, .. } if (length_m - 100.0).abs() < 0.5));
-        let commands = tool.release(&w, Some([140.0, 40.0]));
+        // Longueur accrochée par pas de 8 m : 101 m → 104 m.
+        let ghost = tool.ghost(&w, Some([141.0, 40.0]));
+        assert!(matches!(ghost, Ghost::Road { validity: Ok(()), length_m, .. } if (length_m - 104.0).abs() < 0.5));
+        let commands = tool.release(&w, Some([141.0, 40.0]));
         assert_eq!(commands.len(), 1);
         for c in commands {
             w.queue(c);
@@ -1169,12 +1407,86 @@ mod tests {
         assert_eq!(w.roads().live_segments(), 1);
         // Le tracé continue depuis l'arrivée, accrochée au nœud existant.
         assert_eq!(tool.step(), 1);
-        for c in tool.release(&w, Some([140.0, 140.0])) {
+        for c in tool.release(&w, Some([144.0, 140.0])) {
             w.queue(c);
         }
         w.tick();
         assert_eq!(w.roads().live_segments(), 2);
         assert!(w.roads().node_count() <= 3, "les deux tronçons partagent le nœud");
+    }
+
+    /// Arrivée du fantôme d'une route droite.
+    fn ghost_end(tool: &ToolController, w: &World, cursor: [f32; 2]) -> ([f32; 2], Vec<Guide>, Option<f32>) {
+        match tool.ghost(w, Some(cursor)) {
+            Ghost::Road { to, guides, angle_deg, .. } => (to, guides, angle_deg),
+            other => panic!("fantôme de route attendu : {other:?}"),
+        }
+    }
+
+    #[test]
+    fn straight_roads_snap_to_angles_and_lengths() {
+        let mut w = world();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.release(&w, Some([100.0, 100.0]));
+        // Sans route alentour : angle accroché sur l'axe des x, longueur
+        // par pas de 8 m.
+        let (to, guides, _) = ghost_end(&tool, &w, [181.0, 102.0]);
+        assert!(dist(to, [180.0, 100.0]) < 0.01, "{to:?}");
+        assert!(guides.iter().any(|g| matches!(g, Guide::Angle { .. })));
+        for c in tool.release(&w, Some([181.0, 102.0])) {
+            w.queue(c);
+        }
+        w.tick();
+        // Le suivant part du tronçon posé : 90° à 3° près s'accroche.
+        let (to, _, angle) = ghost_end(&tool, &w, [182.0, 157.0]);
+        assert!(dist(to, [180.0, 156.0]) < 0.01, "{to:?}");
+        assert!((angle.unwrap() - 90.0).abs() < 0.01);
+        // 45° aussi ; un angle quelconque reste libre.
+        let (to, _, angle) = ghost_end(&tool, &w, [180.0 + 41.0, 100.0 + 42.0]);
+        assert!((angle.unwrap() - 45.0).abs() < 0.01, "{to:?}");
+        let (_, guides, angle) = ghost_end(&tool, &w, [180.0 + 40.0, 100.0 + 18.0]);
+        assert!(!guides.iter().any(|g| matches!(g, Guide::Angle { .. })));
+        assert!((angle.unwrap() - 24.2).abs() < 1.0, "{angle:?}");
+        // Maj : plus d'accroche du tout.
+        tool.free = true;
+        let (to, guides, _) = ghost_end(&tool, &w, [182.0, 161.0]);
+        assert_eq!(to, [182.0, 161.0]);
+        assert!(guides.is_empty());
+    }
+
+    #[test]
+    fn roads_line_up_with_their_neighbours() {
+        let mut w = world();
+        // Une rue nord-sud en x = 100.
+        w.queue(Command::BuildRoad { from: point([100.0, 40.0]), to: point([100.0, 120.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        assert_eq!(w.roads().live_segments(), 1);
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.snaps.angle = false;
+        tool.snaps.length = false;
+        tool.release(&w, Some([300.0, 300.0]));
+        // Près du prolongement de la rue (x = 100) : le point s'y met.
+        let (to, guides, _) = ghost_end(&tool, &w, [102.0, 251.0]);
+        assert!((to[0] - 100.0).abs() < 0.01, "{to:?}");
+        assert!(matches!(guides.as_slice(), [Guide::Line { .. }]));
+        // Perpendiculaire au bout nord (y = 120).
+        let (to, _, _) = ghost_end(&tool, &w, [200.0, 122.0]);
+        assert!((to[1] - 120.0).abs() < 0.01, "{to:?}");
+        // Accroche coupée : rien.
+        tool.snaps.align = false;
+        assert_eq!(ghost_end(&tool, &w, [102.0, 251.0]).0, [102.0, 251.0]);
+    }
+
+    #[test]
+    fn the_grid_places_the_start_on_tile_corners() {
+        let w = world();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.snaps.grid = true;
+        tool.release(&w, Some([101.0, 99.0]));
+        assert_eq!(tool.points, vec![[104.0, 96.0]]);
     }
 
     #[test]

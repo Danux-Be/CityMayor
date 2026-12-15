@@ -148,7 +148,7 @@ impl Plugin for HudPlugin {
                 hud_keys,
                 tool_input,
                 tool_test,
-                update_ghost,
+                (update_ghost, update_guides),
                 update_stats,
                 update_feed,
                 update_tooltip,
@@ -468,12 +468,54 @@ impl Category {
     }
 }
 
+/// Accroches réglables de l'outil de route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapKind {
+    Angle,
+    Length,
+    Align,
+    Grid,
+}
+
+impl SnapKind {
+    const ALL: [Self; 4] = [Self::Angle, Self::Length, Self::Align, Self::Grid];
+
+    fn flag(self, snaps: &mut city_ui::tools::Snaps) -> &mut bool {
+        match self {
+            Self::Angle => &mut snaps.angle,
+            Self::Length => &mut snaps.length,
+            Self::Align => &mut snaps.align,
+            Self::Grid => &mut snaps.grid,
+        }
+    }
+
+    const fn message_key(self) -> &'static str {
+        match self {
+            Self::Angle => "tool-snap-angle",
+            Self::Length => "tool-snap-length",
+            Self::Align => "tool-snap-align",
+            Self::Grid => "tool-snap-grid",
+        }
+    }
+
+    const fn icon(self) -> &'static str {
+        match self {
+            Self::Angle => "snap_angle",
+            Self::Length => "snap_length",
+            Self::Align => "snap_align",
+            Self::Grid => "snap_grid",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Speed(u8),
     Category(Category),
     Road(usize),
     Curved(bool),
+    /// Accroche du tracé de route, activée ou coupée au clic.
+    Snap(SnapKind),
     Roundabout(usize),
     Zone(ZoneType),
     ServiceGroup(ServiceGroup),
@@ -793,6 +835,7 @@ fn action_icon(action: Action) -> Option<&'static str> {
         .unwrap_or("roads"),
         Action::Curved(true) => "curved",
         Action::Curved(false) => "straight",
+        Action::Snap(kind) => kind.icon(),
         Action::Roundabout(i) => {
             if i >= 2 {
                 "roundabout_large"
@@ -954,6 +997,10 @@ struct FeedLine(usize);
 #[derive(Component)]
 struct GhostMesh;
 
+/// Guides d'accroche du tracé de route, en blanc franc au-dessus du fantôme.
+#[derive(Component)]
+struct GuideMesh;
+
 /// Police de l'interface, chargée au démarrage (`screens`).
 #[derive(Resource, Debug)]
 pub(crate) struct HudFont(pub(crate) Handle<Font>);
@@ -1015,6 +1062,22 @@ fn setup_hud(
         GhostMesh,
         Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
         MeshMaterial3d(materials.add(StandardMaterial::default())),
+        Transform::default(),
+        Visibility::Hidden,
+        NoFrustumCulling,
+        bevy::light::NotShadowCaster,
+    ));
+    commands.spawn((
+        GuideMesh,
+        Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 0.9),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            depth_bias: 2.0e9,
+            ..default()
+        })),
         Transform::default(),
         Visibility::Hidden,
         NoFrustumCulling,
@@ -1272,6 +1335,9 @@ fn setup_hud(
     sub(&mut commands, Category::Roads, &|p| {
         spawn_button(p, &hud_font, t("tool-straight"), Action::Curved(false), 0.0);
         spawn_button(p, &hud_font, t("tool-curved"), Action::Curved(true), 0.0);
+        for kind in SnapKind::ALL {
+            spawn_button(p, &hud_font, t(kind.message_key()), Action::Snap(kind), 0.0);
+        }
         for (i, (key, _)) in RoadSpec::CATALOGUE.iter().enumerate() {
             spawn_button(p, &hud_font, t(key), Action::Road(i), 0.0);
         }
@@ -1992,6 +2058,7 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Category(c) => tools.open == Some(c) || c.direct_tool() == Some(tools.controller.tool),
         Action::Road(i) => matches!(tools.controller.tool, Tool::Road { .. }) && tools.road == i,
         Action::Curved(c) => matches!(tools.controller.tool, Tool::Road { .. }) && tools.curved == c,
+        Action::Snap(kind) => *kind.flag(&mut tools.controller.snaps.clone()),
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
         Action::Zone(z) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone == z,
         Action::ZoneShape(b) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone_brush == b,
@@ -2062,6 +2129,10 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             tools.road = i;
             let tool = road_tool(tools);
             tools.controller.set_tool(tool);
+        }
+        Action::Snap(kind) => {
+            let flag = kind.flag(&mut tools.controller.snaps);
+            *flag = !*flag;
         }
         Action::Curved(c) => {
             tools.curved = c;
@@ -2471,9 +2542,15 @@ fn tool_input(
     motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
     test: Res<ToolTest>,
     time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
 ) {
     if test.active {
         return;
+    }
+    // Maj : tracé libre, sans accroche (nœuds et routes exceptés).
+    let free = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if tools.controller.free != free {
+        tools.controller.free = free;
     }
     let cursor = windows.iter().next().and_then(Window::cursor_position);
     if tools.controller.tool == Tool::Select {
@@ -4007,6 +4084,90 @@ fn terrain_ghost(world: &World, center: [f32; 2], stroke: &TerrainStroke, plan: 
     data
 }
 
+/// Montre les guides du fantôme de route (rien pour les autres fantômes).
+fn update_guides(
+    tools: Res<Tools>,
+    sim: Res<Sim>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut guide: Query<(&Mesh3d, &mut Visibility), With<GuideMesh>>,
+    mut last: Local<Vec<city_ui::tools::Guide>>,
+) {
+    let Ok((mesh, mut visibility)) = guide.single_mut() else { return };
+    let guides = match &tools.ghost {
+        Some(Ghost::Road { guides, .. }) => guides.as_slice(),
+        _ => &[],
+    };
+    if *last == guides {
+        return;
+    }
+    last.clear();
+    last.extend_from_slice(guides);
+    let mut data = urban::UrbanMesh::default();
+    guide_mesh(&sim.world, guides, &mut data);
+    if data.is_empty() {
+        *visibility = Visibility::Hidden;
+        return;
+    }
+    if let Some(mut target) = meshes.get_mut(&mesh.0) {
+        let normals = vec![[0.0, 1.0, 0.0]; data.positions.len()];
+        *target = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_indices(bevy::mesh::Indices::U32(data.indices));
+    }
+    *visibility = Visibility::Visible;
+}
+
+/// Guides d'accroche : alignements en pointillés, arc de l'angle, en
+/// bandes fines posées au-dessus du sol.
+fn guide_mesh(world: &World, guides: &[city_ui::tools::Guide], data: &mut urban::UrbanMesh) {
+    use city_ui::tools::Guide;
+    const HALF_M: f32 = 0.35;
+    let mut dash = |a: [f32; 2], b: [f32; 2]| {
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dz);
+        if l < 1e-3 {
+            return;
+        }
+        let (nx, nz) = (-dz / l * HALF_M, dx / l * HALF_M);
+        let lift = |x: f32, z: f32| [x, ground_altitude_m(world, x, z) + 1.0, z];
+        // Même sens que les cases de démolition : face vers le haut.
+        let quad = [lift(a[0] - nx, a[1] - nz), lift(b[0] - nx, b[1] - nz), lift(b[0] + nx, b[1] + nz), lift(a[0] + nx, a[1] + nz)];
+        data.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], urban::Layer::Marking, [1.0; 3], [0.0, 1.0, 0.0]);
+    };
+    for guide in guides {
+        match *guide {
+            Guide::Line { a, b } => {
+                // Tirets de 3 m tous les 6 m, au plus 400 m.
+                let l = ((b[0] - a[0]).hypot(b[1] - a[1])).min(400.0);
+                let dir = [(b[0] - a[0]) / l.max(1e-3), (b[1] - a[1]) / l.max(1e-3)];
+                let mut s = 0.0;
+                while s < l {
+                    let e = (s + 3.0).min(l);
+                    dash([a[0] + dir[0] * s, a[1] + dir[1] * s], [a[0] + dir[0] * e, a[1] + dir[1] * e]);
+                    s += 6.0;
+                }
+            }
+            Guide::Angle { at, from, to } => {
+                // Arc de 12 m de rayon, de la référence au tronçon.
+                let (a0, a1) = (from[1].atan2(from[0]), to[1].atan2(to[0]));
+                let mut sweep = a1 - a0;
+                sweep = (sweep + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                let n = ((sweep.abs() / 0.12).ceil() as usize).max(1);
+                let p = |k: usize| {
+                    let t = a0 + sweep * k as f32 / n as f32;
+                    [at[0] + t.cos() * 12.0, at[1] + t.sin() * 12.0]
+                };
+                for k in 0..n {
+                    dash(p(k), p(k + 1));
+                }
+                // Rayon de référence.
+                dash(at, [at[0] + from[0] * 14.0, at[1] + from[1] * 14.0]);
+            }
+        }
+    }
+}
+
 /// Ruban de route fantôme le long d'une courbe (m), au-dessus du sol.
 fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f32; 2], spec: RoadSpec) -> RoadStrip {
     let c0 = [from[0] + fh[0], from[1] + fh[1]];
@@ -4439,8 +4600,15 @@ fn update_tooltip(
     };
     let hint = texts.text(tools.controller.tool.hint_key(tools.controller.step()));
     let (message, error) = match &tools.ghost {
-        Some(Ghost::Road { spec, length_m, validity, .. }) => {
-            let details = texts.format("tool-road-details", &[("name", Arg::from(text::road_type(&texts, *spec))), ("length", Arg::from(length_m.round()))]);
+        Some(Ghost::Road { spec, length_m, validity, angle_deg, slope_pct, .. }) => {
+            let mut details =
+                texts.format("tool-road-details", &[("name", Arg::from(text::road_type(&texts, *spec))), ("length", Arg::from(length_m.round()))]);
+            if let Some(angle) = angle_deg {
+                details.push_str(" · ");
+                details.push_str(&texts.format("tool-road-angle", &[("angle", Arg::from(angle.round()))]));
+            }
+            details.push_str(" · ");
+            details.push_str(&texts.format("tool-road-slope", &[("slope", Arg::from((slope_pct * 10.0).round() / 10.0))]));
             match validity {
                 Ok(()) => (format!("{details}\n{hint}"), false),
                 Err(key) => (format!("{details}\n{}", texts.text(key)), true),
@@ -5013,6 +5181,9 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("22-service-fantome", Tool::Service(ServiceKind::SmallPark), vec![(false, false, p(-40.0, -22.0))]),
         ("23-service-pose", Tool::Service(ServiceKind::SmallPark), vec![(false, true, p(-40.0, -22.0)), (false, false, p(-60.0, -22.0))]),
         ("24-service-demolition", Tool::Bulldoze, vec![(false, false, p(-40.0, -22.0))]),
+        // Accroches : depuis le bout de la rue posée, angle droit et
+        // longueur ronde, avec le sous-menu des routes ouvert.
+        ("25-route-accroches", road, vec![(true, true, p(100.0, 0.0)), (false, false, p(103.0, -67.0))]),
     ]
 }
 
@@ -5038,7 +5209,12 @@ fn tool_test(
     };
     if test.elapsed == 0.0 {
         for mut camera in &mut orbit {
-            camera.look_at(Vec3::new(TEST_X, 0.0, TEST_Z + 30.0), 0.35, 0.85, 300.0);
+            if name == "25-route-accroches" {
+                // De près : l'arc de l'angle et les tirets se lisent.
+                camera.look_at(Vec3::new(TEST_X + 100.0, 0.0, TEST_Z + 15.0), 0.35, 0.95, 130.0);
+            } else {
+                camera.look_at(Vec3::new(TEST_X, 0.0, TEST_Z + 30.0), 0.35, 0.85, 300.0);
+            }
         }
         if tools.controller.tool != tool {
             tools.controller.set_tool(tool);
@@ -5048,6 +5224,7 @@ fn tool_test(
             Tool::Terrain { .. } => Some(Category::Terrain),
             Tool::Paint { .. } => Some(Category::Paint),
             Tool::Zone { .. } => Some(Category::Zoning),
+            Tool::Road { .. } if name == "25-route-accroches" => Some(Category::Roads),
             Tool::Service(kind) => {
                 tools.service_group = kind.group();
                 Some(Category::Services)
