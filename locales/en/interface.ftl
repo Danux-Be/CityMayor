@@ -70,10 +70,16 @@ tool-roundabout-small = Small
 tool-roundabout-medium = Medium
 tool-roundabout-large = Large
 tool-road-details = { $name } · { $length } m
+tool-road-angle = { $angle }°
+tool-snap-angle = Snap angles
+tool-snap-length = Snap lengths
+tool-snap-align = Line up
+tool-snap-grid = Grid
+tool-road-slope = slope { $slope } %
 
 tool-hint-select = Choose a tool below.
 tool-hint-road-start = Click to start the road.
-tool-hint-road-end = Click to end the road. Right-click to stop.
+tool-hint-road-end = Click to end the road. Hold Shift to place it freely. Right-click to stop.
 tool-hint-curve-control = Click to set the bend of the curve.
 tool-hint-roundabout = Click to place the roundabout.
 tool-hint-zone-start = Click to place the first corner of the zone.

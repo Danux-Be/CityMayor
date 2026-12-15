@@ -106,3 +106,7 @@ quit
 save
 home
 continue
+snap_angle
+snap_length
+snap_align
+snap_grid

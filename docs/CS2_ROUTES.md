@@ -75,7 +75,7 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 
 | Lot | Contenu | Règles | On valide sur |
 |---|---|---|---|
-| R1 | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
+| R1 (R1a fait) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
 | R2 | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
 | R3 | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
 | R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 31 | Une rue de chaque type, vue de près |
@@ -110,6 +110,26 @@ R1 se livre en trois parties :
   les carrefours restent.
 - **Annulation** (Ctrl+Z) : routes posées, démolies, remplacées ; refusée
   si un bâtiment s'est construit dessus depuis.
+
+## Ce que fait R1a : accroches et guides
+
+- Une route droite s'accroche à l'angle par pas de 15° (à 4° près). La
+  référence est le tronçon précédent, la route d'où elle part, ou l'axe
+  des x. La longueur s'accroche par pas de 8 m.
+- **Alignement** : à 3 m près, l'arrivée se pose sur le prolongement ou
+  la perpendiculaire d'un bout de route voisin (400 m alentour). Combiné à
+  l'angle, c'est le croisement des deux.
+- **Grille** (coupée par défaut) : le départ se pose sur les coins de
+  tuile ; l'arrivée aussi quand l'angle est libre.
+- Nœuds et routes proches gardent la priorité (carrefours).
+- **Maj** enfoncée : tracé libre.
+- Quatre boutons du sous-menu des routes allument ou coupent chaque
+  accroche.
+- Guides en blanc au-dessus du fantôme : arc de l'angle et tirets de
+  l'alignement.
+- L'infobulle affiche l'angle et la pente du terrain d'un bout à l'autre.
+- Aucune règle de simulation ne change : la simulation reçoit des points
+  déjà accrochés.
 
 ## Points d'attention
 

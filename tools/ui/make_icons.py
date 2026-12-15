@@ -154,6 +154,11 @@ ICONS = {
     "save": p("M8 8 h26 l6 6 v26 h-32 z") + r(15, 8, 16, 10, 1, T) + r(14, 26, 20, 14, 2, H),
     "home": p("M6 22 L24 7 L42 22 M10 19 V41 H38 V19") + p("M20 41 V29 h8 v12", T),
     "continue": p("M10 24 a14 14 0 1 0 4 -10") + p("M8 8 v8 h8") + p("M21 18 l9 6 l-9 6 z", F),
+    # Accroches de l'outil de route : angle, longueur, alignement, grille.
+    "snap_angle": p("M8 40 H42 M8 40 L36 12") + p("M24 40 A16 16 0 0 0 19.3 28.7", T) + c(8, 40, 3, F),
+    "snap_length": p("M6 30 H42 M6 24 v12 M42 24 v12") + p("M15 30 v-4 M24 30 v-6 M33 30 v-4", T),
+    "snap_align": p("M10 38 L24 24") + p("M27 21 l3 -3 M33 15 l3 -3 M39 9 l2 -2", T) + c(10, 38, 3, F) + c(24, 24, 3, F),
+    "snap_grid": p("M8 16 H40 M8 28 H40 M8 40 H40 M16 8 V40 M28 8 V40 M40 8 V40", T) + c(28, 28, 4, F),
 }
 
 
