@@ -945,7 +945,7 @@ pub fn site_for(world: &World, roads: &RoadIndex, tile: TileId) -> Option<Site> 
     }
     let lot = lot_for(world, roads, tile)?;
     let b = world.buildings().get(world.buildings().at(tile)?)?;
-    let (stage, within) = b.stage(world.current_tick());
+    let (stage, within) = drawn_stage(b, world.current_tick());
     Some(Site { lot, tiles: vec![tile], kind: b.kind, capacity: world.building_density(b), stage, within: within.to_f32() })
 }
 
@@ -1006,9 +1006,11 @@ pub fn archetype(kind: BuildingKind, capacity: u32) -> (Archetype, u32) {
         BuildingKind::Household if capacity <= 14 => (Archetype::House, 1),
         BuildingKind::Household if capacity <= 26 => (Archetype::House, 2),
         BuildingKind::Household if capacity <= 36 => (Archetype::Townhouse, 3),
-        BuildingKind::Household => (Archetype::Apartments, (3 + (capacity - 36) / 4).min(6)),
+        // Au-delà de 48 (règles 27, montée de niveau) : jusqu'à dix étages.
+        BuildingKind::Household => (Archetype::Apartments, (3 + (capacity - 36) / 4).min(if capacity > 48 { 10 } else { 6 })),
         BuildingKind::Shop if capacity <= 22 => (Archetype::Shop, (capacity.saturating_sub(4) / 6).min(3)),
-        BuildingKind::Shop => (Archetype::Offices, (3 + (capacity - 22) / 2).min(8)),
+        // Au-delà de 28 (règles 27) : jusqu'à douze étages.
+        BuildingKind::Shop => (Archetype::Offices, (3 + (capacity - 22) / 2).min(if capacity > 28 { 12 } else { 8 })),
         BuildingKind::Factory => (Archetype::Factory, 1),
     }
 }
@@ -1271,6 +1273,30 @@ pub fn push_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
         return;
     }
     finished_building(world, mesh, lot, kind, capacity);
+    if within < 1.0 {
+        renovation_scaffolding(world, mesh, lot, kind, capacity);
+    }
+}
+
+/// Stade à dessiner : celui du chantier ; pendant une surélévation (règles
+/// 27), `Complete` avec l'avancement des travaux, sous 1.
+#[must_use]
+pub fn drawn_stage(building: &sim_core::Building, now: sim_core::Tick) -> (ConstructionStage, sim_core::Fixed) {
+    match building.renovation(now) {
+        Some(done) => (ConstructionStage::Complete, done.min(sim_core::Fixed::from_permille(999))),
+        None => building.stage(now),
+    }
+}
+
+/// Échafaudages d'une surélévation : le bâtiment, déjà à sa nouvelle hauteur,
+/// reste habité ; ni palissade ni terre retournée.
+fn renovation_scaffolding(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: BuildingKind, capacity: u32) {
+    if let Some(massing) = crate::massing::Massing::of(lot, kind, capacity) {
+        massing.scaffold(world, mesh, lot);
+        return;
+    }
+    let (fp, floor, top) = shell(world, lot, kind, capacity);
+    scaffolding(mesh, lot, &fp, floor, top - floor);
 }
 
 /// Emprise bâtie d'un bâtiment du catalogue sur sa parcelle.
@@ -2216,6 +2242,8 @@ fn visual_step(stage: ConstructionStage, within: f32) -> u64 {
         ConstructionStage::Foundations => (within * 3.0) as u64,
         ConstructionStage::Structure => (within * 4.0) as u64,
         ConstructionStage::Finishing => u64::from(within >= 0.35) + u64::from(within >= 0.75),
+        // Surélévation en cours (règles 27) : échafaudages posés.
+        ConstructionStage::Complete => u64::from(within < 1.0),
         _ => 0,
     }
 }
@@ -2238,7 +2266,7 @@ pub fn buildings_signature(world: &World, x0: u32, y0: u32, x1: u32, y1: u32) ->
             if let Some(building) = world.buildings().at(tile).and_then(|id| world.buildings().get(id)) {
                 let kind = building.kind as u64;
                 // Chantier : stade, et quart d'avancement (la structure monte).
-                let (stage, within) = building.stage(now);
+                let (stage, within) = drawn_stage(building, now);
                 let step = (stage as u64) << 8 | visual_step(stage, within.to_f32());
                 let base = (u64::from(tile.raw()) << 20) ^ (kind << 16) ^ u64::from(building.capacity) ^ (u64::from(building.wealth) << 56);
                 // Une route neuve peut raccourcir la parcelle.

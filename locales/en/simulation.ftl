@@ -88,6 +88,7 @@ construction-site-preparation = Site preparation
 construction-foundations = Foundations
 construction-structure = Structural work
 construction-finishing = Finishing works
+construction-raising = Raising works
 construction-complete = Completed
 construction-progress = { $stage } ({ $percent }%)
 event-household-emptied = A home was abandoned

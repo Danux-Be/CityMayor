@@ -259,6 +259,14 @@ pub enum SimEvent {
         id: BuildingId,
         kind: BuildingKind,
     },
+    /// Un bâtiment est monté de niveau (règles 27) : travaux de surélévation.
+    BuildingLeveled {
+        id: BuildingId,
+        tile: TileId,
+        kind: BuildingKind,
+        level: u8,
+        capacity: u32,
+    },
     /// Des segments de route ont été démolis.
     RoadsRemoved {
         count: u32,
@@ -526,6 +534,8 @@ pub struct World {
     traffic_tiles: Grid<Fixed>,
     walk_tiles: Grid<Fixed>,
     growth_cursor: [usize; 3],
+    /// Prochain emplacement examiné pour la montée de niveau (règles 27).
+    level_cursor: usize,
     population_cursor: usize,
     events: Vec<SimEvent>,
     /// Bilan électrique (règles [`POWER_RULES`] et plus).
@@ -630,7 +640,31 @@ pub struct World {
 /// 26. Parcelles découpées d'après le zonage : une à quatre cases de façade,
 ///     un fond qui va jusqu'à la voisine ; une parcelle bâtie ne bouge plus.
 ///     Une zone en forme libre touche toujours une rue, et s'y colle.
-pub const RULES: u32 = 26;
+/// 27. Montée de niveau : un bâtiment livré depuis deux jours, demandé par
+///     la ville, alimenté en courant et en eau, plein s'il loge, sur un
+///     terrain qui a pris de la valeur, monte d'un niveau (trois au plus) ;
+///     il se surélève sans changer de nature, ses occupants restent pendant
+///     les travaux.
+pub const RULES: u32 = 27;
+
+/// Premières règles où les bâtiments montent de niveau.
+pub const LEVEL_RULES: u32 = 27;
+
+/// Niveau le plus haut.
+pub const MAX_LEVEL: u8 = 3;
+
+/// Bâtiments examinés par tick pour la montée de niveau.
+const LEVEL_SCAN: usize = 8;
+
+/// Âge minimal d'un bâtiment (ou de sa dernière surélévation) avant de monter.
+const LEVEL_AGE_DAYS: u64 = 2;
+
+/// Valeur foncière minimale (‰) pour atteindre le niveau 2, puis 3.
+const LEVEL_LAND_PERMILLE: [u16; 2] = [450, 600];
+
+/// Densité visée (dixièmes) au niveau 2, puis 3, par rapport à un bâtiment
+/// neuf sur le même terrain.
+const LEVEL_DENSITY_TENTHS: [u32; 2] = [13, 16];
 
 /// Premières règles avec des parcelles de tailles variées.
 pub const PARCEL_RULES: u32 = 26;
@@ -784,6 +818,7 @@ impl World {
             traffic_tiles: Grid::new_filled(width, height, Fixed::ZERO),
             walk_tiles: Grid::new_filled(width, height, Fixed::ZERO),
             growth_cursor: [0; 3],
+            level_cursor: 0,
             population_cursor: 0,
             events: Vec::new(),
             power: crate::power::PowerGrid::default(),
@@ -1283,6 +1318,7 @@ impl World {
         self.step_flood();
         self.move_population();
         self.grow();
+        self.step_levels();
         let generation = self.traffic.generation();
         let transit = self.transit_on().then_some(&self.transit);
         self.traffic.step(&self.roads, &self.buildings, &self.lots, self.tick, self.rules, transit);
@@ -3909,6 +3945,85 @@ impl World {
         }
     }
 
+    /// Montée de niveau (règles 27) : `LEVEL_SCAN` emplacements par tick, à
+    /// tour de rôle ; coût constant quelle que soit la taille de la ville.
+    fn step_levels(&mut self) {
+        if self.rules < LEVEL_RULES {
+            return;
+        }
+        let count = self.buildings.slot_count();
+        let mut leveled = false;
+        for _ in 0..LEVEL_SCAN.min(count) {
+            let slot = self.level_cursor % count;
+            self.level_cursor = slot + 1;
+            let id = BuildingId::new(slot as u32);
+            let Some(building) = self.buildings.get(id).copied() else { continue };
+            let Some((capacity, wealth)) = self.level_target(id, &building) else { continue };
+            // Travaux : la moitié d'un chantier neuf pour les places ajoutées.
+            let works = building.kind.construction_ticks(capacity - building.capacity) / 2;
+            if self.buildings.level_up(id, capacity, wealth, self.tick, works) {
+                let level = building.level + 1;
+                self.events.push(SimEvent::BuildingLeveled { id, tile: building.tile, kind: building.kind, level, capacity });
+                leveled = true;
+            }
+        }
+        if leveled {
+            self.power.mark_dirty();
+            self.water.mark_dirty();
+        }
+    }
+
+    /// Capacité et richesse du niveau suivant, si le bâtiment y a droit.
+    fn level_target(&self, id: BuildingId, building: &Building) -> Option<(u32, u8)> {
+        let level = building.level;
+        if !building.complete || level >= MAX_LEVEL {
+            return None;
+        }
+        // Livré (ou surélevé) depuis assez longtemps.
+        if self.tick.raw() < building.ready_at.raw() + LEVEL_AGE_DAYS * self.config.ticks_per_day {
+            return None;
+        }
+        let zone = match building.kind {
+            BuildingKind::Household => ZoneType::Residential,
+            BuildingKind::Shop => ZoneType::Commercial,
+            BuildingKind::Factory => ZoneType::Industrial,
+        };
+        if self.demand.get(zone) <= self.config.growth_threshold {
+            return None;
+        }
+        let step = usize::from(level - 1);
+        let land_value = self.land_value.get(building.tile);
+        if land_value < Fixed::from_permille(LEVEL_LAND_PERMILLE[step]) {
+            return None;
+        }
+        if self.power_on() && !self.power.is_powered(id.index()) {
+            return None;
+        }
+        if self.water_on() && self.water.tap(id.index()) == crate::waterworks::Tap::Dry {
+            return None;
+        }
+        // Un logement monte quand il est plein (neuf sur dix au moins).
+        if building.is_household() && building.occupants * 10 < building.capacity * 9 {
+            return None;
+        }
+        let cells = self.lots.at(building.tile).map_or(1, |lot| u32::from(lot.cells));
+        let current = building.capacity / cells;
+        let wanted = capacity_for(building.kind, land_value) * LEVEL_DENSITY_TENTHS[step] / 10;
+        let mut density = wanted.min(density_ceiling(building.kind, current));
+        let zones = self.approach_zones();
+        if !zones.is_empty() {
+            let tile_m = self.config.tile_size_m;
+            let cap = self.zoning.grid().xy(building.tile).and_then(|(x, y)| {
+                crate::air::height_cap(&zones, Point::new(crate::tile_center_in(x as i32, tile_m), crate::tile_center_in(y as i32, tile_m)))
+            });
+            if let Some(cap) = cap {
+                density = density.min(cap.max_capacity(building.kind));
+            }
+        }
+        // Au moins deux places de plus par case, sinon les travaux n'en valent pas la peine.
+        (density >= current + 2).then(|| (density * cells, wealth_for(land_value)))
+    }
+
     // -------------------------------------------------------------- vues
 
     #[must_use]
@@ -4088,6 +4203,24 @@ pub fn wealth_for(land_value: Fixed) -> u8 {
         1
     } else {
         2
+    }
+}
+
+/// Densité (par case) la plus haute qu'un bâtiment atteint en se
+/// surélevant sans changer de nature : une maison reste une maison (deux
+/// niveaux au plus), une maison de ville reste mitoyenne, un immeuble monte
+/// jusqu'à dix étages, un commerce devient au plus un grand commerce, des
+/// bureaux montent jusqu'à douze étages. Mêmes seuils que les silhouettes
+/// du rendu (`city_render::urban::archetype`).
+#[must_use]
+pub const fn density_ceiling(kind: BuildingKind, density: u32) -> u32 {
+    match kind {
+        BuildingKind::Household if density <= 26 => 26,
+        BuildingKind::Household if density <= 36 => 36,
+        BuildingKind::Household => 64,
+        BuildingKind::Shop if density <= 22 => 22,
+        BuildingKind::Shop => 40,
+        BuildingKind::Factory => 40,
     }
 }
 

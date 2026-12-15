@@ -2028,6 +2028,40 @@ mod tests {
 
 #[cfg(test)]
 mod balance_tests {
+    /// Montée de niveau (règles 27) : des bâtiments se surélèvent, la ville
+    /// gagne des habitants sans s'emballer ; rien ne bouge en règles 26.
+    #[test]
+    fn the_city_rises_level_by_level() {
+        let grown = |rules: u32| {
+            let mut w = super::demo_city_with_rules(rules);
+            w.set_rules(rules);
+            let (mut leveled, mut renovating) = (0u32, 0u32);
+            for _ in 0..24_000 {
+                let report = w.tick();
+                leveled += report.events.iter().filter(|e| matches!(e, sim_core::SimEvent::BuildingLeveled { .. })).count() as u32;
+                let now = w.current_tick();
+                if now.raw() % 2_000 == 0 {
+                    renovating = renovating.max(w.buildings().iter().filter(|(_, b)| b.renovation(now).is_some()).count() as u32);
+                }
+            }
+            let levels = w.buildings().iter().fold([0u32; 3], |mut n, (_, b)| {
+                n[usize::from(b.level.clamp(1, 3) - 1)] += 1;
+                n
+            });
+            let s = w.snapshot();
+            eprintln!("règles {rules} : {leveled} montées, {renovating} chantiers au plus, niveaux {levels:?}, {} habitants, {} emplois", s.population, s.jobs);
+            (leveled, renovating, levels, s.population)
+        };
+        let (none, _, flat, before) = grown(sim_core::LEVEL_RULES - 1);
+        assert_eq!(none, 0);
+        assert_eq!(flat[1] + flat[2], 0);
+        let (leveled, renovating, levels, after) = grown(sim_core::LEVEL_RULES);
+        assert!(leveled > 20 && renovating > 0, "{leveled} montées, {renovating} chantiers");
+        assert!(levels[1] > 0, "{levels:?}");
+        // La ville grandit sans s'emballer.
+        assert!(after >= before && after * 10 < before * 14, "{after} habitants contre {before}");
+    }
+
     /// Les parcelles variables (règles 26) ne changent pas l'équilibre d'une
     /// ville remplie : moins de bâtiments, autant d'habitants et d'impôts.
     #[test]

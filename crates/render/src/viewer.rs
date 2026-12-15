@@ -274,7 +274,14 @@ pub fn run() {
         // (`CITYMAYOR_MOTORWAY=valley:3:1024`).
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: map.to_string_lossy().into_owned(), ticks: 4 }))
     } else if tour {
-        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "demo".into(), ticks: PRESIMULATION_TICKS }))
+        (
+            screens::AppState::Loading,
+            Some(screens::LoadRequest::New {
+                scenario: "demo".into(),
+                // `CITYMAYOR_TICKS` : une démo plus avancée (surélévations).
+                ticks: std::env::var("CITYMAYOR_TICKS").ok().and_then(|t| t.parse().ok()).unwrap_or(PRESIMULATION_TICKS),
+            }),
+        )
     } else {
         (screens::AppState::Splash, None)
     };
@@ -3744,8 +3751,8 @@ impl Tour {
             views.clear();
             let now = world.current_tick();
             let mut seen = std::collections::HashSet::new();
-            for (_, b) in world.buildings().iter().filter(|(_, b)| !b.complete) {
-                let (stage, within) = b.stage(now);
+            for (_, b) in world.buildings().iter().filter(|(_, b)| !b.complete || b.renovation(now).is_some()) {
+                let (stage, within) = urban::drawn_stage(b, now);
                 // Finitions : avant et après l'habillage.
                 let key = (stage, stage == sim_core::ConstructionStage::Finishing && within.to_f32() >= 0.5);
                 if seen.contains(&key) {
@@ -3760,7 +3767,11 @@ impl Tour {
                 let yaw = lot.front[0].atan2(lot.front[1]);
                 let [x, z] = lot.at(0.0, 0.0);
                 let at = Vec3::new(x, nature::ground_altitude_m(world, x, z) + 6.0, z);
-                let name = format!("site-{stage:?}{}", if key.1 { "-habille" } else { "" }).to_lowercase();
+                let name = if stage == sim_core::ConstructionStage::Complete {
+                    "site-surelevation".to_owned()
+                } else {
+                    format!("site-{stage:?}{}", if key.1 { "-habille" } else { "" }).to_lowercase()
+                };
                 views.push((format!("{name}-rue"), at, yaw + 0.5, 0.45, 55.0));
                 views.push((format!("{name}-cour"), at, yaw + std::f32::consts::PI + 0.5, 0.75, 55.0));
             }
