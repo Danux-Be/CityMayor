@@ -2799,6 +2799,11 @@ fn color_grading() -> bevy::render::view::ColorGrading {
 /// Avance la simulation au rythme choisi et publie les événements notables
 /// dans le fil d'actualité (textes traduits).
 fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut feed: ResMut<hud::Feed>, mut banner: ResMut<hud::MilestoneBanner>) {
+    // `CITYMAYOR_SITES` : les chantiers photographiés restent à leur stade.
+    static FROZEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *FROZEN.get_or_init(|| std::env::var_os("CITYMAYOR_SITES").is_some()) {
+        return;
+    }
     let factor = match sim.speed {
         0 => 0,
         1 => 1,
@@ -3733,6 +3738,33 @@ impl Tour {
                 views.push((format!("jardin-{k}"), Vec3::new(x, nature::ground_altitude_m(world, x, z) + 1.0, z), yaw + 0.35, 0.7, 34.0));
             }
         }
+        // `CITYMAYOR_SITES` : un chantier d'immeuble procédural par stade.
+        if std::env::var_os("CITYMAYOR_SITES").is_some() {
+            let roads = urban::RoadIndex::new(&scene::roads(world));
+            views.clear();
+            let now = world.current_tick();
+            let mut seen = std::collections::HashSet::new();
+            for (_, b) in world.buildings().iter().filter(|(_, b)| !b.complete) {
+                let (stage, within) = b.stage(now);
+                // Finitions : avant et après l'habillage.
+                let key = (stage, stage == sim_core::ConstructionStage::Finishing && within.to_f32() >= 0.5);
+                if seen.contains(&key) {
+                    continue;
+                }
+                let Some(site) = urban::site_for(world, &roads, b.tile) else { continue };
+                if crate::massing::Massing::of(&site.lot, site.kind, site.capacity).is_none_or(|m| m.shape == crate::massing::Shape::Bar) {
+                    continue;
+                }
+                seen.insert(key);
+                let lot = &site.lot;
+                let yaw = lot.front[0].atan2(lot.front[1]);
+                let [x, z] = lot.at(0.0, 0.0);
+                let at = Vec3::new(x, nature::ground_altitude_m(world, x, z) + 6.0, z);
+                let name = format!("site-{stage:?}{}", if key.1 { "-habille" } else { "" }).to_lowercase();
+                views.push((format!("{name}-rue"), at, yaw + 0.5, 0.45, 55.0));
+                views.push((format!("{name}-cour"), at, yaw + std::f32::consts::PI + 0.5, 0.75, 55.0));
+            }
+        }
         // `CITYMAYOR_DISTRICTS` : chaque caractère de quartier, de haut et de la rue.
         if std::env::var_os("CITYMAYOR_DISTRICTS").is_some() {
             let roads = urban::RoadIndex::new(&scene::roads(world));
@@ -3784,10 +3816,11 @@ impl Tour {
         if bench_mode() {
             views = views.into_iter().step_by(2).collect();
         }
-        // `CITYMAYOR_VIEWS=a,b` : seulement ces vues (vérifications ciblées).
+        // `CITYMAYOR_VIEWS=a,b*` : seulement ces vues (vérifications ciblées) ;
+        // `b*` : celles dont le nom commence par `b`.
         if let Some(only) = std::env::var_os("CITYMAYOR_VIEWS") {
             let only = only.to_string_lossy().into_owned();
-            views.retain(|v| only.split(',').any(|n| n == v.0));
+            views.retain(|v| only.split(',').any(|n| n.strip_suffix('*').map_or(n == v.0, |p| v.0.starts_with(p))));
         }
         Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views, times: Vec::new() }
     }

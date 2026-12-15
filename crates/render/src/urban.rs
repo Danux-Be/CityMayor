@@ -1061,7 +1061,7 @@ impl Footprint {
 /// Murs extérieurs d'une emprise, de `y0` à `y1`. `front_layer` habille la
 /// façade avant, `side_layer` les trois autres.
 #[allow(clippy::too_many_arguments)]
-fn walls(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, y0: f32, y1: f32, base: f32, front_layer: Layer, side_layer: Layer, tint: [f32; 3]) {
+pub(crate) fn walls(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, y0: f32, y1: f32, base: f32, front_layer: Layer, side_layer: Layer, tint: [f32; 3]) {
     let c = fp.center(lot);
     let corners = fp.corners(lot);
     for i in 0..4 {
@@ -1421,7 +1421,7 @@ pub(crate) fn tube(mesh: &mut UrbanMesh, a: [f32; 3], b: [f32; 3], r: f32, layer
 /// Échafaudage de façade autour d'une emprise, jusqu'à `height` au-dessus
 /// du plancher : deux files de montants, moises à chaque niveau (2 m),
 /// planchers de travail.
-fn scaffolding(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, floor: f32, height: f32) {
+pub(crate) fn scaffolding(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, floor: f32, height: f32) {
     let (gap, depth) = (0.35, 0.85);
     let steel = [0.55, 0.57, 0.6];
     if lot.far {
@@ -1507,6 +1507,8 @@ fn hoarding(world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
 fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: BuildingKind, capacity: u32, stage: ConstructionStage, within: f32) {
     let (arch, _) = archetype(kind, capacity);
     let (fp, floor, top) = shell(world, lot, kind, capacity);
+    // Immeuble procédural : ses vrais volumes montent (B3b).
+    let massing = crate::massing::Massing::of(lot, kind, capacity);
     let mut dice = Dice(hash(u64::from(lot.tile.raw()) ^ 0x517E_C0DE));
     let whole = Footprint { r0: -lot.half_width, r1: lot.half_width, f0: -lot.back, f1: lot.ahead };
     ground_patch(world, mesh, lot, &whole, Layer::Works, WHITE, 0.09);
@@ -1556,7 +1558,11 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
                     crate::site::push_prop(mesh, &models.cabin, q, -along);
                 }
             }
-            if stage == ConstructionStage::Foundations {
+            if stage == ConstructionStage::Foundations
+                && let Some(m) = &massing
+            {
+                m.push_site(world, mesh, lot, stage, within);
+            } else if stage == ConstructionStage::Foundations {
                 // Dalle coulée progressivement depuis l'arrière, coffrage autour.
                 let poured = Footprint { f1: fp.f0 + (fp.f1 - fp.f0) * within.max(0.15), ..fp };
                 cuboid(mesh, lot, &poured, floor - 0.8, floor, Layer::Concrete, Layer::Concrete, [0.78, 0.77, 0.74]);
@@ -1571,6 +1577,22 @@ fn construction_site(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: Build
                     Layer::Siding,
                     [0.85, 0.65, 0.4],
                 );
+            }
+        }
+        ConstructionStage::Structure if massing.is_some() => {
+            if let Some(m) = &massing {
+                m.push_site(world, mesh, lot, stage, within);
+            }
+            if crane {
+                crate::site::push_crane(mesh, crane_spot(), top - floor + 9.0, dice.range(0.0, std::f32::consts::TAU), lot.far);
+            }
+        }
+        ConstructionStage::Finishing if massing.is_some() => {
+            if let Some(m) = &massing {
+                m.push_site(world, mesh, lot, stage, within);
+            }
+            if crane && within < 0.35 {
+                crate::site::push_crane(mesh, crane_spot(), top - floor + 9.0, dice.range(0.0, std::f32::consts::TAU), lot.far);
             }
         }
         ConstructionStage::Structure => {
