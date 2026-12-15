@@ -282,21 +282,31 @@ pub fn run() {
     // Langue de l'interface : anglais pour l'instant (fichiers `locales/`).
     let texts = city_i18n::Localizer::english();
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: texts.text("window-title"),
-            resolution: if trailer.is_some() { (1920u32, 1080u32).into() } else { (1600u32, 900u32).into() },
-            // `CITYMAYOR_NOVSYNC=1` : sans synchro verticale (mesures de
-            // performance au-delà de 60 i/s).
-            present_mode: if std::env::var_os("CITYMAYOR_NOVSYNC").is_some() {
-                bevy::window::PresentMode::AutoNoVsync
-            } else {
-                bevy::window::PresentMode::AutoVsync
-            },
+    app.add_plugins(
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: texts.text("window-title"),
+                resolution: if trailer.is_some() { (1920u32, 1080u32).into() } else { (1600u32, 900u32).into() },
+                // `CITYMAYOR_NOVSYNC=1` : sans synchro verticale (mesures de
+                // performance au-delà de 60 i/s).
+                // `CITYMAYOR_WINDOW_AT=x,y` : coin de la fenêtre sur le bureau
+                // (écran secondaire pour les essais ; respecté sous X11).
+                position: std::env::var("CITYMAYOR_WINDOW_AT")
+                    .ok()
+                    .and_then(|v| {
+                        v.split_once(',').and_then(|(x, y)| Some(bevy::window::WindowPosition::At(IVec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?))))
+                    })
+                    .unwrap_or_default(),
+                present_mode: if std::env::var_os("CITYMAYOR_NOVSYNC").is_some() {
+                    bevy::window::PresentMode::AutoNoVsync
+                } else {
+                    bevy::window::PresentMode::AutoVsync
+                },
+                ..default()
+            }),
             ..default()
         }),
-        ..default()
-    }));
+    );
     embedded_asset!(app, "shaders/terrain.wesl");
     embedded_asset!(app, "shaders/tree.wesl");
     embedded_asset!(app, "shaders/tree_prepass.wesl");
@@ -3684,16 +3694,23 @@ impl Tour {
         if std::env::var_os("CITYMAYOR_SHAPES").is_some() {
             let roads = urban::RoadIndex::new(&scene::roads(world));
             let mut seen: std::collections::HashMap<crate::massing::Shape, u32> = std::collections::HashMap::new();
+            let mut features: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
             views.clear();
             for (_, b) in world.buildings().iter().filter(|(_, b)| b.complete) {
                 let Some(site) = urban::site_for(world, &roads, b.tile) else { continue };
                 let Some(massing) = crate::massing::Massing::of(&site.lot, site.kind, site.capacity) else { continue };
                 let count = seen.entry(massing.shape).or_default();
-                if *count >= 2 {
+                let feature = massing.feature().filter(|f| !features.get(f).is_some_and(|n| *n >= 2));
+                let name = if let Some(f) = feature {
+                    let n = features.entry(f).or_default();
+                    *n += 1;
+                    format!("detail-{f}-{}", *n - 1)
+                } else if *count < 2 {
+                    *count += 1;
+                    format!("forme-{:?}-{}", massing.shape, *count - 1).to_lowercase()
+                } else {
                     continue;
-                }
-                let name = format!("forme-{:?}-{count}", massing.shape).to_lowercase();
-                *count += 1;
+                };
                 let lot = &site.lot;
                 let yaw = lot.front[0].atan2(lot.front[1]);
                 let at = |f: f32, up: f32| {
@@ -3702,6 +3719,18 @@ impl Tour {
                 };
                 views.push((format!("{name}-rue"), at(lot.ahead, 7.0), yaw + 0.5, 0.15, 30.0));
                 views.push((format!("{name}-cour"), at(0.0, 4.0), yaw + std::f32::consts::PI + 0.45, 0.75, 55.0));
+            }
+            // Trois maisons du catalogue avec leur jardin.
+            let gardens = world.buildings().iter().filter(|(_, b)| b.complete).filter_map(|(_, b)| urban::site_for(world, &roads, b.tile)).filter(|s| {
+                s.lot.rows == 0
+                    && crate::massing::Massing::of(&s.lot, s.kind, s.capacity).is_none()
+                    && crate::catalog::design_for(&s.lot, s.kind, s.capacity).is_some_and(|d| d.family.has_garden())
+            });
+            for (k, site) in gardens.step_by(7).take(3).enumerate() {
+                let lot = &site.lot;
+                let [x, z] = lot.at(0.0, lot.ahead - 6.0);
+                let yaw = lot.front[0].atan2(lot.front[1]);
+                views.push((format!("jardin-{k}"), Vec3::new(x, nature::ground_altitude_m(world, x, z) + 1.0, z), yaw + 0.35, 0.7, 34.0));
             }
         }
         // Une vue par service déjà posé (`CITYMAYOR_SERVICES=1`), et rien d'autre.

@@ -96,7 +96,7 @@ pub struct Design {
     pub height: f32,
 }
 
-fn read_part(mesh: &gltf::Mesh<'_>, blob: Option<&[u8]>) -> Result<Part, String> {
+pub(crate) fn read_part(mesh: &gltf::Mesh<'_>, blob: Option<&[u8]>) -> Result<Part, String> {
     let primitive = mesh.primitives().next().ok_or("aucune primitive")?;
     let reader = primitive.reader(|buffer| match buffer.source() {
         gltf::buffer::Source::Bin => blob,

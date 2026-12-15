@@ -34,6 +34,7 @@ pub mod catalog;
 pub mod contours;
 pub mod corners;
 pub mod daylight;
+pub mod kit;
 pub mod lift;
 pub mod map_preview;
 pub mod massing;
@@ -52,6 +53,7 @@ pub mod trains;
 pub mod transit;
 pub mod urban;
 pub mod vehicles;
+pub mod yard;
 
 #[cfg(feature = "viewer")]
 pub mod audio;

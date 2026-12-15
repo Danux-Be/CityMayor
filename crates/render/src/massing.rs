@@ -16,6 +16,7 @@
 
 use sim_core::{BuildingKind, World};
 
+use crate::kit::{Kit, Spot, Swap, place};
 use crate::nature::ground_altitude_m;
 use crate::urban::{
     Archetype, Dice, FLOOR_M, Footprint, Layer, Lot, PLASTER_TINTS, SHOP_FLOOR_M, UrbanMesh, WHITE, archetype, flat_roof, floor_level, front_door,
@@ -24,6 +25,11 @@ use crate::urban::{
 
 /// Part des immeubles qui gardent un modèle du catalogue (sur 100).
 const CATALOG_SHARE: u64 = 20;
+/// Sommets au plus pour l'habillage d'une façade, et pour tout un immeuble.
+const FACADE_BUDGET: usize = 2_600;
+const BUILDING_BUDGET: usize = 5_300;
+/// Les jardins s'arrêtent là (sommets depuis le début de l'immeuble).
+const GARDEN_LIMIT: usize = 5_950;
 /// Écart laissé par `lot_for` de chaque côté : un immeuble mitoyen le comble.
 const PARTY_GAP_M: f32 = 0.14;
 
@@ -92,6 +98,28 @@ pub struct Massing {
     /// Murets autour du fond de parcelle.
     walled: bool,
     roof_tint: [f32; 3],
+    /// Habillage de près (B2).
+    dress: Dress,
+}
+
+/// Ce que le kit ajoute de près.
+#[derive(Clone, Copy, Debug, Default)]
+struct Dress {
+    /// Marquise des vitrines, par couleur.
+    marquee: Option<&'static str>,
+    /// Bande devant la façade reculée : parvis, pelouse ou jardinet.
+    forecourt: Option<(Layer, [f32; 3])>,
+    /// Jardinet de maison de ville : porche, buis, fleurs.
+    front_garden: bool,
+    /// Porte de garage au rez-de-chaussée.
+    garage: bool,
+    /// Bow-windows sur deux travées.
+    bow: bool,
+    /// Escalier de secours sur la façade arrière.
+    escape: bool,
+    /// Balconnets aux étages (pierre de taille, villa).
+    balconies: bool,
+    wealth: u8,
 }
 
 const STONE_TINT: [f32; 3] = [1.0, 0.95, 0.86];
@@ -179,9 +207,25 @@ impl Massing {
         }
         let shop = shop.then(|| if skin.modern { Layer::ModernShopfront } else { dice.pick(&[Layer::Shopfront, Layer::WoodShopfront, Layer::WoodShopfront]) });
 
-        let (w, depth) = (lot.half_width + PARTY_GAP_M, lot.depth());
+        // Habillage de près : il décide aussi du recul de la façade, car rien
+        // ne doit avancer de plus d'un demi-mètre sur le trottoir.
+        let mut dress = Dress { wealth: lot.wealth, ..Dress::default() };
+        let marquees = ["facade.marquise_rouge", "facade.marquise_vert", "facade.marquise_bleu", "facade.marquise_ocre"];
+        dress.marquee = (shop.is_some() && !offices && dice.chance(0.6)).then(|| dice.pick(&marquees));
+        dress.front_garden = arch == Archetype::Townhouse && lot.depth() > 14.0 && dice.chance(0.7);
+        let setback = match skin.facade {
+            _ if dress.front_garden => dice.range(2.6, 3.4),
+            Layer::Apartment => 1.35,
+            Layer::Modern => 1.7,
+            _ if dress.marquee.is_some() => 1.1,
+            _ => 0.0,
+        };
+        if setback > 0.0 {
+            dress.forecourt = Some(if shop.is_some() { (Layer::Sidewalk, [0.94, 0.92, 0.88]) } else { GARDEN });
+        }
+        let (w, depth) = (lot.half_width + PARTY_GAP_M, lot.depth() - setback);
         let width = w * 2.0;
-        let front = lot.ahead - dice.range(0.05, 0.2);
+        let front = lot.ahead - setback - dice.range(0.05, 0.2);
         // Rues d'Europe : les corniches ne s'alignent pas tout à fait.
         let floors = if floors >= 3 && dice.chance(0.35) { floors + 1 } else { floors };
         let ground = if shop.is_some() { SHOP_FLOOR_M } else { 0.0 };
@@ -288,7 +332,28 @@ impl Massing {
             _ => dice.pick(&[GARDEN, GARDEN, (Layer::Gravel, WHITE)]),
         };
         let roof_tint = dice.pick(&[WHITE, [0.88, 0.8, 0.78], [1.05, 0.95, 0.85], [0.92, 0.94, 0.98]]);
-        Self { shape, blocks, skin, shop, yard, walled: shape != Shape::Slab && rest > 3.0, roof_tint }
+        let bays = bay_count(width, skin.facade);
+        let storeys = ((blocks[0].y1 - ground) / FLOOR_M + 0.01) as u32;
+        let bowed = matches!(skin.facade, Layer::BrickWindows | Layer::LightBrick | Layer::PlasterWindows | Layer::Hotel);
+        dress.bow = bowed && lot.wealth >= 1 && bays >= 4 && storeys >= 3 && shape != Shape::Slab && dice.chance(0.45);
+        dress.escape = skin.facade == Layer::BrickWindows && lot.wealth == 0 && storeys >= 3 && dice.chance(0.5);
+        dress.balconies = dice.chance(0.6);
+        dress.garage = arch == Archetype::Townhouse && bays >= 3 && dice.chance(0.4);
+        Self { shape, blocks, skin, shop, yard, walled: shape != Shape::Slab && rest > 3.0, roof_tint, dress }
+    }
+
+    /// Particularité à photographier (`CITYMAYOR_SHAPES`).
+    #[must_use]
+    pub fn feature(&self) -> Option<&'static str> {
+        if self.dress.bow {
+            Some("bow")
+        } else if self.dress.escape {
+            Some("secours")
+        } else if matches!(self.skin.facade, Layer::Ashlar | Layer::Villa) && self.shop.is_none() {
+            Some("pierre")
+        } else {
+            None
+        }
     }
 
     /// Emprise du volume principal et hauteur du gros œuvre (chantier).
@@ -307,11 +372,22 @@ impl Massing {
 
     /// Dessine l'immeuble et sa parcelle.
     pub(crate) fn push(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
+        let start = mesh.vertex_count();
         let floor = self.floor(world, lot);
         // Au loin, rien ne se voit sous un corps qui va d'un mitoyen à l'autre.
         let body = self.blocks[0].fp;
         let hidden = lot.far && body.width() >= lot.half_width * 2.0;
-        let front = if hidden { body.f0 } else { lot.ahead };
+        let split = match self.dress.forecourt {
+            Some((layer, tint)) if self.shape != Shape::Slab => {
+                // Au loin, le terrain sous la bande suffit.
+                if !lot.far {
+                    parcel_ground(world, mesh, lot, body.f1, lot.ahead, layer, tint);
+                }
+                body.f1
+            }
+            _ => lot.ahead,
+        };
+        let front = if hidden { body.f0 } else { split };
         if front + lot.back > 0.05 {
             parcel_ground(world, mesh, lot, -lot.back, front, self.yard.0, self.yard.1);
         }
@@ -328,6 +404,12 @@ impl Massing {
         if !lot.far {
             self.trims(mesh, lot, floor);
             self.entrance(mesh, lot, floor);
+            // Le détail des façades s'adapte : un immeuble reste sous ~6 000 sommets.
+            let budget = FACADE_BUDGET.min((BUILDING_BUDGET + start).saturating_sub(mesh.vertex_count()));
+            self.dressed_facade(mesh, lot, floor, budget);
+            let limit = start + GARDEN_LIMIT;
+            self.front_garden(world, mesh, lot, floor, limit);
+            self.garden(world, mesh, lot, limit);
         }
     }
 
@@ -382,13 +464,15 @@ impl Massing {
                 };
                 let blind = !across && Self::party(lot, fixed);
                 let street = across && sign > 0.0 && index == 0;
-                self.wall(mesh, p, q, (y0, b.y1), floor, out, blind, street);
+                // Fenêtres creusées de près, sur la façade sur rue.
+                let deep = !lot.far && street;
+                self.wall(mesh, p, q, (y0, b.y1), floor, out, blind, street, deep);
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn wall(&self, mesh: &mut UrbanMesh, p: [f32; 2], q: [f32; 2], (y0, y1): (f32, f32), floor: f32, out: [f32; 2], blind: bool, street: bool) {
+    fn wall(&self, mesh: &mut UrbanMesh, p: [f32; 2], q: [f32; 2], (y0, y1): (f32, f32), floor: f32, out: [f32; 2], blind: bool, street: bool, deep: bool) {
         let length = (p[0] - q[0]).hypot(p[1] - q[1]);
         let mut from = y0;
         if self.shop.is_some() && y0 < SHOP_FLOOR_M {
@@ -413,6 +497,8 @@ impl Massing {
         let base = if self.shop.is_some() { floor + SHOP_FLOOR_M } else { floor };
         if blind || length < bay_m(self.skin.facade) * 0.55 || y1 - from < 1.5 {
             mesh.wall(p, q, floor + from, floor + y1, base, self.skin.blind, self.skin.blind_tint, out);
+        } else if deep {
+            deep_wall(mesh, p, q, (floor + from, floor + y1), base, self.skin.facade, self.skin.tint, out, (self.skin.blind, self.skin.blind_tint));
         } else {
             fitted_wall(mesh, p, q, floor + from, floor + y1, base, self.skin.facade, self.skin.tint, out);
         }
@@ -567,6 +653,431 @@ impl Massing {
             let at = |k: u32| -w + w * 2.0 * k as f32 / steps as f32;
             piece(Footprint { r0: at(k), r1: at(k + 1), f0: back, f1: back + 0.18 });
         }
+    }
+}
+
+// ------------------------------------------------------------ habillage (B2)
+
+impl Massing {
+    fn swap(&self) -> Swap {
+        Swap { facade: (self.skin.facade, self.skin.tint), blind: (self.skin.blind, self.skin.blind_tint) }
+    }
+
+    /// Travées de la façade sur rue : (nombre, largeur, abscisse du centre
+    /// de la travée `k` comptée depuis le début du motif).
+    fn street_bays(&self, lot: &Lot) -> (u32, f32, impl Fn(f32) -> f32) {
+        let fp = self.blocks[0].fp;
+        let bays = bay_count(fp.width(), self.skin.facade);
+        let bw = fp.width() / bays as f32;
+        // Même sens que `fitted_wall` : le motif part de la gauche de qui regarde.
+        let (p, q, out) = (lot.at(fp.r0, fp.f1), lot.at(fp.r1, fp.f1), lot.front);
+        let left_first = (q[0] - p[0]) * -out[1] + (q[1] - p[1]) * out[0] < 0.0;
+        (bays, bw, move |u: f32| if left_first { fp.r0 + u } else { fp.r1 - u })
+    }
+
+    /// Travée de la porte d'entrée, comptée comme `street_bays`.
+    fn door_bay(&self, lot: &Lot) -> Option<u32> {
+        if self.shop.is_some() {
+            return None;
+        }
+        let (bays, bw, at) = self.street_bays(lot);
+        let k = if bays < 3 { 0 } else { bays / 2 };
+        let step = if bay_m(self.skin.facade) > 4.0 { 0.75 } else { 0.5 };
+        let r = self.blocks[0].fp.r0 + bw * (k as f32 + step);
+        (0..bays).find(|j| (at(bw * (*j as f32 + 0.5)) - r).abs() < bw * 0.5 + 0.01)
+    }
+
+    /// La façade la plus riche qui tient dans `budget` sommets.
+    fn dressed_facade(&self, mesh: &mut UrbanMesh, lot: &Lot, floor: f32, budget: usize) {
+        for detail in (0..=3).rev() {
+            let mut scratch = UrbanMesh::default();
+            self.facade(&mut scratch, lot, floor, detail);
+            if scratch.vertex_count() <= budget || detail == 0 {
+                mesh.append(&scratch);
+                return;
+            }
+        }
+    }
+
+    /// Appuis, linteaux, encadrements, balcons, bow-windows, marquises,
+    /// porte de garage et escalier de secours. `detail` : 3 tout ; 2 sans
+    /// balconnets ni escalier ; 1 de simples appuis ; 0 seulement les
+    /// marquises, le garage, les bow-windows et le balcon de l'étage noble.
+    fn facade(&self, mesh: &mut UrbanMesh, lot: &Lot, floor: f32, detail: u8) {
+        let kit = Kit::get();
+        let swap = self.swap();
+        let b = self.blocks[0];
+        let fp = b.fp;
+        let ground = if self.shop.is_some() { SHOP_FLOOR_M } else { 0.0 };
+        let storeys = ((b.y1 - ground) / FLOOR_M + 0.01) as u32;
+        let (bays, bw, at) = self.street_bays(lot);
+        let door = self.door_bay(lot);
+        let upper = u32::from(self.shop.is_none());
+        let layer = self.skin.facade;
+        let mut put = |name: &str, r: f32, storey_y: f32, stretch: f32| {
+            let spot = Spot { at: [r, fp.f1], out: [0.0, 1.0], y: floor + storey_y, stretch };
+            place(mesh, lot, kit.part(name), &spot, Some(&swap));
+        };
+        if let Some(marquee) = self.dress.marquee {
+            let shop = self.shop.unwrap_or(Layer::Shopfront);
+            let n = bay_count(fp.width(), shop);
+            let w6 = fp.width() / n as f32;
+            for k in 0..n {
+                put(marquee, at(w6 * (k as f32 + 0.5)), 0.0, w6 / 6.0);
+            }
+        }
+        let garage = self.dress.garage.then(|| if door == Some(0) { bays - 1 } else { 0 });
+        let bows: Vec<u32> = if self.dress.bow { vec![1, bays - 2] } else { Vec::new() };
+        let stretch = bw / bay_m(layer).max(1.0);
+        for s in 0..storeys {
+            let y = ground + s as f32 * FLOOR_M;
+            let top = s + 1 == storeys;
+            let noble = s == upper && storeys >= 3;
+            for k in 0..bays {
+                let r = at(bw * (k as f32 + 0.5));
+                if s == 0 && upper == 1 {
+                    if Some(k) == door {
+                        continue;
+                    }
+                    if Some(k) == garage {
+                        put("facade.garage", r, y, 1.0);
+                        continue;
+                    }
+                }
+                if bows.contains(&k) && s >= upper.max(1) && !top {
+                    if s == upper.max(1) {
+                        put("facade.bow_socle", r, y - FLOOR_M, 1.0);
+                    }
+                    put("facade.bow", r, y, 1.0);
+                    continue;
+                }
+                let piece = match layer {
+                    _ if detail == 0 => (noble && matches!(layer, Layer::Ashlar | Layer::Villa)).then_some("facade.filant"),
+                    Layer::Ashlar | Layer::Villa if detail == 1 => {
+                        if noble {
+                            Some("facade.filant")
+                        } else {
+                            Some("facade.appui")
+                        }
+                    }
+                    _ if detail == 1 => (!matches!(layer, Layer::Apartment | Layer::Modern) && bay_m(layer) >= 3.0).then_some("facade.appui"),
+                    Layer::BrickWindows | Layer::LightBrick => Some("facade.linteau"),
+                    Layer::PlasterWindows | Layer::Prefab | Layer::Hotel | Layer::SidingWindows | Layer::HalfTimber | Layer::Loft => Some("facade.appui"),
+                    Layer::Ashlar | Layer::Villa => {
+                        put("facade.encadrement", r, y, stretch.min(1.15));
+                        if s >= upper && (noble || (top && storeys >= 5)) {
+                            Some("facade.filant")
+                        } else if s >= upper && self.dress.balconies && detail == 3 {
+                            Some("facade.balconnet")
+                        } else {
+                            None
+                        }
+                    }
+                    // Le balcon peint est dans la première moitié du motif de 6 m.
+                    Layer::Apartment if s >= upper && k % 2 == 0 => Some("facade.balcon_beton"),
+                    _ => None,
+                };
+                match piece {
+                    Some("facade.filant") => put("facade.filant", r, y, stretch),
+                    Some(name) => put(name, r, y, stretch.min(1.15)),
+                    None => {}
+                }
+            }
+            if layer == Layer::Modern && s >= upper && detail >= 1 {
+                for k in 0..bays {
+                    put("facade.balcon_verre", at(bw * k as f32 + 1.8 * bw / 6.0), y, 1.0);
+                }
+            }
+        }
+        if self.dress.escape && detail == 3 {
+            self.escape(mesh, lot, floor, storeys, ground);
+        }
+    }
+
+    /// Escalier de secours sur la façade arrière du corps sur rue, là où
+    /// aucune aile ne la cache.
+    fn escape(&self, mesh: &mut UrbanMesh, lot: &Lot, floor: f32, storeys: u32, ground: f32) {
+        let fp = self.blocks[0].fp;
+        let bays = bay_count(fp.width(), self.skin.facade);
+        let bw = fp.width() / bays as f32;
+        let free = |r: f32| !self.blocks[1..].iter().any(|o| (o.fp.f1 - fp.f0).abs() < 0.05 && o.fp.r0 - 1.6 < r && r < o.fp.r1 + 1.6);
+        let Some(k) = (0..bays).map(|k| (k + bays / 2) % bays).find(|k| free(fp.r0 + bw * (*k as f32 + 0.5))) else { return };
+        let r = fp.r0 + bw * (k as f32 + 0.5);
+        let kit = Kit::get();
+        for s in 1..storeys.saturating_sub(1) {
+            let spot = Spot { at: [r, fp.f0], out: [0.0, -1.0], y: floor + ground + s as f32 * FLOOR_M, stretch: 1.0 };
+            place(mesh, lot, kit.part("facade.secours"), &spot, None);
+        }
+    }
+
+    /// Jardinet d'une maison de ville : porche, bordure de buis, fleurs,
+    /// entrée de garage.
+    fn front_garden(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, floor: f32, limit: usize) {
+        if !self.dress.front_garden {
+            return;
+        }
+        let kit = Kit::get();
+        let fp = self.blocks[0].fp;
+        let mut dice = Dice(tile_hash(lot.tile, 0xF207));
+        let (bays, bw, at) = self.street_bays(lot);
+        let ground_at = |r: f32, f: f32| {
+            let p = lot.at(r, f);
+            ground_altitude_m(world, p[0], p[1])
+        };
+        let roof = if self.dress.wealth == 0 { "sol.porche_bardeaux" } else { "sol.porche_tuiles" };
+        let door = self.door_bay(lot);
+        let mut gaps = Vec::new();
+        if let Some(k) = door {
+            let r = at(bw * (k as f32 + 0.5));
+            place(mesh, lot, kit.part(roof), &Spot::ground([r, fp.f1], [0.0, 1.0], floor - 0.3), Some(&self.swap()));
+            gaps.push((r - 1.0, r + 1.0));
+            // Allée jusqu'au trottoir.
+            let path = Footprint { r0: r - 0.7, r1: r + 0.7, f0: fp.f1 + 2.0, f1: lot.ahead };
+            crate::urban::ground_patch(world, mesh, lot, &path, Layer::Sidewalk, [0.9, 0.88, 0.84], 0.12);
+        }
+        if self.dress.garage {
+            let k = if door == Some(0) { bays - 1 } else { 0 };
+            let r = at(bw * (k as f32 + 0.5));
+            let drive = Footprint { r0: r - 1.4, r1: r + 1.4, f0: fp.f1, f1: lot.ahead };
+            crate::urban::ground_patch(world, mesh, lot, &drive, Layer::Concrete, [0.85, 0.85, 0.83], 0.12);
+            gaps.push((r - 1.5, r + 1.5));
+        }
+        // Buis le long du trottoir, interrompu devant l'allée et le garage.
+        let edge = lot.ahead - 0.3;
+        let mut r = -lot.half_width + 0.5;
+        while r + 0.5 < lot.half_width {
+            if !gaps.iter().any(|g| r + 0.5 > g.0 && r - 0.5 < g.1) && mesh.vertex_count() + 24 < limit {
+                place(mesh, lot, kit.part("sol.buis"), &Spot::ground([r, edge], [0.0, 1.0], ground_at(r, edge)), None);
+            }
+            r += 1.0;
+        }
+        // Un massif contre la façade, de part et d'autre de la porte.
+        let mid = (fp.f1 + edge) * 0.5;
+        for side in [-1.0f32, 1.0] {
+            let r = side * lot.half_width * 0.55;
+            if gaps.iter().any(|g| r + 1.5 > g.0 && r - 1.5 < g.1) || !dice.chance(0.8) || mesh.vertex_count() + 150 > limit {
+                continue;
+            }
+            let name = dice.pick(&["sol.massif_0", "sol.massif_1", "sol.massif_2", "sol.arbuste_00", "sol.arbuste_11"]);
+            place(mesh, lot, kit.part(name), &Spot::ground([r, mid], [0.0, 1.0], ground_at(r, mid)), None);
+        }
+    }
+
+    /// Cour ou jardin derrière : arbustes, massifs, bacs, abri, banc.
+    fn garden(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, limit: usize) {
+        let kit = Kit::get();
+        let mut dice = Dice(tile_hash(lot.tile, 0x6A2D));
+        let lawn = self.yard.0 == Layer::Lawn;
+        let w = lot.half_width - 0.4;
+        let (f0, f1) = if self.shape == Shape::Slab { (-lot.back + 0.4, lot.ahead - 1.0) } else { (-lot.back + 0.4, self.blocks[0].fp.f0 - 0.2) };
+        if f1 - f0 < 2.0 {
+            return;
+        }
+        let mut taken: Vec<Footprint> = self
+            .blocks
+            .iter()
+            .filter(|b| b.y0 <= 0.0)
+            .map(|b| Footprint { r0: b.fp.r0 - 0.3, r1: b.fp.r1 + 0.3, f0: b.fp.f0 - 0.3, f1: b.fp.f1 + 0.3 })
+            .collect();
+        let items: &[(&str, f32, f32)] = if lawn {
+            &[
+                ("sol.arbuste_10", 0.8, 0.8),
+                ("sol.arbuste_21", 1.1, 1.1),
+                ("sol.massif_0", 1.4, 0.5),
+                ("sol.arbuste_02", 0.55, 0.55),
+                ("sol.abri", 1.2, 1.4),
+                ("sol.massif_2", 1.4, 0.5),
+                ("sol.banc", 0.9, 0.25),
+                ("sol.arbuste_12", 0.8, 0.8),
+                ("sol.arbuste_01", 0.55, 0.55),
+            ]
+        } else {
+            &[("sol.bac", 0.6, 0.3), ("sol.banc", 0.9, 0.25), ("sol.bac", 0.6, 0.3), ("sol.arbuste_11", 0.8, 0.8), ("sol.bac", 0.6, 0.3)]
+        };
+        let area = (w * 2.0) * (f1 - f0);
+        let count = ((area / 30.0) as usize).clamp(1, items.len());
+        for &(name, hr, hf) in &items[..count] {
+            if mesh.vertex_count() + kit.part(name).positions.len() > limit {
+                continue;
+            }
+            for _ in 0..12 {
+                // Contre un mur de clôture ou en pleine cour, tourné vers le milieu.
+                let r = dice.range(-w + hr, w - hr);
+                let f = dice.range(f0 + hf.max(hr), f1 - hf.max(hr));
+                let out = if r.abs() > w * 0.5 && hf < hr { [-r.signum(), 0.0] } else { [0.0, if f > (f0 + f1) * 0.5 { -1.0 } else { 1.0 }] };
+                let (er, ef) = if out[0] == 0.0 { (hr, hf) } else { (hf, hr) };
+                let fp = Footprint { r0: r - er, r1: r + er, f0: f - ef, f1: f + ef };
+                if taken.iter().any(|t| fp.r0 < t.r1 && t.r0 < fp.r1 && fp.f0 < t.f1 && t.f0 < fp.f1) {
+                    continue;
+                }
+                taken.push(Footprint { r0: fp.r0 - 0.3, r1: fp.r1 + 0.3, f0: fp.f0 - 0.3, f1: fp.f1 + 0.3 });
+                let p = lot.at(r, f);
+                place(mesh, lot, kit.part(name), &Spot::ground([r, f], out, ground_altitude_m(world, p[0], p[1])), Some(&self.swap()));
+                break;
+            }
+        }
+    }
+}
+
+/// Ouvertures peintes dans un motif de 6 m de texture : (u0, u1, z0, z1),
+/// en mètres depuis le début du motif et depuis le plancher de l'étage.
+/// Mesurées sur les images de `assets/urban` ; `None` : façade sans
+/// fenêtres à creuser (bureaux, vitrines, murs pleins).
+fn openings(layer: Layer) -> Option<&'static [[f32; 4]]> {
+    Some(match layer {
+        Layer::BrickWindows => &[[0.89, 2.15, 0.9, 2.34], [3.89, 5.15, 0.9, 2.34]],
+        Layer::PlasterWindows => &[[0.88, 2.1, 0.92, 2.34], [3.88, 5.1, 0.92, 2.34]],
+        Layer::SidingWindows => &[[0.86, 2.09, 0.92, 2.34], [3.86, 5.09, 0.92, 2.34]],
+        // Un balcon peint sous la première fenêtre du motif.
+        Layer::Apartment => &[[0.62, 2.33, 1.19, 2.44], [3.75, 5.3, 0.9, 2.44]],
+        Layer::Villa => &[[0.98, 2.1, 0.24, 2.47], [3.98, 5.1, 0.24, 2.47]],
+        Layer::Prefab => &[[0.88, 2.1, 1.05, 2.21], [3.88, 5.1, 1.05, 2.21]],
+        Layer::LightBrick => &[[0.9, 2.0, 0.79, 2.49], [3.9, 5.0, 0.79, 2.49]],
+        Layer::Loft => &[[0.38, 2.55, 0.59, 2.62], [3.38, 5.55, 0.59, 2.62]],
+        Layer::HalfTimber => &[[0.98, 1.99, 0.98, 2.36], [3.98, 4.99, 0.98, 2.36]],
+        Layer::Ashlar => &[[0.88, 2.1, 0.26, 2.51], [3.88, 5.1, 0.26, 2.51]],
+        Layer::Hotel => &[[0.62, 2.31, 0.56, 2.4], [3.62, 5.31, 0.56, 2.4]],
+        // Grande baie au-dessus d'un balcon peint, puis une fente.
+        Layer::Modern => &[[0.3, 3.25, 1.07, 2.67], [4.35, 4.95, 0.58, 2.67]],
+        _ => return None,
+    })
+}
+
+/// Profondeur des fenêtres creusées (m).
+const REVEAL_M: f32 = 0.2;
+
+/// Mur à fenêtres creusées : le même motif que `fitted_wall`, mais le mur
+/// s'arrête au bord de chaque ouverture peinte, la vitre recule de
+/// `REVEAL_M`, et les tableaux prennent la matière du mur plein (`reveal`).
+/// Seules les ouvertures entières entre `y0` et `y1` sont creusées.
+#[allow(clippy::too_many_arguments)]
+fn deep_wall(
+    mesh: &mut UrbanMesh,
+    a: [f32; 2],
+    b: [f32; 2],
+    (y0, y1): (f32, f32),
+    base: f32,
+    layer: Layer,
+    tint: [f32; 3],
+    out: [f32; 2],
+    reveal: (Layer, [f32; 3]),
+) {
+    let Some(holes) = openings(layer) else {
+        fitted_wall(mesh, a, b, y0, y1, base, layer, tint, out);
+        return;
+    };
+    let [um, vm] = layer.size_m();
+    let length = (a[0] - b[0]).hypot(a[1] - b[1]);
+    // Mètres de texture par mètre de mur (nombre entier de travées).
+    let scale = bay_count(length, layer) as f32 * bay_m(layer) / length;
+    let left_first = (b[0] - a[0]) * -out[1] + (b[1] - a[1]) * out[0] < 0.0;
+    // Abscisse de texture (m) → point du mur.
+    let point = |w: f32| {
+        let t = if left_first { w / scale } else { length - w / scale };
+        let k = t / length;
+        [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]
+    };
+    let total = length * scale;
+    // Ouvertures entières du mur : (w0, w1, z0, z1), z absolu.
+    let mut cut: Vec<[f32; 4]> = Vec::new();
+    let first = ((y0 - base) / FLOOR_M).floor() as i32;
+    let last = ((y1 - base) / FLOOR_M).ceil() as i32;
+    for storey in first..last {
+        let z = base + storey as f32 * FLOOR_M;
+        let mut start = 0.0;
+        while start < total - 0.01 {
+            for h in holes {
+                let (w0, w1, z0, z1) = (start + h[0], start + h[1], z + h[2], z + h[3]);
+                if w1 <= total + 0.01 && z0 >= y0 - 0.01 && z1 <= y1 + 0.01 {
+                    cut.push([w0, w1, z0, z1]);
+                }
+            }
+            start += 6.0;
+        }
+    }
+    if cut.is_empty() {
+        fitted_wall(mesh, a, b, y0, y1, base, layer, tint, out);
+        return;
+    }
+    let normal = [out[0], 0.0, out[1]];
+    let uv = |w: f32, y: f32| [w / um, -(y - base) / vm];
+    let quad = |mesh: &mut UrbanMesh, w0: f32, w1: f32, z0: f32, z1: f32, inset: f32| {
+        let (p, q) = (point(w0), point(w1));
+        let back = |v: [f32; 2]| [v[0] - out[0] * inset, v[1] - out[1] * inset];
+        let (p, q) = (back(p), back(q));
+        mesh.polygon(
+            &[[p[0], z0, p[1]], [q[0], z0, q[1]], [q[0], z1, q[1]], [p[0], z1, p[1]]],
+            &[uv(w0, z0), uv(w1, z0), uv(w1, z1), uv(w0, z1)],
+            layer,
+            tint,
+            normal,
+        );
+    };
+    // Bandes horizontales entre les bords d'ouvertures ; dans chacune, le
+    // mur occupe ce qu'aucune ouverture ne couvre.
+    let mut zs = vec![y0, y1];
+    zs.extend(cut.iter().flat_map(|c| [c[2], c[3]]));
+    zs.sort_by(f32::total_cmp);
+    zs.dedup_by(|p, q| (*p - *q).abs() < 0.005);
+    for band in zs.windows(2) {
+        let (z0, z1) = (band[0], band[1]);
+        if z1 - z0 < 0.005 {
+            continue;
+        }
+        let mid = (z0 + z1) * 0.5;
+        let mut spans: Vec<(f32, f32)> = cut.iter().filter(|c| c[2] < mid && mid < c[3]).map(|c| (c[0], c[1])).collect();
+        spans.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut w = 0.0;
+        for (s0, s1) in spans.iter().copied().chain([(total, total)]) {
+            if s0 > w + 0.005 {
+                quad(mesh, w, s0, z0, z1, 0.0);
+            }
+            w = w.max(s1);
+        }
+    }
+    // Vitres au fond, et les quatre tableaux de chaque ouverture.
+    let [rm, rv] = reveal.0.size_m();
+    for c in &cut {
+        let [w0, w1, z0, z1] = *c;
+        quad(mesh, w0, w1, z0, z1, REVEAL_M);
+        let (p, q) = (point(w0), point(w1));
+        let inner = |v: [f32; 2]| [v[0] - out[0] * REVEAL_M, v[1] - out[1] * REVEAL_M];
+        let (pi, qi) = (inner(p), inner(q));
+        let len = (q[0] - p[0]).hypot(q[1] - p[1]).max(1e-6);
+        let along = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+        let side_uv = |h: f32, y: f32| [h / rm, -y / rv];
+        let (h0, h1) = (0.0, REVEAL_M);
+        // Tableaux gauche et droit (vers le milieu de l'ouverture).
+        mesh.polygon(
+            &[[p[0], z0, p[1]], [pi[0], z0, pi[1]], [pi[0], z1, pi[1]], [p[0], z1, p[1]]],
+            &[side_uv(h0, z0), side_uv(h1, z0), side_uv(h1, z1), side_uv(h0, z1)],
+            reveal.0,
+            reveal.1,
+            [along[0], 0.0, along[1]],
+        );
+        mesh.polygon(
+            &[[q[0], z0, q[1]], [qi[0], z0, qi[1]], [qi[0], z1, qi[1]], [q[0], z1, q[1]]],
+            &[side_uv(h0, z0), side_uv(h1, z0), side_uv(h1, z1), side_uv(h0, z1)],
+            reveal.0,
+            reveal.1,
+            [-along[0], 0.0, -along[1]],
+        );
+        // Appui (vers le haut) et linteau (vers le bas), un peu plus sombre.
+        let shade = [reveal.1[0] * 0.8, reveal.1[1] * 0.8, reveal.1[2] * 0.8];
+        mesh.polygon(
+            &[[p[0], z0, p[1]], [q[0], z0, q[1]], [qi[0], z0, qi[1]], [pi[0], z0, pi[1]]],
+            &[[0.0, 0.0], [len / rm, 0.0], [len / rm, REVEAL_M / rv], [0.0, REVEAL_M / rv]],
+            reveal.0,
+            reveal.1,
+            [0.0, 1.0, 0.0],
+        );
+        mesh.polygon(
+            &[[p[0], z1, p[1]], [q[0], z1, q[1]], [qi[0], z1, qi[1]], [pi[0], z1, pi[1]]],
+            &[[0.0, 0.0], [len / rm, 0.0], [len / rm, REVEAL_M / rv], [0.0, REVEAL_M / rv]],
+            reveal.0,
+            shade,
+            [0.0, -1.0, 0.0],
+        );
     }
 }
 

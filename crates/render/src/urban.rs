@@ -1217,7 +1217,7 @@ pub(crate) fn floor_level(world: &World, lot: &Lot, fp: &Footprint) -> f32 {
 }
 
 /// Sol d'une zone de la parcelle, épousant le terrain (grille 3×3).
-fn ground_patch(world: &World, mesh: &mut UrbanMesh, lot: &Lot, area: &Footprint, layer: Layer, tint: [f32; 3], lift: f32) {
+pub(crate) fn ground_patch(world: &World, mesh: &mut UrbanMesh, lot: &Lot, area: &Footprint, layer: Layer, tint: [f32; 3], lift: f32) {
     if area.width() <= 0.05 || area.depth() <= 0.05 {
         return;
     }
@@ -1318,6 +1318,9 @@ fn catalog_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, design: &cra
     }
     plinth(world, mesh, lot, &fp, floor);
     crate::catalog::push_design(mesh, lot, design, floor);
+    if design.family.has_garden() {
+        crate::yard::dress_house(world, mesh, lot, design);
+    }
 }
 
 fn finished_building(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: BuildingKind, capacity: u32) {
@@ -2541,10 +2544,12 @@ mod lod_tests {
         let far = buildings_in(&world, &roads, 0, 0, 96, 96, true);
         assert!(far.is_sane() && !far.is_empty());
         assert!(far.vertex_count() * 7 < near.vertex_count() * 2, "{} sommets au loin pour {} de près", far.vertex_count(), near.vertex_count());
-        // Mêmes tirages aux deux niveaux : mêmes toits, mêmes façades.
+        // Mêmes tirages aux deux niveaux : mêmes toits, mêmes façades. De
+        // près, les fenêtres creusées découpent les murs : on compare la
+        // présence des couches, pas leur nombre de sommets.
         let (n, f) = (layer_counts(&near), layer_counts(&far));
         for layer in [Layer::ClayTiles, Layer::Slate, Layer::MetalRoof, Layer::Villa, Layer::Prefab, Layer::Modern] {
-            assert_eq!(n[layer.index()], f[layer.index()], "couche {}", LAYER_NAMES[layer.index()]);
+            assert_eq!(n[layer.index()] > 0, f[layer.index()] > 0, "couche {}", LAYER_NAMES[layer.index()]);
         }
     }
 }
