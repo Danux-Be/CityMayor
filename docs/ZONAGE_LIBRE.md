@@ -272,6 +272,19 @@ Démo, mêmes commandes :
 `the_city_rises_level_by_level` le vérifie. Captures : `CITYMAYOR_TICKS=20000
 CITYMAYOR_SITES=1` ajoute une vue `site-surelevation`.
 
+### Ce que fait B4a : le catalogue suit les quartiers
+
+- Chaque modèle du catalogue et des angles reçoit le caractère de ses
+  matériaux (`Design::style`), d'après leur surface (les toits comptent
+  moitié) : brique, pierre, enduit ou moderne, s'il dépasse la moitié.
+- `design_for` prend trois fois sur quatre un modèle au caractère du
+  quartier, à défaut un modèle sans caractère net.
+- Un immeuble ne garde un modèle du catalogue (un sur cinq) que s'il
+  s'accorde au quartier ; sinon il est procédural, au style du quartier.
+  Maisons, petits commerces et usines restent au catalogue.
+- Démo : 49 modèles du catalogue au caractère de leur quartier pour 10
+  d'un autre (49 pour 58 avant).
+
 ## Lots
 
 | Lot | Contenu | On valide sur |
@@ -284,7 +297,8 @@ CITYMAYOR_SITES=1` ajoute une vue `site-surelevation`.
 | B3a (fait) | Styles de quartier | Captures de quartiers |
 | B3b (fait) | Chantiers des immeubles procéduraux | Un immeuble qui monte |
 | B3c (fait) | Montée de niveau (règles 27) | Une ville qui grandit |
-| B4 | Mélange avec le catalogue, performances | Images par seconde, pose d'une route |
+| B4a (fait) | Mélange avec le catalogue |
+| B4b | Performances | Images par seconde, pose d'une route |
 
 Entre Z2 et B1, les nouvelles parcelles portent les modèles actuels quand ils
 tiennent, sinon le générateur de secours. Le jeu reste jouable à chaque lot,

@@ -188,6 +188,9 @@ mod tests {
             assert!(mesh.is_sane() && mesh.vertex_count() < 1_500, "{} : {} sommets", design.name, mesh.vertex_count());
         }
         eprintln!("{dressed} jardins habillés sur {houses}");
-        assert!(houses > 50 && dressed * 10 > houses * 7, "{dressed} sur {houses}");
+        // Depuis B4, les maisons de ville du catalogue qui ne s'accordent pas
+        // à leur quartier deviennent procédurales (avec leur jardinet) :
+        // une trentaine de jardins du catalogue dans la démo.
+        assert!(houses > 25 && dressed * 10 > houses * 7, "{dressed} sur {houses}");
     }
 }

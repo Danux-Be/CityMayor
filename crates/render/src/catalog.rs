@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 use sim_core::{BuildingKind, ServiceKind};
 
+use crate::massing::District;
 use crate::urban::{LAYER_COUNT, LAYER_ENCODING, Layer, Lot, UrbanMesh};
 
 /// Largeur d'une case de parcelle dans les modèles (m).
@@ -94,6 +95,56 @@ pub struct Design {
     pub depth: f32,
     /// Hauteur (m).
     pub height: f32,
+    /// Caractère de quartier de ses matériaux, s'il en a un net (B4).
+    pub style: Option<District>,
+}
+
+/// Caractère qu'un matériau donne à un bâtiment, et son poids (les toits
+/// comptent moitié moins que les murs).
+const STYLE_LAYERS: [(Layer, District, f32); 27] = [
+    (Layer::BrickWindows, District::Brick, 1.0),
+    (Layer::Brick, District::Brick, 1.0),
+    (Layer::LightBrick, District::Brick, 1.0),
+    (Layer::Loft, District::Brick, 1.0),
+    (Layer::BrickWorks, District::Brick, 1.0),
+    (Layer::Ashlar, District::Stone, 1.0),
+    (Layer::Villa, District::Stone, 1.0),
+    (Layer::Stone, District::Stone, 1.0),
+    (Layer::Slate, District::Stone, 0.5),
+    (Layer::Zinc, District::Stone, 0.5),
+    (Layer::PlasterWindows, District::Plaster, 1.0),
+    (Layer::Plaster, District::Plaster, 1.0),
+    (Layer::SidingWindows, District::Plaster, 1.0),
+    (Layer::Siding, District::Plaster, 1.0),
+    (Layer::HalfTimber, District::Plaster, 1.0),
+    (Layer::Hotel, District::Plaster, 1.0),
+    (Layer::ClayTiles, District::Plaster, 0.5),
+    (Layer::Shingles, District::Plaster, 0.5),
+    (Layer::Apartment, District::Modern, 1.0),
+    (Layer::Prefab, District::Modern, 1.0),
+    (Layer::Modern, District::Modern, 1.0),
+    (Layer::CurtainWall, District::Modern, 1.0),
+    (Layer::Fins, District::Modern, 1.0),
+    (Layer::ConcreteGrid, District::Modern, 1.0),
+    (Layer::Office, District::Modern, 1.0),
+    (Layer::Cedar, District::Modern, 1.0),
+    (Layer::FlatRoof, District::Modern, 0.5),
+];
+
+/// Caractère net d'un modèle : plus de la moitié de la surface qui en porte un.
+fn style_of(part: &Part) -> Option<District> {
+    let mut score = [0.0f32; 4];
+    for tri in part.indices.chunks_exact(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| part.positions[i as usize]);
+        let layer = (part.colors[tri[0] as usize][3] * LAYER_ENCODING).round() as usize;
+        let Some((_, district, weight)) = STYLE_LAYERS.iter().find(|(l, _, _)| l.index() == layer) else { continue };
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        score[*district as usize] += weight * 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    }
+    let total: f32 = score.iter().sum();
+    let (best, top) = score.iter().enumerate().fold((0, 0.0f32), |m, (i, &v)| if v > m.1 { (i, v) } else { m });
+    (total > 0.0 && top > total * 0.5).then(|| District::ALL[best])
 }
 
 pub(crate) fn read_part(mesh: &gltf::Mesh<'_>, blob: Option<&[u8]>) -> Result<Part, String> {
@@ -374,6 +425,7 @@ impl Catalog {
                 body,
                 depth,
                 height,
+                style: style_of(near),
             });
         }
         Ok(designs)
@@ -423,6 +475,7 @@ pub fn design_for(lot: &Lot, kind: BuildingKind, capacity: u32) -> Option<&'stat
             && (angle || d.depth <= lot.depth() - 0.2)
             && (!strict || d.levels[lot.wealth.min(2) as usize])
     };
+    let (district, _) = District::at(lot.center);
     // À défaut du bon niveau de richesse, n'importe lequel.
     for strict in [true, false] {
         // Une famille pauvre en modèles à cette taille est plus rare.
@@ -448,7 +501,19 @@ pub fn design_for(lot: &Lot, kind: BuildingKind, capacity: u32) -> Option<&'stat
             })
             .map(|(f, _)| *f)?;
         let choices: Vec<&Design> = designs.iter().filter(|d| fits(d, family, strict)).collect();
-        return Some(choices[(crate::urban::tile_hash(lot.tile, 0xCA7A) % choices.len() as u64) as usize]);
+        // Le quartier choisit les modèles qui lui ressemblent, trois fois sur
+        // quatre ; les autres restent possibles (B4).
+        let alike: Vec<&Design> = choices.iter().copied().filter(|d| d.style == Some(district)).collect();
+        let neutral: Vec<&Design> = choices.iter().copied().filter(|d| d.style.is_none()).collect();
+        let pick = crate::urban::tile_hash(lot.tile, 0xCA7A);
+        let pool = if !alike.is_empty() && pick % 4 != 0 {
+            alike
+        } else if !neutral.is_empty() && pick % 4 != 0 {
+            neutral
+        } else {
+            choices
+        };
+        return Some(pool[((pick / 4) % pool.len() as u64) as usize]);
     }
     None
 }
@@ -584,6 +649,19 @@ mod tests {
             }
         }
         assert!(total / designs.len() < 1_500, "{} sommets en moyenne", total / designs.len());
+    }
+
+    #[test]
+    fn designs_have_a_district_style() {
+        let catalog = Catalog::get();
+        let mut count = std::collections::HashMap::new();
+        for d in catalog.designs.iter().chain(&catalog.corners) {
+            *count.entry(d.style).or_insert(0u32) += 1;
+        }
+        eprintln!("{count:?}");
+        for district in District::ALL {
+            assert!(count.get(&Some(district)).is_some_and(|n| *n >= 10), "{district:?} : {count:?}");
+        }
     }
 
     #[test]
