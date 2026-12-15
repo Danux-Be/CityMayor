@@ -1430,6 +1430,9 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
     let mut order: Vec<usize> = (0..plans.len()).collect();
     order.sort_by_key(|&k| plans[k].0.spec.class == sim_core::RoadClass::Highway);
     let mut done: Vec<Option<RoadStrip>> = vec![None; plans.len()];
+    // Emprise `[x0, z0, x1, z1]` des rubans déjà faits : une autoroute ne
+    // cherche ses croisements que dans les rubans qu'elle peut toucher.
+    let mut boxes: Vec<[f32; 4]> = vec![[f32::MAX, f32::MAX, f32::MIN, f32::MIN]; plans.len()];
     // Ronds-points plats : un niveau par anneau (moyenne du sol sous ses
     // nœuds), imposé à l'anneau et aux bouts des routes qui y entrent.
     let mut ring_level: HashMap<u32, f32> = HashMap::new();
@@ -1452,7 +1455,10 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
             let mut s = 0.0;
             for w in plan.windows(2) {
                 let len = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-                for other in done.iter().flatten().filter(|o| o.spec.class != sim_core::RoadClass::Highway) {
+                let reach = [w[0][0].min(w[1][0]), w[0][1].min(w[1][1]), w[0][0].max(w[1][0]), w[0][1].max(w[1][1])];
+                let touches = |b: &[f32; 4]| b[0] <= reach[2] && reach[0] <= b[2] && b[1] <= reach[3] && reach[1] <= b[3];
+                let near = done.iter().zip(&boxes).filter(|(_, b)| touches(b)).filter_map(|(o, _)| o.as_ref());
+                for other in near.filter(|o| o.spec.class != sim_core::RoadClass::Highway) {
                     if other.nodes.contains(&segment.a.raw()) || other.nodes.contains(&segment.b.raw()) {
                         continue;
                     }
@@ -1480,6 +1486,8 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
             .iter()
             .find(|r| r.nodes.contains(&segment.a) && r.nodes.contains(&segment.b))
             .map(|r| [r.center.x.to_f32(), r.center.y.to_f32()]);
+        boxes[k] =
+            points.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p: &[f32; 3]| [b[0].min(p[0]), b[1].min(p[2]), b[2].max(p[0]), b[3].max(p[2])]);
         done[k] = Some(RoadStrip {
             points,
             half_width_m: crate::roads::Profile::of(segment.spec).half_width(),

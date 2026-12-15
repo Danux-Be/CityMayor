@@ -89,7 +89,7 @@ impl Fixed {
     #[allow(clippy::should_implement_trait)]
     pub fn div(self, rhs: Self) -> Self {
         assert!(rhs.0 != 0, "Fixed::div: division par zero");
-        Self((((self.0 as i128) << FRAC_BITS) / rhs.0 as i128) as i64)
+        Self(div_i128((self.0 as i128) << FRAC_BITS, rhs.0 as i128) as i64)
     }
 
     #[must_use]
@@ -163,21 +163,35 @@ impl Fixed {
     }
 }
 
-/// Racine entière (par défaut). Newton depuis une puissance de deux juste
-/// au-dessus de la racine : six à sept itérations au lieu d'une soixantaine
-/// en partant de `value` (même résultat, `Point::distance` est partout).
+/// Racine entière par défaut, unique : celle de la bibliothèque standard
+/// donne le même résultat que l'ancien Newton, en 64 bits dès que la valeur
+/// y tient (presque toujours : `Point::distance` est partout, et les
+/// divisions 128 bits du Newton pesaient lourd à la pose d'une route).
 fn isqrt_u128(value: u128) -> u128 {
-    if value < 2 {
-        return value;
+    match u64::try_from(value) {
+        Ok(small) => {
+            // Estimation en flottant (à une ou deux unités près), puis
+            // correction entière : le résultat reste la racine par défaut.
+            let mut x = u128::from((small as f64).sqrt() as u64);
+            while x * x > value {
+                x -= 1;
+            }
+            while (x + 1) * (x + 1) <= value {
+                x += 1;
+            }
+            x
+        }
+        Err(_) => value.isqrt(),
     }
-    let bits = 128 - value.leading_zeros();
-    let mut x = 1u128 << bits.div_ceil(2);
-    let mut y = (x + value / x) / 2;
-    while y < x {
-        x = y;
-        y = (x + value / x) / 2;
+}
+
+/// `num / den` en arrondi vers zéro, en 64 bits quand les deux y tiennent
+/// (même résultat qu'en 128 bits, sans la division logicielle).
+pub(crate) fn div_i128(num: i128, den: i128) -> i128 {
+    match (i64::try_from(num), i64::try_from(den)) {
+        (Ok(n), Ok(d)) if !(n == i64::MIN && d == -1) => i128::from(n / d),
+        _ => num / den,
     }
-    x
 }
 
 impl Add for Fixed {
@@ -276,6 +290,37 @@ mod tests {
         let plus_half = Fixed::HALF;
         assert_eq!(plus_half.floor_to_int(), 0);
         assert_eq!(plus_half.ceil_to_int(), 1);
+    }
+
+    #[test]
+    fn quick_paths_match_the_wide_arithmetic() {
+        // Racine : la même que le Newton 128 bits d'origine.
+        let newton = |value: u128| {
+            if value < 2 {
+                return value;
+            }
+            let mut x = 1u128 << (128 - value.leading_zeros()).div_ceil(2);
+            let mut y = (x + value / x) / 2;
+            while y < x {
+                x = y;
+                y = (x + value / x) / 2;
+            }
+            x
+        };
+        let mut v = 0x9E37_79B9_7F4A_7C15u128;
+        for k in 0..20_000u32 {
+            v = v.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let value = v >> (k % 120);
+            assert_eq!(isqrt_u128(value), newton(value), "racine de {value}");
+            let (n, d) = (value as i128 - (v >> 64) as i128, ((v >> (k % 100)) as i128 >> 3) - 77);
+            if d != 0 {
+                assert_eq!(div_i128(n, d), n / d, "{n} / {d}");
+            }
+        }
+        for value in [0, 1, 2, 3, 4, u128::from(u64::MAX), u128::from(u64::MAX) + 1, u128::MAX] {
+            assert_eq!(isqrt_u128(value), newton(value));
+        }
+        assert_eq!(div_i128(i128::from(i64::MIN), -1), -i128::from(i64::MIN));
     }
 
     #[test]

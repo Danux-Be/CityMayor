@@ -668,9 +668,12 @@ impl City {
     /// reconstruits : les arbres de la ville n'y sont réévalués que là.
     fn refresh(&mut self, world: &World, commands: &mut Commands, meshes: &mut Assets<Mesh>, handles: &Handles) -> Vec<[f32; 4]> {
         let mut changed = Vec::new();
+        // `CITYMAYOR_ROADTEST` : détail des passages lents.
+        let mut timer = Lap::new();
         // Terrassement : emprise modifiée (m), puis celle des routes qui ont
         // suivi le relief.
         let terrain_rect = self.terrain_change(world);
+        timer.lap("relief");
         let mut reshaped: Vec<[f32; 4]> = terrain_rect.into_iter().collect();
         let size = world.config().tile_size_m as f32;
         // Chantiers : l'avancement (par pas de 5 %) fait partie de l'empreinte.
@@ -685,16 +688,21 @@ impl City {
         let signature = (world.roads().live_segments(), works);
         let network_changed = signature.0 != self.road_signature.0 || self.chunks.is_empty();
         if signature != self.road_signature || self.chunks.is_empty() || terrain_rect.is_some() {
+            timer.lap("empreinte");
             let strips = scene::roads(world);
+            timer.lap("rubans");
             // Rubans ajoutés, retirés ou déplacés : seuls les morceaux de
             // ville alentour se refont (tout refaire gelait le jeu plusieurs
             // secondes à chaque route posée).
             if terrain_rect.is_some() || (network_changed && !self.chunks.is_empty()) {
                 reshaped.extend(strips_changed(&self.strips, &strips));
             }
+            timer.lap("rubans changés");
             self.roads = urban::RoadIndex::new(&strips);
+            timer.lap("index des routes");
             self.road_signature = signature;
             let (road_mesh, lanes, walks) = vehicles::LaneNetwork::with_mesh_cached(world, &strips, Some(&mut self.road_cache));
+            timer.lap("voies et chaussée");
             // Tablier des travées levantes : à part, il monte.
             let spans = crate::lift::spans(world, &strips);
             let (mut road_mesh, decks) = crate::lift::split(road_mesh, &spans);
@@ -702,8 +710,10 @@ impl City {
                 road_mesh.append(&crate::lift::towers(world, span));
             }
             self.set_lifts(spans, decks, commands, meshes, handles);
+            timer.lap("ponts levants");
             // L'avancement d'un chantier ne change rien pour les véhicules.
             let open = world.roads().segments().filter(|(_, s)| s.is_open(now)).count() as u32;
+            timer.lap("tours");
             let lane_signature = (world.roads().live_segments(), open, world.roads().node_count(), world.terrain_revision());
             if lane_signature != self.lane_signature {
                 self.lane_signature = lane_signature;
@@ -713,10 +723,12 @@ impl City {
             if let Some(mut mesh) = meshes.get_mut(&handles.roads) {
                 *mesh = urban_mesh(road_mesh, RenderAssetUsages::default());
             }
+            timer.lap("maillage de la chaussée");
             let mut patch = crate::camera::SolidPatch::default();
             patch.add_roads(&strips);
             self.solids.replace(crate::camera::ROADS, patch);
             self.strips = strips;
+            timer.lap("maillage et solides");
         }
         // Premier passage : tout se construit (morceaux encore absents).
         let roads_changed = self.chunks.is_empty();
@@ -792,7 +804,53 @@ impl City {
                 self.solids.replace((cx, cy), patch);
             }
         }
+        timer.lap(&format!("{rebuilt} carrés de ville"));
+        timer.report();
         changed
+    }
+}
+
+/// Chronomètre des étapes d'un passage ; écrit le détail d'un passage de
+/// plus de 20 ms avec `CITYMAYOR_ROADTEST`.
+struct Lap {
+    on: bool,
+    start: std::time::Instant,
+    last: std::time::Instant,
+    laps: Vec<(String, f32)>,
+}
+
+impl Lap {
+    fn new() -> Self {
+        let now = std::time::Instant::now();
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| std::env::var_os("CITYMAYOR_ROADTEST").is_some());
+        Self { on, start: now, last: now, laps: Vec::new() }
+    }
+
+    fn lap(&mut self, name: &str) {
+        if self.on {
+            let now = std::time::Instant::now();
+            self.laps.push((name.to_owned(), (now - self.last).as_secs_f32() * 1000.0));
+            self.last = now;
+        }
+    }
+
+    fn report_as(&mut self, what: &str) {
+        let total = self.start.elapsed().as_secs_f32() * 1000.0;
+        if self.on && total > 20.0 {
+            info!("{what} : {total:.0} ms");
+        }
+        let now = std::time::Instant::now();
+        (self.start, self.last) = (now, now);
+        self.laps.clear();
+    }
+
+    fn report(&self) {
+        let total = self.start.elapsed().as_secs_f32() * 1000.0;
+        if self.on && total > 20.0 {
+            let detail: Vec<String> = self.laps.iter().filter(|(_, ms)| *ms >= 0.5).map(|(n, ms)| format!("{n} {ms:.0}")).collect();
+            info!("ville : {total:.0} ms ({})", detail.join(", "));
+        }
     }
 }
 
@@ -2818,8 +2876,11 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
         _ => 4,
     };
     let batch = sim.clock.advance(time.delta() * factor);
+    let mut timer = Lap::new();
     for _ in 0..batch.ticks {
         let report = sim.world.tick();
+        timer.lap("tick");
+        timer.report_as("simulation");
         let month = sim.world.snapshot().month;
         for event in &report.events {
             use sim_core::SimEvent as E;
