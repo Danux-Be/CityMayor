@@ -1,0 +1,131 @@
+# Routes, étape 2 : étude
+
+But : un outil de route du niveau de Cities: Skylines II. On trace juste du
+premier coup, on choisit la hauteur, on règle les carrefours, et la voirie
+coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
+
+## Ce que disent les sources
+
+- **Outil.** Cinq modes : droit, courbe, continu, quadrillage et
+  remplacement. Il y a aussi le mode parallèle, qui pose une route à côté
+  d'une autre. Les accroches se règlent une à une : géométrie existante,
+  guides, angles droits, longueurs, grille du zonage, courbes de niveau. Le
+  tracé affiche des guides chiffrés : angle, longueur, pente et coût.
+- **Hauteur.** Un réglage d'élévation (Page précédente / suivante) lève la
+  route en viaduc ou la descend. Sous le sol, elle passe d'abord en
+  tranchée, puis en tunnel. Les améliorations ajoutent murs de soutènement,
+  quais, murs antibruit, arbres, pelouse et éclairage.
+- **Remplacement.** Il change le type ou ajoute une amélioration sans
+  détruire les bâtiments riverains. C'est payant.
+- **Carrefours.** Un outil pose ou retire feux et stops, et supprime des
+  passages piétons ou des mouvements tournants (interdictions de tourner).
+- **Entretien.** Les routes s'usent avec le trafic. Le dépôt d'entretien
+  les répare, et une route en bon état et éclairée a moins d'accidents.
+- **Autoroutes.** Échangeurs préfabriqués (trèfle, losange, rond-point),
+  voies d'accélération et de décélération.
+
+## Ce que CityMayor a déjà
+
+| Sujet | Aujourd'hui | Manque |
+|---|---|---|
+| Tracé | Droit (continue depuis l'arrivée), courbe en trois clics, rond-point en un clic | Mode continu lisse, quadrillage, parallèle, remplacement |
+| Accroches | Nœuds à 7 m, axe d'une route (carrefour en T), bord de trottoir pour le zonage | Angles (15°, 90°), longueurs rondes, alignements, prolongements, guides affichés |
+| Annulation | `History` (terrain, peinture, zonage), prévue pour les routes (`history.rs`) | Segments créés, démolis ou remplacés |
+| Hauteur | Calculée au rendu (`profile.rs`) : pont au-dessus de 4,5 m, tunnel sous 6 m, tranchée sinon ; autoroutes au-dessus des rues | Hauteur voulue, dans la simulation et la sauvegarde ; murs, quais |
+| Types | 10 au catalogue (chemin, rue, sens uniques, avenue, boulevards, autoroutes, bretelle) | Asymétriques, ruelle, impasse à raquette, stationnement, arbres, cyclable, voie de bus, antibruit |
+| Carrefours | Régime choisi au rendu (priorité, stop, cédez, feux) d'après les routes ; horloge des feux et feux piétons | Choix du joueur, voies de tourne, interdictions ; effet dans la simulation du trafic |
+| Autoroute | Traversante des grandes cartes, échangeurs en trèfle et losange (règles 24) | Échangeurs posables par le joueur, voies d'accélération |
+| Économie | Entretien forfaitaire par segment (150 c), chantier qui dure | Coût au mètre selon le type, entretien au mètre, usure, dépôt d'entretien |
+
+## Architecture proposée
+
+- **Accroches et guides (R1).** Tout reste dans `city_ui::tools`, qui
+  est déjà sans moteur. Une fonction `snap_road(world, from, cursor, options)`
+  renvoie le point retenu et la liste des guides : angle, longueur,
+  alignement. Le viewer dessine ces guides et le HUD affiche les chiffres.
+  La simulation ne change pas.
+- **Annulation des routes (R1).** Une variante `Change::Roads` porte les
+  segments créés, démolis et remplacés, ainsi que les nœuds. Elle a ses
+  deux bras dans `can_revert` / `revert`. On n'annule qu'une route sans
+  bâtiment construit depuis le geste. Règles 28.
+- **Remplacement (R1).** Une nouvelle commande `ReplaceRoad { segment, spec }`
+  garde les nœuds et le tracé. Les parcelles se redécoupent, mais les
+  bâtiments bâtis restent tant qu'ils tiennent dans l'emprise.
+- **Hauteur (R2).** Une altitude voulue par nœud (`Option<Fixed>`, relative
+  au sol) est stockée dans la simulation. `profile.rs` la respecte et ne
+  garde son calcul automatique qu'entre deux nœuds sans consigne. Pont,
+  tunnel et tranchée restent déduits, mais sont forcés quand le joueur
+  l'exige. Murs de soutènement et quais sont modélisés dans Blender.
+- **Catalogue (R4).** `RoadSpec` reçoit un profil en travers plus riche :
+  voies par sens asymétriques, bande de stationnement, alignement d'arbres,
+  piste cyclable, voie de bus et largeur de trottoir. Le catalogue passe à
+  une vingtaine de types, plus des améliorations posées par remplacement.
+- **Carrefours (R5).** Le régime de chaque entrée passe dans la
+  simulation (`JunctionControl` par nœud et par bras, réglé par commande).
+  Le rendu ne fait plus que le lire. Le trafic (A\*) compte le temps
+  d'attente selon le régime. Les voies de tourne s'ajoutent au profil,
+  avec un marquage en flèches.
+- **Économie (R6).** Le coût au mètre selon le type (et la hauteur : pont,
+  tunnel) est débité à la pose et rendu à l'annulation. L'entretien se
+  compte au mètre. Une usure par segment suit la charge du trafic ; un
+  dépôt d'entretien (service existant, famille voirie) la répare. La
+  chaussée usée se voit (fissures, rapiéçages) et freine le trafic.
+
+## Découpage en lots
+
+| Lot | Contenu | Règles | On valide sur |
+|---|---|---|---|
+| R1 | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
+| R2 | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
+| R3 | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
+| R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 31 | Une rue de chaque type, vue de près |
+| R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 32 | Un carrefour encombré dégagé par des feux et une voie de tourne |
+| R6 | Économie : coût au mètre, entretien par type, usure, dépôt d'entretien | 33 | Budget de la démo comparé ; une avenue usée puis réparée |
+
+Chaque lot qui change la simulation prend un numéro de règles. Les parties
+enregistrées avant gardent leur comportement au rejeu.
+
+## Lot R1 en détail
+
+R1 se livre en trois parties :
+- **R1a** : accroches et guides (interface seule) ;
+- **R1b** : modes continu, quadrillage et parallèle ;
+- **R1c** : remplacement et annulation des routes (règles 28).
+
+- **Accroches**, activables une à une dans un menu près de la barre
+  d'outils (Maj : les couper le temps du geste) :
+  - nœuds existants et axe des routes (déjà là) ;
+  - angle par pas de 15° par rapport au tronçon précédent ou à la route
+    accrochée (90° marqué) ;
+  - longueur par pas de 8 m (la tuile) ;
+  - alignement sur le prolongement d'une route ou d'un nœud voisin ;
+  - grille de 8 m alignée sur le quadrillage le plus proche.
+- **Guides** : ligne pointillée d'alignement, arc d'angle avec sa valeur,
+  longueur, pente et coût (estimé ; débité au lot R6) près du curseur.
+- **Modes** :
+  - continu : courbe lisse qui suit le curseur ;
+  - quadrillage : un rectangle glissé, rues tous les N m ;
+  - parallèle : copie décalée d'une route, à la distance choisie.
+- **Remplacement** : un clic sur une route avec un autre type ; le tracé et
+  les carrefours restent.
+- **Annulation** (Ctrl+Z) : routes posées, démolies, remplacées ; refusée
+  si un bâtiment s'est construit dessus depuis.
+
+## Points d'attention
+
+- **Déterminisme.** Accroches et guides sont dans l'interface. La
+  simulation ne reçoit que des points déjà accrochés, comme aujourd'hui.
+- **Performances.** Le remplacement et l'annulation déclenchent la même
+  reconstruction qu'une pose : le lot B4b l'a ramenée à une image de 60 ms.
+  Le redécoupage local des parcelles en serait la suite.
+- **Hauteur et sauvegardes.** Une altitude voulue dans la simulation
+  change les tracés ; les parties en règles 28 et avant gardent le calcul
+  automatique.
+
+## Sources
+
+- [Paradox : outils de route de Cities: Skylines II](https://paradoxinteractive.com/games/cities-skylines-ii/features/road-tools)
+- [Journal de développement 1 : outils de route](https://admin-forum.paradoxplaza.com/forum/developer-diary/development-diary-1-road-tools.1590300/page-7)
+- [Paradox : services, quartiers et politiques](https://www.paradoxinteractive.com/games/cities-skylines-ii/features/city-services-districts-policies)
+- [Guide des routes (gameplay.tips)](https://gameplay.tips/guides/cities-skylines-ii-roads-guide.html)
+- [Élever et remplacer les routes (VideoGamer)](https://www.videogamer.com/guides/cities-skylines-2-raise-upgrade-roads)
