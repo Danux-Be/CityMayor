@@ -19,13 +19,13 @@
 //! Tout se tire de la tuile, de la rue, de la richesse et de la densité :
 //! rien à sauvegarder, et un immeuble ne change pas quand la ville pousse.
 
-use sim_core::{BuildingKind, World};
+use sim_core::{BuildingKind, ConstructionStage, World};
 
 use crate::kit::{Kit, Spot, Swap, place};
 use crate::nature::ground_altitude_m;
 use crate::urban::{
-    Archetype, Dice, FLOOR_M, Footprint, Layer, Lot, PLASTER_TINTS, SHOP_FLOOR_M, UrbanMesh, WHITE, archetype, flat_roof, floor_level, front_door, hash,
-    parcel_ground, plinth, tile_hash,
+    Archetype, Dice, FLOOR_M, Footprint, Layer, Lot, PLASTER_TINTS, SHOP_FLOOR_M, UrbanMesh, WHITE, archetype, cuboid, flat_roof, floor_level, front_door,
+    hash, parcel_ground, plinth, scaffolding, tile_hash, walls,
 };
 
 /// Part des immeubles qui gardent un modèle du catalogue (sur 100).
@@ -502,6 +502,77 @@ impl Massing {
 
     /// Dessine l'immeuble et sa parcelle.
     pub(crate) fn push(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
+        self.push_with(world, mesh, lot, None);
+    }
+
+    /// Chantier (B3b) : les vrais volumes montent. Fondations : dalle sous
+    /// chaque bloc au sol, coulée depuis le fond. Gros œuvre : murs, dalles
+    /// et poteaux de chaque bloc jusqu'à sa hauteur, échafaudages. Finitions :
+    /// l'immeuble nu (sans balcons, marquises ni jardins), habillé à mi-
+    /// parcours ; les échafaudages tombent à la fin. Le sol, la palissade, les
+    /// engins et la grue restent à `urban::construction_site`.
+    pub(crate) fn push_site(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, stage: ConstructionStage, within: f32) {
+        let floor = self.floor(world, lot);
+        let concrete = [0.8, 0.79, 0.76];
+        let ground_blocks = || self.blocks.iter().filter(|b| b.y0 <= 0.0);
+        match stage {
+            ConstructionStage::Foundations => {
+                for b in ground_blocks() {
+                    let fp = b.fp;
+                    let poured = Footprint { f1: fp.f0 + (fp.f1 - fp.f0) * within.max(0.15), ..fp };
+                    cuboid(mesh, lot, &poured, floor - 0.8, floor, Layer::Concrete, Layer::Concrete, [0.78, 0.77, 0.74]);
+                    let form = Footprint { r0: fp.r0 - 0.1, r1: fp.r1 + 0.1, f0: fp.f0 - 0.1, f1: fp.f1 + 0.1 };
+                    walls(mesh, lot, &form, floor - 0.8, floor + 0.25, floor, Layer::Siding, Layer::Siding, [0.85, 0.65, 0.4]);
+                }
+            }
+            ConstructionStage::Structure => {
+                let top = self.blocks.iter().map(|b| b.y1).fold(0.0, f32::max);
+                let built = top * within.clamp(0.05, 1.0);
+                // Brique sous l'enduit, béton ailleurs.
+                let masonry = if self.skin.modern { (Layer::Concrete, [0.86, 0.85, 0.82]) } else { (Layer::Brick, [0.95, 0.9, 0.85]) };
+                for b in ground_blocks() {
+                    cuboid(mesh, lot, &b.fp, floor - 0.8, floor, Layer::Concrete, Layer::Concrete, [0.78, 0.77, 0.74]);
+                }
+                for b in self.blocks.iter().filter(|b| built > b.y0 + 0.3) {
+                    let (fp, base) = (b.fp, floor + b.y0);
+                    let reached = floor + b.y1.min(built);
+                    let walls_to = reached - FLOOR_M;
+                    if walls_to > base + 0.5 {
+                        walls(mesh, lot, &fp, base, walls_to, base, masonry.0, masonry.0, masonry.1);
+                    }
+                    // Dalles des niveaux atteints ; au loin, la dernière seulement.
+                    let first = if self.shop.is_some() && b.y0 <= 0.0 { SHOP_FLOOR_M } else { FLOOR_M };
+                    let mut y = base + first;
+                    while y <= reached + 0.01 {
+                        if !lot.far || y + FLOOR_M > reached + 0.01 {
+                            cuboid(mesh, lot, &fp, y - 0.25, y, Layer::Concrete, Layer::Concrete, concrete);
+                        }
+                        y += FLOOR_M;
+                    }
+                    if !lot.far {
+                        let mid = (fp.r0 + fp.r1) * 0.5;
+                        for (r, f) in [(fp.r0, fp.f0), (fp.r1, fp.f0), (fp.r1, fp.f1), (fp.r0, fp.f1), (mid, fp.f0), (mid, fp.f1)] {
+                            let col = Footprint { r0: (r - 0.18).max(fp.r0), r1: (r + 0.18).min(fp.r1), f0: (f - 0.18).max(fp.f0), f1: (f + 0.18).min(fp.f1) };
+                            cuboid(mesh, lot, &col, base, reached, Layer::Concrete, Layer::Concrete, concrete);
+                        }
+                    }
+                    scaffolding(mesh, lot, &fp, base, reached - base);
+                }
+            }
+            _ => {
+                self.push_with(world, mesh, lot, Some(within >= 0.5));
+                // Les échafaudages descendent à mesure que les façades sont finies.
+                if within < 0.75 {
+                    for b in &self.blocks {
+                        scaffolding(mesh, lot, &b.fp, floor + b.y0, b.y1 - b.y0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `site` : en chantier de finitions (le sol est à `urban`), habillé ou non.
+    fn push_with(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, site: Option<bool>) {
         let start = mesh.vertex_count();
         let floor = self.floor(world, lot);
         // Au loin, rien ne se voit sous un corps qui va d'un mitoyen à l'autre.
@@ -509,8 +580,9 @@ impl Massing {
         let hidden = lot.far && body.width() >= lot.half_width * 2.0;
         let split = match self.dress.forecourt {
             Some((layer, tint)) if self.shape != Shape::Slab => {
-                // Au loin, le terrain sous la bande suffit.
-                if !lot.far {
+                // Au loin, le terrain sous la bande suffit ; sur un chantier,
+                // la terre retournée.
+                if !lot.far && site.is_none() {
                     parcel_ground(world, mesh, lot, body.f1, lot.ahead, layer, tint);
                 }
                 body.f1
@@ -518,25 +590,27 @@ impl Massing {
             _ => lot.ahead,
         };
         let front = if hidden { body.f0 } else { split };
-        if front + lot.back > 0.05 {
+        if front + lot.back > 0.05 && site.is_none() {
             parcel_ground(world, mesh, lot, -lot.back, front, self.yard.0, self.yard.1);
         }
         for b in self.blocks.iter().filter(|b| b.y0 <= 0.0) {
             plinth(world, mesh, lot, &b.fp, floor);
         }
-        if self.walled && !lot.far {
+        if self.walled && !lot.far && site.is_none() {
             self.yard_walls(world, mesh, lot);
         }
         for i in 0..self.blocks.len() {
             self.block_walls(mesh, lot, i, floor, start + DEEP_UNTIL);
             self.block_roof(mesh, lot, i, floor);
         }
-        if !lot.far {
+        if !lot.far && site != Some(false) {
             self.trims(mesh, lot, floor);
             self.entrance(mesh, lot, floor);
             // Le détail des façades s'adapte : un immeuble reste sous ~6 000 sommets.
             let budget = FACADE_BUDGET.min((BUILDING_BUDGET + start).saturating_sub(mesh.vertex_count()));
             self.dressed_facade(mesh, lot, floor, budget);
+        }
+        if !lot.far && site.is_none() {
             let limit = start + GARDEN_LIMIT;
             self.front_garden(world, mesh, lot, floor, limit);
             self.garden(world, mesh, lot, limit);
@@ -1424,6 +1498,71 @@ mod tests {
         for shape in [Shape::Bar, Shape::L, Shape::T, Shape::U, Shape::Court, Shape::Podium, Shape::Slab] {
             assert!(shapes.get(&shape).is_some_and(|n| *n > 10), "{shape:?} trop rare : {shapes:?}");
         }
+    }
+
+    #[test]
+    fn every_shape_rises_on_its_site() {
+        let world = scene::blank_map();
+        let mut seen = std::collections::HashSet::new();
+        for tile in 0..600u32 {
+            let lot = parcel(tile % 4 + 1, 8.0 + (tile / 4 % 13) as f32 * 2.0, (tile % 3) as u8, tile);
+            let Some(m) = Massing::of(&lot, BuildingKind::Household, 48).or_else(|| Massing::of(&lot, BuildingKind::Shop, 30)) else { continue };
+            if !seen.insert(m.shape) {
+                continue;
+            }
+            let floor = m.floor(&world, &lot);
+            let top = m.blocks.iter().map(|b| b.y1).fold(0.0, f32::max);
+            let height = |mesh: &UrbanMesh| mesh.positions.iter().map(|p| p[1] - floor).fold(f32::MIN, f32::max);
+            let mut done = UrbanMesh::default();
+            m.push(&world, &mut done, &lot);
+            let mut previous = -1.0;
+            for (stage, within) in [
+                (ConstructionStage::Foundations, 0.5),
+                (ConstructionStage::Structure, 0.1),
+                (ConstructionStage::Structure, 0.5),
+                (ConstructionStage::Structure, 1.0),
+                (ConstructionStage::Finishing, 0.2),
+                (ConstructionStage::Finishing, 0.9),
+            ] {
+                for far in [false, true] {
+                    let lot = Lot { far, ..lot };
+                    let mut mesh = UrbanMesh::default();
+                    m.push_site(&world, &mut mesh, &lot, stage, within);
+                    assert!(mesh.is_sane() && !mesh.is_empty(), "{:?} {stage:?} {within}", m.shape);
+                    assert!(mesh.vertex_count() < 40_000, "{:?} {stage:?} : {} sommets", m.shape, mesh.vertex_count());
+                    if far {
+                        continue;
+                    }
+                    let h = height(&mesh);
+                    if stage == ConstructionStage::Structure {
+                        // La structure monte jusqu'au plus haut bloc (échafaudage compris).
+                        assert!(h >= previous - 0.01, "{:?} {within} : {h} < {previous}", m.shape);
+                        previous = h;
+                        if within >= 1.0 {
+                            assert!(h > top - 0.5 && h < top + 2.5, "{:?} : structure à {h}, immeuble à {top}", m.shape);
+                        }
+                    }
+                    if stage == ConstructionStage::Foundations {
+                        // Une dalle sous chaque bloc au sol, ailes comprises.
+                        for b in m.blocks.iter().filter(|b| b.y0 <= 0.0) {
+                            let near = mesh.positions.iter().any(|p| {
+                                let (x, z) = (p[0] - lot.center[0], p[2] - lot.center[1]);
+                                let (r, f) = (x * lot.right[0] + z * lot.right[1], x * lot.front[0] + z * lot.front[1]);
+                                (p[1] - floor).abs() < 0.9 && r > b.fp.r0 - 0.2 && r < b.fp.r1 + 0.2 && f > b.fp.f0 - 0.2 && f < b.fp.f0 + 1.0
+                            });
+                            assert!(near, "{:?} : pas de dalle sous {b:?}", m.shape);
+                        }
+                    }
+                }
+            }
+            // Nu, l'immeuble est plus léger qu'habillé.
+            let mut bare = UrbanMesh::default();
+            m.push_site(&world, &mut bare, &Lot { far: false, ..lot }, ConstructionStage::Finishing, 0.9);
+            let mut naked = UrbanMesh::default();
+            m.push_with(&world, &mut naked, &lot, Some(false));
+            assert!(naked.vertex_count() < done.vertex_count(), "{:?}", m.shape);
+        }
+        assert!(seen.len() >= 6, "{seen:?}");
     }
 
     #[test]

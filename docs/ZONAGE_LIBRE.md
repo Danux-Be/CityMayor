@@ -228,6 +228,21 @@ X11 : `env -u WAYLAND_DISPLAY`).
 Captures : `CITYMAYOR_DISTRICTS=1` (avec `CITYMAYOR_TOUR=1`) photographie
 chaque caractère, de haut (`quartier-<nom>-haut`) et depuis la rue.
 
+### Ce que fait B3b : chantiers (`Massing::push_site`)
+
+- **Fondations** : une dalle sous chaque bloc posé au sol (corps, ailes, fond
+  de cour), coulée depuis le fond, coffrage autour.
+- **Gros œuvre** : chaque bloc monte jusqu'à sa propre hauteur (les ailes
+  s'arrêtent plus bas, la tour part du socle) : murs de brique ou de béton,
+  dalles d'étage, poteaux, échafaudages par bloc.
+- **Finitions** : l'immeuble nu sur la terre du chantier, sans balcons,
+  marquises ni jardins ; habillé à mi-parcours ; les échafaudages tombent aux
+  trois quarts.
+
+Captures : `CITYMAYOR_SITES=1` (avec `CITYMAYOR_TOUR=1`) photographie un
+chantier procédural par stade et fige la simulation pendant la visite.
+`CITYMAYOR_VIEWS` accepte un préfixe (`site*`).
+
 ## Lots
 
 | Lot | Contenu | On valide sur |
@@ -238,7 +253,7 @@ chaque caractère, de haut (`quartier-<nom>-haut`) et depuis la rue.
 | B1 (fait) | Volumes et toits procéduraux | Captures de quartiers |
 | B2 (fait) | Façades, fenêtres creusées, jardins et kit Blender | Captures de près |
 | B3a (fait) | Styles de quartier | Captures de quartiers |
-| B3b | Chantiers des immeubles procéduraux | Un immeuble qui monte |
+| B3b (fait) | Chantiers des immeubles procéduraux | Un immeuble qui monte |
 | B3c | Montée de niveau (règles 27) | Une ville qui grandit |
 | B4 | Mélange avec le catalogue, performances | Images par seconde, pose d'une route |
 
