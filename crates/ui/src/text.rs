@@ -285,8 +285,11 @@ mod tests {
         use crate::tools::Tool;
         for tool in [
             Tool::Select,
-            Tool::Road { spec: RoadSpec::TWO_WAY, curved: false },
-            Tool::Road { spec: RoadSpec::TWO_WAY, curved: true },
+            Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Straight },
+            Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Curved },
+            Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Continuous },
+            Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Grid },
+            Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Parallel },
             Tool::Roundabout { radius_m: 20 },
             Tool::Zone { zone: ZoneType::Residential, brush_m: None },
             Tool::Zone { zone: ZoneType::Residential, brush_m: Some(12) },
@@ -307,7 +310,8 @@ mod tests {
         ] {
             keys.extend((0..4).map(|step| tool.hint_key(step)));
         }
-        keys.extend(["tool-error-too-short", "tool-error-water", "error-out-of-bounds"]);
+        keys.extend(["tool-error-too-short", "tool-error-water", "error-out-of-bounds", "tool-error-grid-too-large", "tool-error-parallel-too-close"]);
+        keys.extend(crate::tools::RoadMode::ALL.iter().map(|m| m.message_key()));
         let missing: Vec<_> = keys.into_iter().filter(|k| !en.has(k)).collect();
         assert!(missing.is_empty(), "clés absentes de locales/en : {missing:?}");
     }

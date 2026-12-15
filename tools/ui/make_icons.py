@@ -158,6 +158,10 @@ ICONS = {
     "snap_angle": p("M8 40 H42 M8 40 L36 12") + p("M24 40 A16 16 0 0 0 19.3 28.7", T) + c(8, 40, 3, F),
     "snap_length": p("M6 30 H42 M6 24 v12 M42 24 v12") + p("M15 30 v-4 M24 30 v-6 M33 30 v-4", T),
     "snap_align": p("M10 38 L24 24") + p("M27 21 l3 -3 M33 15 l3 -3 M39 9 l2 -2", T) + c(10, 38, 3, F) + c(24, 24, 3, F),
+    # Modes de l'outil de route : continu, quadrillage, parallèle.
+    "continuous": p("M6 40 C14 40 14 24 24 24 S34 8 42 8") + c(6, 40, 3, F) + c(24, 24, 3, F) + c(42, 8, 3, F),
+    "road_grid": r(8, 8, 32, 32, 2) + p("M8 24 H40 M24 8 V40") + c(24, 24, 3, F),
+    "parallel": p("M8 34 L34 8") + p("M14 40 L40 14") + p("M22 23 l5 5", T),
     "snap_grid": p("M8 16 H40 M8 28 H40 M8 40 H40 M16 8 V40 M28 8 V40 M40 8 V40", T) + c(28, 28, 4, F),
 }
 

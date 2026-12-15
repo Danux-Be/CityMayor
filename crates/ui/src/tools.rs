@@ -57,7 +57,7 @@ pub enum Tool {
     Select,
     Road {
         spec: RoadSpec,
-        curved: bool,
+        mode: RoadMode,
     },
     Roundabout {
         radius_m: i32,
@@ -122,18 +122,31 @@ impl Tool {
     pub fn hint_key(self, step: usize) -> &'static str {
         match self {
             Tool::Select => "tool-hint-select",
-            Tool::Road { curved: false, .. } => {
+            Tool::Road { mode: RoadMode::Straight, .. } => {
                 if step == 0 {
                     "tool-hint-road-start"
                 } else {
                     "tool-hint-road-end"
                 }
             }
-            Tool::Road { curved: true, .. } => match step {
+            Tool::Road { mode: RoadMode::Curved, .. } => match step {
                 0 => "tool-hint-road-start",
                 1 => "tool-hint-curve-control",
                 _ => "tool-hint-road-end",
             },
+            Tool::Road { mode: RoadMode::Continuous, .. } => {
+                if step == 0 {
+                    "tool-hint-road-start"
+                } else {
+                    "tool-hint-road-continuous"
+                }
+            }
+            Tool::Road { mode: RoadMode::Grid, .. } => match step {
+                0 => "tool-hint-grid-start",
+                1 => "tool-hint-grid-side",
+                _ => "tool-hint-grid-depth",
+            },
+            Tool::Road { mode: RoadMode::Parallel, .. } => "tool-hint-parallel",
             Tool::Roundabout { .. } => "tool-hint-roundabout",
             Tool::Zone { brush_m: Some(_), .. } => "tool-hint-zone-brush",
             Tool::Zone { brush_m: None, .. } => match step {
@@ -217,6 +230,14 @@ pub enum Ghost {
         angle_deg: Option<f32>,
         /// Pente du terrain d'un bout à l'autre (%).
         slope_pct: f32,
+    },
+    /// Quadrillage : rues à poser (une commande par ligne ; la simulation
+    /// fait les carrefours aux croisements).
+    RoadGrid {
+        lines: Vec<([f32; 2], [f32; 2])>,
+        spec: RoadSpec,
+        length_m: f32,
+        validity: Result<(), &'static str>,
     },
     /// Point de contrôle posé, arrivée pas encore choisie (route courbe).
     Control {
@@ -372,6 +393,9 @@ pub struct ToolController {
     /// Maj enfoncée : accroches coupées le temps du geste (les nœuds et
     /// les routes accrochent toujours).
     pub free: bool,
+    /// Écart (m) entre les rues d'un quadrillage, ou entre une route et sa
+    /// parallèle (d'axe à axe).
+    pub spacing_m: f32,
 }
 
 /// Un passage du pinceau tous les… (s), bouton maintenu sur place.
@@ -389,6 +413,7 @@ impl Default for ToolController {
             heading: None,
             snaps: Snaps::default(),
             free: false,
+            spacing_m: SPACINGS_M[1],
         }
     }
 }
@@ -440,7 +465,8 @@ impl ToolController {
     /// Route courbe (ou voie ferrée) qui se prolonge dans l'axe du tronçon
     /// précédent.
     fn continuing(&self) -> bool {
-        matches!(self.tool, Tool::Road { curved: true, .. } | Tool::Rail { .. } | Tool::Metro { .. }) && self.points.len() == 1 && self.tangent.is_some()
+        let curved = matches!(self.tool, Tool::Road { mode, .. } if mode.is_curved());
+        (curved || matches!(self.tool, Tool::Rail { .. } | Tool::Metro { .. })) && self.points.len() == 1 && self.tangent.is_some()
     }
 
     /// Clic droit / Échap : annule le tracé en cours ; s'il n'y en a pas,
@@ -536,8 +562,13 @@ impl ToolController {
                 [from] => Ghost::Dam { from: *from, to: cursor, plan: world.plan_dam(point(*from), point(cursor)).map(Box::new) },
                 _ => Ghost::None,
             },
-            Tool::Road { spec, curved } => {
+            Tool::Road { spec, mode: RoadMode::Grid } => self.grid_ghost(world, cursor, spec),
+            Tool::Road { spec, mode: RoadMode::Parallel } => parallel_ghost(world, cursor, spec, self.spacing_m),
+            Tool::Road { spec, mode } => {
                 let snaps = if self.free { Snaps::NONE } else { self.snaps };
+                // Continu : le premier tronçon est droit s'il ne part pas
+                // d'un bout de route.
+                let curved = mode == RoadMode::Curved || (mode == RoadMode::Continuous && self.tangent.is_some());
                 match (self.points.as_slice(), curved) {
                     ([from], false) => {
                         let reference = self.heading.or_else(|| road_direction_at(world, *from));
@@ -783,9 +814,32 @@ impl ToolController {
                 Ghost::Dam { .. } => {}
                 _ => self.points = vec![cursor],
             },
-            Tool::Road { curved, .. } => {
-                let target =
-                    if curved && self.points.len() == 1 { cursor } else { snap_start(world, cursor, if self.free { Snaps::NONE } else { self.snaps }) };
+            Tool::Road { mode: RoadMode::Grid, .. } => {
+                let snaps = if self.free { Snaps::NONE } else { self.snaps };
+                match ghost {
+                    Ghost::RoadGrid { lines, spec, validity: Ok(()), .. } => {
+                        commands.extend(lines.iter().map(|(a, b)| Command::BuildRoad { from: point(*a), to: point(*b), spec }));
+                        self.points.clear();
+                    }
+                    Ghost::RoadGrid { .. } => {}
+                    // Premier côté : son arrivée devient le deuxième coin.
+                    Ghost::Road { to, validity: Ok(()), .. } => self.points.push(to),
+                    Ghost::Road { .. } => {}
+                    _ => self.points = vec![snap_start(world, cursor, snaps)],
+                }
+            }
+            Tool::Road { mode: RoadMode::Parallel, .. } => {
+                if let Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), .. } = ghost {
+                    commands.push(Command::BuildCurve { from: point(from), to: point(to), from_handle: point(from_handle), to_handle: point(to_handle), spec });
+                }
+            }
+            Tool::Road { mode, .. } => {
+                let curved = mode.is_curved();
+                let target = if mode == RoadMode::Curved && self.points.len() == 1 {
+                    cursor
+                } else {
+                    snap_start(world, cursor, if self.free { Snaps::NONE } else { self.snaps })
+                };
                 match ghost {
                     Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), .. } => {
                         // Direction d'arrivée, pour prolonger sans cassure.
@@ -803,7 +857,13 @@ impl ToolController {
                         self.points = vec![to];
                     }
                     Ghost::Road { .. } => {} // invalide : on reste sur place
-                    _ => self.points.push(target),
+                    _ => {
+                        self.points.push(target);
+                        // Continu : au bout d'une route, on part dans son axe.
+                        if mode == RoadMode::Continuous {
+                            self.tangent = outward_tangent(world, target);
+                        }
+                    }
                 }
             }
             Tool::Roundabout { radius_m } => {
@@ -985,6 +1045,11 @@ fn road_ghost(world: &World, from: [f32; 2], to: [f32; 2], control: Option<[f32;
         Some(c) => ([(c[0] - from[0]) * 2.0 / 3.0, (c[1] - from[1]) * 2.0 / 3.0], [(to[0] - c[0]) * 2.0 / 3.0, (to[1] - c[1]) * 2.0 / 3.0]),
         None => ([0.0, 0.0], [0.0, 0.0]),
     };
+    road_ghost_handles(world, from, to, from_handle, to_handle, spec)
+}
+
+/// Tracé d'une route de `from` à `to` aux poignées données (cubique).
+fn road_ghost_handles(world: &World, from: [f32; 2], to: [f32; 2], from_handle: [f32; 2], to_handle: [f32; 2], spec: RoadSpec) -> Ghost {
     let curve = |t: f32| {
         let c0 = [from[0] + from_handle[0], from[1] + from_handle[1]];
         let c1 = [to[0] - to_handle[0], to[1] - to_handle[1]];
@@ -1199,6 +1264,151 @@ fn curve_direction(curve: &sim_core::spline::BezierCubic, t: Fixed) -> Option<[f
     unit([a.x.to_f32(), a.y.to_f32()], [b.x.to_f32(), b.y.to_f32()])
 }
 
+/// Mode de l'outil de route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RoadMode {
+    /// Tronçons droits, clic après clic.
+    Straight,
+    /// Départ, point de contrôle, arrivée.
+    Curved,
+    /// Courbe lisse qui suit le curseur : un clic par tronçon, chacun
+    /// part dans l'axe du précédent (ou de la route d'où il part).
+    Continuous,
+    /// Quadrillage : un coin, le premier côté, la profondeur.
+    Grid,
+    /// Route parallèle à celle visée, à [`ToolController::spacing_m`].
+    Parallel,
+}
+
+impl RoadMode {
+    pub const ALL: [Self; 5] = [Self::Straight, Self::Curved, Self::Continuous, Self::Grid, Self::Parallel];
+
+    #[must_use]
+    pub const fn is_curved(self) -> bool {
+        matches!(self, Self::Curved | Self::Continuous)
+    }
+
+    /// Clé du nom du mode (`locales/*/interface.ftl`).
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::Straight => "tool-straight",
+            Self::Curved => "tool-curved",
+            Self::Continuous => "tool-continuous",
+            Self::Grid => "tool-grid",
+            Self::Parallel => "tool-parallel",
+        }
+    }
+}
+
+/// Écarts proposés (m) pour le quadrillage et la parallèle.
+pub const SPACINGS_M: [f32; 4] = [24.0, 48.0, 72.0, 96.0];
+/// Rues au plus dans un quadrillage.
+const GRID_MAX_LINES: usize = 40;
+
+impl ToolController {
+    /// Quadrillage : premier côté comme une route droite, puis la
+    /// profondeur, en nombre entier d'écarts.
+    fn grid_ghost(&self, world: &World, cursor: [f32; 2], spec: RoadSpec) -> Ghost {
+        let snaps = if self.free { Snaps::NONE } else { self.snaps };
+        match self.points.as_slice() {
+            [from] => {
+                let reference = road_direction_at(world, *from);
+                let end = snap_end(world, *from, reference, cursor, snaps);
+                with_guides(road_ghost(world, *from, end.point, None, spec), end, reference, *from)
+            }
+            [a, b] => {
+                let lines = grid_lines(*a, *b, cursor, self.spacing_m);
+                let length_m = lines.iter().map(|(p, q)| dist(*p, *q)).sum();
+                let validity = if lines.len() > GRID_MAX_LINES {
+                    Err("tool-error-grid-too-large")
+                } else {
+                    lines
+                        .iter()
+                        .map(|(p, q)| match road_ghost(world, *p, *q, None, spec) {
+                            Ghost::Road { validity, .. } => validity,
+                            _ => Ok(()),
+                        })
+                        .find(Result::is_err)
+                        .unwrap_or(Ok(()))
+                };
+                Ghost::RoadGrid { lines, spec, length_m, validity }
+            }
+            _ => Ghost::None,
+        }
+    }
+}
+
+/// Rues d'un quadrillage de côté `[a, b]`, profond jusqu'au curseur : les
+/// parallèles au côté tous les `spacing` m (profondeur arrondie, au moins
+/// un écart), et les perpendiculaires réparties sur le côté.
+#[must_use]
+pub fn grid_lines(a: [f32; 2], b: [f32; 2], cursor: [f32; 2], spacing: f32) -> Vec<([f32; 2], [f32; 2])> {
+    let Some(u) = unit(a, b) else { return Vec::new() };
+    let side = dist(a, b);
+    let mut n = [-u[1], u[0]];
+    let depth = (cursor[0] - a[0]) * n[0] + (cursor[1] - a[1]) * n[1];
+    if depth < 0.0 {
+        n = [-n[0], -n[1]];
+    }
+    let rows = ((depth.abs() / spacing).round() as usize).max(1);
+    let columns = ((side / spacing).round() as usize).max(1);
+    let deep = rows as f32 * spacing;
+    let at = |s: f32, d: f32| [a[0] + u[0] * s + n[0] * d, a[1] + u[1] * s + n[1] * d];
+    let mut lines = Vec::new();
+    for i in 0..=rows {
+        let d = i as f32 * spacing;
+        lines.push((at(0.0, d), at(side, d)));
+    }
+    for j in 0..=columns {
+        let s = side * j as f32 / columns as f32;
+        lines.push((at(s, 0.0), at(s, deep)));
+    }
+    lines
+}
+
+/// Parallèle à la route sous le curseur, du côté du curseur, à `spacing`
+/// m d'axe à axe (décalage des points de contrôle de la courbe).
+fn parallel_ghost(world: &World, cursor: [f32; 2], spec: RoadSpec, spacing: f32) -> Ghost {
+    let roads = world.roads();
+    let Some((id, t, _)) = roads.nearest_on_road(point(cursor), Fixed::from_int(spacing as i32 + 40)) else { return Ghost::None };
+    let Some(seg) = roads.segment(id) else { return Ghost::None };
+    let c = seg.curve;
+    let pair = |p: Point| [p.x.to_f32(), p.y.to_f32()];
+    let (Some(d0), Some(d1), Some(dt)) = (curve_direction(&c, Fixed::ZERO), curve_direction(&c, Fixed::ONE), curve_direction(&c, t)) else {
+        return Ghost::None;
+    };
+    let foot = pair(c.eval(t));
+    let side = if dt[0] * (cursor[1] - foot[1]) - dt[1] * (cursor[0] - foot[0]) >= 0.0 { 1.0 } else { -1.0 };
+    let shift = |p: [f32; 2], d: [f32; 2]| [p[0] - d[1] * spacing * side, p[1] + d[0] * spacing * side];
+    let (p0, c0, c1, p1) = (shift(pair(c.p0), d0), shift(pair(c.c0), d0), shift(pair(c.c1), d1), shift(pair(c.p1), d1));
+    let mut ghost = road_ghost_handles(world, p0, p1, [c0[0] - p0[0], c0[1] - p0[1]], [p1[0] - c1[0], p1[1] - c1[1]], spec);
+    if let Ghost::Road { validity, guides, .. } = &mut ghost {
+        // Les deux emprises ne se touchent pas.
+        if validity.is_ok() && spacing < (seg.spec.reach_m() + spec.reach_m()).to_f32() + 1.0 {
+            *validity = Err("tool-error-parallel-too-close");
+        }
+        guides.push(Guide::Line { a: foot, b: shift(foot, dt) });
+    }
+    ghost
+}
+
+/// Direction pour quitter le bout de route en `p` (continu) : dans l'axe
+/// de la route, vers l'extérieur.
+fn outward_tangent(world: &World, p: [f32; 2]) -> Option<[f32; 2]> {
+    let roads = world.roads();
+    roads.segments().find_map(|(_, seg)| {
+        let at = |n| roads.node(n).map(|n| [n.pos.x.to_f32(), n.pos.y.to_f32()]);
+        if at(seg.a).is_some_and(|q| dist(q, p) < 0.5) {
+            curve_direction(&seg.curve, Fixed::ZERO).map(|d| [-d[0], -d[1]])
+        } else if at(seg.b).is_some_and(|q| dist(q, p) < 0.5) {
+            curve_direction(&seg.curve, Fixed::ONE)
+        } else {
+            None
+        }
+    })
+}
+
 /// Ajoute au fantôme d'une route les guides de son arrivée et son angle.
 fn with_guides(mut ghost: Ghost, end: SnappedEnd, reference: Option<[f32; 2]>, from: [f32; 2]) -> Ghost {
     if let Ghost::Road { guides, angle_deg, to, from_handle, .. } = &mut ghost {
@@ -1354,7 +1564,7 @@ mod tests {
         assert_eq!(t.release(&w, Some([4_000.0, 4_000.0])), Vec::new());
         assert_eq!(t.release(&w, Some([2_100.0, 100.0])), [Command::BuyLand { column: 4, row: 0 }]);
 
-        t.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        t.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
         t.release(&w, Some([1_900.0, 100.0]));
         let outside = t.ghost(&w, Some([2_150.0, 100.0]));
         assert!(matches!(outside, Ghost::Road { validity: Err("error-land-not-owned"), .. }));
@@ -1372,7 +1582,7 @@ mod tests {
     fn curved_roads_continue_smoothly_with_one_click() {
         let w = world();
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: true });
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Curved });
         assert!(tool.release(&w, Some([40.0, 40.0])).is_empty());
         assert!(tool.release(&w, Some([120.0, 40.0])).is_empty());
         let first = tool.release(&w, Some([160.0, 120.0]));
@@ -1392,7 +1602,7 @@ mod tests {
     fn straight_roads_take_two_clicks_and_chain() {
         let mut w = world();
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
         assert!(tool.release(&w, Some([40.0, 40.0])).is_empty());
         assert_eq!(tool.step(), 1);
         // Longueur accrochée par pas de 8 m : 101 m → 104 m.
@@ -1427,7 +1637,7 @@ mod tests {
     fn straight_roads_snap_to_angles_and_lengths() {
         let mut w = world();
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
         tool.release(&w, Some([100.0, 100.0]));
         // Sans route alentour : angle accroché sur l'axe des x, longueur
         // par pas de 8 m.
@@ -1463,7 +1673,7 @@ mod tests {
         w.tick();
         assert_eq!(w.roads().live_segments(), 1);
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
         tool.snaps.angle = false;
         tool.snaps.length = false;
         tool.release(&w, Some([300.0, 300.0]));
@@ -1483,17 +1693,86 @@ mod tests {
     fn the_grid_places_the_start_on_tile_corners() {
         let w = world();
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
         tool.snaps.grid = true;
         tool.release(&w, Some([101.0, 99.0]));
         assert_eq!(tool.points, vec![[104.0, 96.0]]);
     }
 
     #[test]
+    fn continuous_roads_leave_a_road_end_along_its_axis() {
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: point([100.0, 100.0]), to: point([200.0, 100.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Continuous });
+        tool.release(&w, Some([201.0, 101.0]));
+        assert_eq!(tool.step(), 2, "un clic suffit déjà pour le premier tronçon");
+        let commands = tool.release(&w, Some([300.0, 160.0]));
+        let [Command::BuildCurve { from_handle, .. }] = commands.as_slice() else { panic!("un tronçon courbe attendu : {commands:?}") };
+        let h = [from_handle.x.to_f32(), from_handle.y.to_f32()];
+        assert!(h[0] > 0.0 && h[1].abs() < 1e-3, "départ dans l'axe de la rue : {h:?}");
+        // Le suivant prolonge sans cassure.
+        assert_eq!(tool.step(), 2);
+        // Sans route au départ : un premier tronçon droit.
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Continuous });
+        tool.release(&w, Some([100.0, 300.0]));
+        assert!(matches!(tool.ghost(&w, Some([180.0, 300.0])), Ghost::Road { from_handle: [0.0, 0.0], .. }));
+    }
+
+    #[test]
+    fn grids_are_laid_in_three_clicks_with_junctions() {
+        let mut w = world();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Grid });
+        tool.spacing_m = 48.0;
+        assert!(tool.release(&w, Some([100.0, 100.0])).is_empty());
+        assert!(tool.release(&w, Some([196.0, 100.0])).is_empty());
+        assert_eq!(tool.step(), 2);
+        // 50 m de profondeur : une rangée d'îlots ; 96 m de côté : deux.
+        let Ghost::RoadGrid { lines, validity: Ok(()), .. } = tool.ghost(&w, Some([150.0, 150.0])) else { panic!("quadrillage attendu") };
+        assert_eq!(lines.len(), 5);
+        let commands = tool.release(&w, Some([150.0, 150.0]));
+        assert_eq!(commands.len(), 5);
+        assert_eq!(tool.step(), 0, "le quadrillage est posé, on recommence");
+        for c in commands {
+            w.queue(c);
+        }
+        w.tick();
+        assert_eq!(w.roads().node_count(), 6, "six carrefours (2 × 3)");
+        assert_eq!(w.roads().live_segments(), 7);
+        // Trop grand : refusé avec une raison.
+        tool.spacing_m = 24.0;
+        tool.release(&w, Some([20.0, 20.0]));
+        tool.release(&w, Some([500.0, 20.0]));
+        assert!(matches!(tool.ghost(&w, Some([20.0, 500.0])), Ghost::RoadGrid { validity: Err("tool-error-grid-too-large"), .. }));
+    }
+
+    #[test]
+    fn parallel_roads_follow_their_model_on_the_cursor_side() {
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: point([100.0, 100.0]), to: point([300.0, 100.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::AVENUE, mode: RoadMode::Parallel });
+        tool.spacing_m = 48.0;
+        let Ghost::Road { from, to, validity: Ok(()), spec, .. } = tool.ghost(&w, Some([200.0, 130.0])) else { panic!("parallèle attendue") };
+        assert!(dist(from, [100.0, 148.0]) < 0.01 && dist(to, [300.0, 148.0]) < 0.01, "{from:?} {to:?}");
+        assert_eq!(spec, RoadSpec::AVENUE);
+        // De l'autre côté.
+        let Ghost::Road { from, .. } = tool.ghost(&w, Some([200.0, 80.0])) else { panic!() };
+        assert!((from[1] - 52.0).abs() < 0.01);
+        assert_eq!(tool.release(&w, Some([200.0, 130.0])).len(), 1);
+        // Trop près : les emprises se toucheraient.
+        tool.spacing_m = 8.0;
+        assert!(matches!(tool.ghost(&w, Some([200.0, 105.0])), Ghost::Road { validity: Err("tool-error-parallel-too-close"), .. }));
+    }
+
+    #[test]
     fn curves_take_three_clicks_and_bend_through_the_control_point() {
         let mut w = world();
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Road { spec: RoadSpec::AVENUE, curved: true });
+        tool.set_tool(Tool::Road { spec: RoadSpec::AVENUE, mode: RoadMode::Curved });
         tool.release(&w, Some([40.0, 40.0]));
         assert!(matches!(tool.ghost(&w, Some([140.0, 40.0])), Ghost::Control { .. }));
         tool.release(&w, Some([140.0, 40.0]));
@@ -1510,7 +1789,7 @@ mod tests {
     fn short_roads_and_water_are_refused_with_a_reason() {
         let w = world();
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
         tool.release(&w, Some([40.0, 40.0]));
         assert!(matches!(tool.ghost(&w, Some([43.0, 40.0])), Ghost::Road { validity: Err("tool-error-too-short"), .. }));
         assert!(tool.release(&w, Some([43.0, 40.0])).is_empty(), "rien n'est construit");
@@ -1637,7 +1916,7 @@ mod tests {
         tool.set_tool(Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[1] });
         assert!(matches!(tool.ghost(&w, Some([200.0, 200.0])), Ghost::Roundabout { validity: Ok(()), .. }));
         assert_eq!(tool.release(&w, Some([200.0, 200.0])).len(), 1);
-        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, curved: false });
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
         tool.release(&w, Some([40.0, 40.0]));
         assert!(tool.cancel());
         assert_eq!(tool.step(), 0);

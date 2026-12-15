@@ -75,7 +75,7 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 
 | Lot | Contenu | Règles | On valide sur |
 |---|---|---|---|
-| R1 (R1a fait) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
+| R1 (R1a, R1b faits) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
 | R2 | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
 | R3 | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
 | R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 31 | Une rue de chaque type, vue de près |
@@ -130,6 +130,22 @@ R1 se livre en trois parties :
 - L'infobulle affiche l'angle et la pente du terrain d'un bout à l'autre.
 - Aucune règle de simulation ne change : la simulation reçoit des points
   déjà accrochés.
+
+## Ce que fait R1b : modes continu, quadrillage et parallèle
+
+- L'outil de route a cinq modes : droit, courbe, continu, quadrillage,
+  parallèle.
+- **Continu** : un clic par tronçon, chacun part dans l'axe du précédent.
+  Depuis un bout de route, le premier part dans l'axe de cette route ;
+  sinon il est droit.
+- **Quadrillage** : un coin, puis le premier côté (avec les accroches),
+  puis la profondeur, arrondie à l'écart choisi. Une commande par rue ;
+  la simulation fait les carrefours aux croisements. 40 rues au plus.
+- **Parallèle** : un clic à côté d'une route en pose une copie de ce
+  côté, au type choisi, à l'écart choisi d'axe à axe. Elle est refusée si
+  les emprises se touchent. Un tiret montre l'écart.
+- Écarts proposés : 24, 48, 72 et 96 m.
+- Aucune règle de simulation ne change.
 
 ## Points d'attention
 

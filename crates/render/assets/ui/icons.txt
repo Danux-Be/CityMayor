@@ -109,4 +109,7 @@ continue
 snap_angle
 snap_length
 snap_align
+continuous
+road_grid
+parallel
 snap_grid
