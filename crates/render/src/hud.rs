@@ -2645,9 +2645,18 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                 let (stage, _) = b.stage(world.current_tick());
                 let progress = b.construction_progress(world.current_tick());
                 let land = world.overlay_cell(Overlay::LandValue, tile).map_or(0.0, |v| v.to_f32());
+                // Surélévation (règles 27) : livré, mais en travaux.
+                let status = match b.renovation(world.current_tick()) {
+                    Some(done) => texts.format(
+                        "construction-progress",
+                        &[("stage", Arg::from(texts.text("construction-raising"))), ("percent", Arg::from((done.to_f32() * 100.0).round() as i32))],
+                    ),
+                    None => text::construction(texts, stage, progress),
+                };
                 let mut rows = vec![
                     (texts.text("info-type"), text::building_kind(texts, b.kind)),
-                    (texts.text("info-status"), text::construction(texts, stage, progress)),
+                    (texts.text("info-status"), status),
+                    (texts.text("info-level"), text::number(texts, i64::from(b.level))),
                     (texts.text("info-capacity"), text::number(texts, i64::from(b.capacity))),
                 ];
                 if b.is_household() {

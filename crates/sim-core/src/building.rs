@@ -179,6 +179,18 @@ impl Building {
         Fixed::from_ratio(done as i32, total as i32).clamp01()
     }
 
+    /// Travaux de surélévation en cours (règles 27) : avancement `[0, 1)`.
+    /// Les occupants restent ; le bâtiment compte déjà sa nouvelle capacité.
+    #[must_use]
+    pub fn renovation(&self, now: Tick) -> Option<Fixed> {
+        if !self.complete || self.level <= 1 || now >= self.ready_at {
+            return None;
+        }
+        let total = self.ready_at.raw().saturating_sub(self.started_at.raw()).max(1);
+        let done = now.raw().saturating_sub(self.started_at.raw()).min(total);
+        Some(Fixed::from_ratio(done as i32, total as i32).clamp01())
+    }
+
     /// Stade du chantier à `now`, et avancement dans ce stade.
     #[must_use]
     pub fn stage(&self, now: Tick) -> (ConstructionStage, Fixed) {
@@ -416,6 +428,32 @@ impl Buildings {
     }
 
     /// Fixe la richesse d'un bâtiment (à sa construction).
+    /// Monte un bâtiment livré d'un niveau (règles 27) : nouvelle capacité,
+    /// richesse au moins égale, et `works` ticks de travaux pendant lesquels
+    /// les occupants restent. `false` si le bâtiment n'est pas livré.
+    pub fn level_up(&mut self, id: BuildingId, capacity: u32, wealth: u8, now: Tick, works: u64) -> bool {
+        let Some(building) = self.slots.get_mut(id.index()).and_then(Option::as_mut) else { return false };
+        if !building.complete {
+            return false;
+        }
+        let previous = *building;
+        building.level += 1;
+        building.capacity = capacity.max(previous.capacity);
+        building.wealth = wealth.min(2).max(previous.wealth);
+        building.started_at = now;
+        building.ready_at = Tick::new(now.raw() + works);
+        let updated = *building;
+        self.totals.sub(&previous);
+        self.totals.add(&updated);
+        true
+    }
+
+    /// Nombre d'emplacements (occupés ou libres) : bornes des parcours.
+    #[must_use]
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
     pub fn set_wealth(&mut self, id: BuildingId, wealth: u8) {
         if let Some(building) = self.slots.get_mut(id.index()).and_then(Option::as_mut) {
             building.wealth = wealth.min(2);

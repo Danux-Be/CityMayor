@@ -571,6 +571,14 @@ impl Massing {
         }
     }
 
+    /// Échafaudages autour de chaque bloc (surélévation, règles 27).
+    pub(crate) fn scaffold(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
+        let floor = self.floor(world, lot);
+        for b in &self.blocks {
+            scaffolding(mesh, lot, &b.fp, floor + b.y0, b.y1 - b.y0);
+        }
+    }
+
     /// `site` : en chantier de finitions (le sol est à `urban`), habillé ou non.
     fn push_with(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, site: Option<bool>) {
         let start = mesh.vertex_count();

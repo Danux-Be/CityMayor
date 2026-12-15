@@ -193,6 +193,7 @@ info-road = Road
 info-type = Type
 info-status = Status
 info-capacity = Capacity
+info-level = Level
 info-residents = Residents
 info-jobs = Jobs
 info-land-value = Land value

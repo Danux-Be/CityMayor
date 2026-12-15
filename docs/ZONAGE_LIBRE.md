@@ -243,6 +243,35 @@ Captures : `CITYMAYOR_SITES=1` (avec `CITYMAYOR_TOUR=1`) photographie un
 chantier procédural par stade et fige la simulation pendant la visite.
 `CITYMAYOR_VIEWS` accepte un préfixe (`site*`).
 
+### Ce que fait B3c : montée de niveau (règles 27, `World::step_levels`)
+
+- **Quand** : un bâtiment livré (ou surélevé) depuis deux jours de jeu monte
+  d'un niveau, trois au plus, si la ville demande son type, s'il a le courant
+  et l'eau, s'il est plein (logements : neuf sur dix), et si son terrain vaut
+  au moins 0,45 (niveau 2) puis 0,60 (niveau 3).
+- **Combien** : sa densité vise 1,3 puis 1,6 fois celle d'un bâtiment neuf
+  sur le même terrain, sans changer de nature (`density_ceiling`) : une
+  maison reste une maison (deux niveaux au plus), une maison de ville reste
+  mitoyenne, un immeuble monte jusqu'à dix étages, des bureaux jusqu'à
+  douze. Les zones d'approche des aéroports plafonnent toujours.
+- **Travaux** : la moitié d'un chantier neuf pour les places ajoutées ; les
+  occupants restent, le bâtiment compte déjà sa nouvelle capacité. On voit
+  l'immeuble à sa nouvelle hauteur sous des échafaudages, sans palissade ni
+  terre retournée. La fiche affiche le niveau et « Raising works ».
+- **Coût** : huit emplacements examinés par tick, à tour de rôle.
+- Les sauvegardes des règles 26 et avant se rejouent sans montée de niveau.
+
+Démo, mêmes commandes :
+
+| | Montées | Niveaux 1 / 2 / 3 | Habitants | Emplois |
+|---|---|---|---|---|
+| Règles 26, 24 000 ticks | 0 | 916 / 0 / 0 | 30 845 | 8 844 |
+| Règles 27, 24 000 ticks | 543 | 373 / 543 / 0 | 33 254 (+8 %) | 9 202 (+4 %) |
+| Règles 27, 60 000 ticks | 649 | 328 / 527 / 61 | 33 137 | 9 648 |
+
+`the_city_rises_level_by_level` le vérifie. Captures : `CITYMAYOR_TICKS=20000
+CITYMAYOR_SITES=1` ajoute une vue `site-surelevation`.
+
 ## Lots
 
 | Lot | Contenu | On valide sur |
@@ -254,7 +283,7 @@ chantier procédural par stade et fige la simulation pendant la visite.
 | B2 (fait) | Façades, fenêtres creusées, jardins et kit Blender | Captures de près |
 | B3a (fait) | Styles de quartier | Captures de quartiers |
 | B3b (fait) | Chantiers des immeubles procéduraux | Un immeuble qui monte |
-| B3c | Montée de niveau (règles 27) | Une ville qui grandit |
+| B3c (fait) | Montée de niveau (règles 27) | Une ville qui grandit |
 | B4 | Mélange avec le catalogue, performances | Images par seconde, pose d'une route |
 
 Entre Z2 et B1, les nouvelles parcelles portent les modèles actuels quand ils
