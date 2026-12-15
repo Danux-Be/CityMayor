@@ -287,7 +287,7 @@ pub(crate) fn project(p: Point, a: Point, b: Point) -> (Fixed, Point) {
     if len2 == 0 {
         return (Fixed::ZERO, a);
     }
-    let t = ((apx * abx + apy * aby) * i128::from(crate::fixed::ONE_RAW) / len2).clamp(0, i128::from(crate::fixed::ONE_RAW));
+    let t = crate::fixed::div_i128((apx * abx + apy * aby) * i128::from(crate::fixed::ONE_RAW), len2).clamp(0, i128::from(crate::fixed::ONE_RAW));
     let t = Fixed::from_raw(t as i64);
     (t, a.lerp(b, t))
 }
@@ -305,7 +305,7 @@ pub(crate) fn chord_intersection(a: Point, b: Point, c: Point, d: Point) -> Opti
     let t_num = qp.0 * s.1 - qp.1 * s.0;
     let u_num = qp.0 * r.1 - qp.1 * r.0;
     let one = i128::from(crate::fixed::ONE_RAW);
-    let (t, u) = (t_num * one / denom, u_num * one / denom);
+    let (t, u) = (crate::fixed::div_i128(t_num * one, denom), crate::fixed::div_i128(u_num * one, denom));
     if !(0..one).contains(&t) || !(0..one).contains(&u) {
         return None;
     }

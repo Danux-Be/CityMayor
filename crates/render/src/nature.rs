@@ -200,10 +200,17 @@ pub struct RoadCarve {
     /// route fixe le niveau (une route en courbe et en pente ne tire pas
     /// le sol vers le niveau de ses tronçons voisins).
     owner: Vec<u32>,
-    cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
+    cells: rustc_hash::FxHashMap<(i32, i32), Vec<u32>>,
     /// Îlots de rond-point : centre, rayon, altitude de l'anneau. Le sol y
     /// passe sous la pelouse de l'îlot (sinon une pente la recouvre).
     islands: Vec<([f32; 2], f32, f32, f32)>,
+    /// Îlots à portée de chaque cellule (un carrefour n'agit qu'à 24 m de
+    /// son disque) : `grade` ne parcourt plus tous ceux de la ville.
+    island_cells: rustc_hash::FxHashMap<(i32, i32), Vec<u32>>,
+    /// Sol terrassé déjà calculé aux sommets de tuile (`carved_ground_at`) :
+    /// les talus des carrefours et des rubans interrogent sans cesse les
+    /// mêmes coins. Partagé entre les fils d'une même construction.
+    memo: std::sync::Arc<std::sync::Mutex<rustc_hash::FxHashMap<(i32, i32), f32>>>,
 }
 
 /// Le sol passe sous la chaussée de cette profondeur (m).
@@ -265,6 +272,15 @@ impl RoadCarve {
                 }
             }
         }
+        // Îlots : dans les cellules que touche leur disque élargi de 24 m.
+        for (k, (c, r, _, _)) in carve.islands.iter().enumerate() {
+            let pad = r + 24.0;
+            for cz in ((c[1] - pad) / CARVE_CELL_M).floor() as i32..=((c[1] + pad) / CARVE_CELL_M).floor() as i32 {
+                for cx in ((c[0] - pad) / CARVE_CELL_M).floor() as i32..=((c[0] + pad) / CARVE_CELL_M).floor() as i32 {
+                    carve.island_cells.entry((cx, cz)).or_default().push(k as u32);
+                }
+            }
+        }
         carve
     }
 
@@ -273,6 +289,8 @@ impl RoadCarve {
     /// plateforme étroite.
     #[must_use]
     pub fn with_trenches(mut self, trenches: &[(Vec<[f32; 3]>, f32)]) -> Self {
+        // Le sol change : une mémoire neuve (jamais partagée avec l'ancien).
+        self.memo = std::sync::Arc::default();
         let first = self.owner.iter().copied().max().map_or(0, |o| o + 1);
         for (k, (points, half)) in trenches.iter().enumerate() {
             for w in points.windows(2) {
@@ -314,7 +332,8 @@ impl RoadCarve {
                 nearest = Some((d, a[1] + (b[1] - a[1]) * t));
             }
         }
-        for (c, r, y, junction) in &self.islands {
+        for &k in self.island_cells.get(&key).map_or(&[][..], Vec::as_slice) {
+            let (c, r, y, junction) = &self.islands[k as usize];
             let d = ((x - c[0]).powi(2) + (z - c[1]).powi(2)).sqrt();
             if d < r + 24.0 {
                 // Îlot de rond-point : plat, à la hauteur de l'anneau.
@@ -326,8 +345,9 @@ impl RoadCarve {
                 lo = lo.max(top - 0.15 - over * FILL_SLOPE);
             }
         }
-        // Par route : le tronçon le plus proche.
-        let mut per_road: std::collections::HashMap<u32, (f32, f32, f32)> = std::collections::HashMap::new();
+        // Par route : le tronçon le plus proche (quelques routes par cellule :
+        // un tableau suffit, sans allocation de table à chaque appel).
+        let mut per_road: Vec<(u32, (f32, f32, f32))> = Vec::with_capacity(8);
         for &i in self.cells.get(&key).map_or(&[][..], Vec::as_slice) {
             let (a, b, reach, margin) = self.pieces[i as usize];
             let (abx, abz) = (b[0] - a[0], b[2] - a[2]);
@@ -336,7 +356,15 @@ impl RoadCarve {
             let (px, pz) = (a[0] + abx * t, a[2] + abz * t);
             let d = ((x - px).powi(2) + (z - pz).powi(2)).sqrt();
             let road = a[1] + (b[1] - a[1]) * t;
-            let entry = per_road.entry(self.owner[i as usize]).or_insert((f32::INFINITY, road, reach + margin - CARVE_MARGIN_M));
+            let owner = self.owner[i as usize];
+            let slot = match per_road.iter().position(|(o, _)| *o == owner) {
+                Some(slot) => slot,
+                None => {
+                    per_road.push((owner, (f32::INFINITY, road, reach + margin - CARVE_MARGIN_M)));
+                    per_road.len() - 1
+                }
+            };
+            let entry = &mut per_road[slot].1;
             if d < entry.0 {
                 *entry = (d, road, reach + margin - CARVE_MARGIN_M);
             }
@@ -345,8 +373,8 @@ impl RoadCarve {
         // que garder le sol sous leur chaussée, puis remonter en talus
         // depuis leur bord (deux routes à des hauteurs différentes près
         // d'un carrefour ne se disputent pas le sol).
-        let closest = per_road.values().map(|v| v.0).fold(f32::INFINITY, f32::min);
-        for (d, road, reach) in per_road.into_values() {
+        let closest = per_road.iter().map(|(_, v)| v.0).fold(f32::INFINITY, f32::min);
+        for (_, (d, road, reach)) in per_road {
             let over = d - reach - CARVE_MARGIN_M;
             if over >= 24.0 {
                 continue;
@@ -384,8 +412,16 @@ pub const MAX_FILL_M: f32 = 4.6;
 pub fn carved_ground_at(world: &World, carve: &RoadCarve, x: f32, z: f32) -> f32 {
     let tile = world.config().tile_size_m as f32;
     let vertex = |i: f32, j: f32| {
+        let key = (i as i32, j as i32);
+        if let Some(h) = carve.memo.lock().ok().and_then(|m| m.get(&key).copied()) {
+            return h;
+        }
         let (vx, vz) = ((i + 0.5) * tile, (j + 0.5) * tile);
-        carve.grade(vx, vz, ground_altitude_m(world, vx, vz))
+        let h = carve.grade(vx, vz, ground_altitude_m(world, vx, vz));
+        if let Ok(mut m) = carve.memo.lock() {
+            m.insert(key, h);
+        }
+        h
     };
     let (fx, fz) = (x / tile - 0.5, z / tile - 0.5);
     let (i, j) = (fx.floor(), fz.floor());

@@ -172,13 +172,27 @@ impl Sampled {
 
 /// Distance d'un point à un segment de droite.
 pub(crate) fn distance_to_chord(p: Point, a: Point, b: Point) -> Fixed {
+    chord_foot(p, a, b).distance(p)
+}
+
+/// `distance_to_chord(p, a, b) >= limit`, sans la racine : la racine
+/// entière par défaut vérifie `isqrt(v) >= L ⇔ v >= L²` (même résultat).
+fn beyond_chord(p: Point, a: Point, b: Point, limit: Fixed) -> bool {
+    if limit.raw() <= 0 {
+        return true;
+    }
+    let squared = chord_foot(p, a, b).distance_squared(p).raw();
+    (squared.max(0) as u128) << crate::fixed::FRAC_BITS >= (limit.raw() as u128).pow(2)
+}
+
+/// Point de la corde `[a, b]` le plus proche de `p`.
+fn chord_foot(p: Point, a: Point, b: Point) -> Point {
     let (abx, aby) = (i128::from((b.x - a.x).raw()), i128::from((b.y - a.y).raw()));
     let (apx, apy) = (i128::from((p.x - a.x).raw()), i128::from((p.y - a.y).raw()));
     let len2 = abx * abx + aby * aby;
     let one = i128::from(crate::fixed::ONE_RAW);
-    let t = if len2 == 0 { 0 } else { ((apx * abx + apy * aby) * one / len2).clamp(0, one) };
-    let q = a.lerp(b, Fixed::from_raw(t as i64));
-    q.distance(p)
+    let t = if len2 == 0 { 0 } else { crate::fixed::div_i128((apx * abx + apy * aby) * one, len2).clamp(0, one) };
+    a.lerp(b, Fixed::from_raw(t as i64))
 }
 
 /// Taille des cases de l'index spatial (m).
@@ -245,7 +259,7 @@ impl Corridors {
                 if dx.max(dy) >= limit + Fixed::from_ratio(1, 16) {
                     return true;
                 }
-                distance_to_chord(p, a, b) >= limit
+                beyond_chord(p, a, b, limit)
             })
         })
     }
@@ -659,6 +673,28 @@ impl LotLayer {
 mod tests {
     use super::*;
     use crate::road::{RoadNetwork, RoadSpec};
+
+    /// Le test sans racine répond comme la distance exacte, limites
+    /// comprises (les parcelles ne changent pas d'une version à l'autre).
+    #[test]
+    fn beyond_chord_matches_the_distance() {
+        let mut v = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |span: i64| {
+            v ^= v << 13;
+            v ^= v >> 7;
+            v ^= v << 17;
+            Fixed::from_raw((v % (2 * span as u64)) as i64 - span)
+        };
+        let span = 400 * crate::fixed::ONE_RAW;
+        for _ in 0..50_000 {
+            let (p, a, b) = (Point::new(next(span), next(span)), Point::new(next(span), next(span)), Point::new(next(span), next(span)));
+            let d = distance_to_chord(p, a, b);
+            // Autour de la distance exacte, et au hasard.
+            for limit in [d, d + Fixed::from_raw(1), d - Fixed::from_raw(1), next(span), Fixed::ZERO] {
+                assert_eq!(beyond_chord(p, a, b, limit), d >= limit, "{p:?} {a:?} {b:?} {limit:?}");
+            }
+        }
+    }
 
     fn curved_network() -> RoadNetwork {
         let mut net = RoadNetwork::new();

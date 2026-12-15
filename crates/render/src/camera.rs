@@ -5,7 +5,8 @@
 //! dans un mur, il se rapproche du point visé ou passe au-dessus du toit,
 //! selon le plus court, et il glisse au lieu de sauter.
 
-use std::collections::HashMap;
+// Clés entières : un hacheur rapide (une clé par mètre de route ou de mur).
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::urban::UrbanMesh;
 

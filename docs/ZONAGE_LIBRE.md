@@ -285,6 +285,37 @@ CITYMAYOR_SITES=1` ajoute une vue `site-surelevation`.
 - Démo : 49 modèles du catalogue au caractère de leur quartier pour 10
   d'un autre (49 pour 58 avant).
 
+### Ce que fait B4b : la pose d'une route ne fige plus l'image
+
+Mesuré sur la démo (version optimisée, `CITYMAYOR_ROADTEST=1`, qui écrit
+aussi le détail de chaque passage de plus de 20 ms) :
+
+| | Avant | Après |
+|---|---|---|
+| Image la plus longue à la pose d'une route | 171 ms | 60 ms |
+| Tick de simulation qui pose la route | 63 ms | 43 ms |
+| Rubans de la voirie (`scene::roads`) | 23 ms | 2 ms |
+| Voies et chaussée | 46 ms | 15 à 24 ms |
+| Solides de la caméra (routes) | 31 ms | 17 ms |
+| Premier chargement de la ville | 961 ms | 526 ms |
+
+- Rubans : une autoroute ne cherche plus ses passages au-dessus que dans
+  les rubans dont l'emprise touche son tronçon (avant : tous).
+- Sol terrassé : les îlots des carrefours sont rangés par cellule, la
+  hauteur aux coins de tuile est gardée en mémoire le temps d'une
+  construction, sans table allouée à chaque appel.
+- Grilles à clés entières (solides de la caméra, terrassement) : hachage
+  rapide (`rustc-hash`).
+- Simulation, au bit près (les journaux se rejouent à l'identique) :
+  - racine entière par une estimation flottante corrigée ;
+  - divisions en 64 bits quand les valeurs y tiennent ;
+  - le test d'emprise des parcelles compare des carrés, sans racine.
+  
+  Des tests vérifient que chaque raccourci donne le même résultat que le
+  calcul d'origine.
+- Reste : le redécoupage complet des parcelles à chaque route (environ
+  20 ms). Le rendre local à la route posée est une piste pour plus tard.
+
 ## Lots
 
 | Lot | Contenu | On valide sur |
@@ -297,8 +328,8 @@ CITYMAYOR_SITES=1` ajoute une vue `site-surelevation`.
 | B3a (fait) | Styles de quartier | Captures de quartiers |
 | B3b (fait) | Chantiers des immeubles procéduraux | Un immeuble qui monte |
 | B3c (fait) | Montée de niveau (règles 27) | Une ville qui grandit |
-| B4a (fait) | Mélange avec le catalogue |
-| B4b | Performances | Images par seconde, pose d'une route |
+| B4a (fait) | Mélange avec le catalogue | Captures de quartiers |
+| B4b (fait) | Performances | Images par seconde, pose d'une route |
 
 Entre Z2 et B1, les nouvelles parcelles portent les modèles actuels quand ils
 tiennent, sinon le générateur de secours. Le jeu reste jouable à chaque lot,
