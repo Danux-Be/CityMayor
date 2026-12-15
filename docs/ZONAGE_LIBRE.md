@@ -180,9 +180,14 @@ immeubles par forme, côté rue et côté cour.
   encadrement de pierre, balconnet et balcon filant de fer, balcons de béton
   et vitré, bow-window, marquises, escalier de secours, porte de garage ;
   porche, perron, garages, arbustes, massifs, bac, abri, banc, buis.
-- **Fenêtres creusées** sur la façade sur rue : le mur s'arrête au bord de
-  chaque fenêtre peinte (ouvertures mesurées sur les textures), la vitre
-  recule de 20 cm, les tableaux prennent la matière du mur.
+- **Fenêtres creusées** : le mur s'arrête au bord de chaque fenêtre peinte
+  (ouvertures mesurées sur les textures), la vitre recule de 20 cm, les
+  tableaux prennent la matière du mur. Toujours sur la façade sur rue ; sur
+  les cours, les ailes et les pignons percés tant que l'immeuble reste léger.
+  Les modèles du catalogue et des angles sont creusés à l'export
+  (`make_catalog.py`, `OPENINGS`) : deux passes, la première à plat pour
+  peser le modèle, la seconde creuse au plus 1 400 sommets, la rue d'abord,
+  sans dépasser 4 900. Au loin, les murs restent plats.
 - **Façades** habillées selon leur texture : linteaux sur la brique, appuis
   sur l'enduit, encadrements et balcons de fer sur la pierre de taille, balcon
   filant à l'étage noble, bow-windows, escaliers de secours à l'arrière des
