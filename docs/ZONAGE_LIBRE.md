@@ -206,6 +206,28 @@ Captures : `CITYMAYOR_SHAPES` ajoute des vues `detail-bow`, `detail-pierre`,
 `detail-secours` et `jardin-N`. `CITYMAYOR_WINDOW_AT=x,y` place la fenêtre (sous
 X11 : `env -u WAYLAND_DISPLAY`).
 
+### Ce que fait B3a : quartiers (`massing::District`)
+
+- **Quartiers** d'environ 240 m aux contours irréguliers (cellules de
+  Voronoï, graine par carré), stables : rien à sauvegarder.
+- **Quatre caractères** :
+
+  | Caractère | Part | Façades | Toits | Plus fréquent |
+  |---|---|---|---|---|
+  | Faubourg de brique | 30 % | brique, brique claire | tuiles, parfois ardoise | escaliers de secours, lofts |
+  | Pierre de taille | 20 % | pierre, enduit, hôtel | ardoise, mansardes (90 %) | balcons de fer |
+  | Enduits clairs | 30 % | enduit, hôtel, villa | tuiles | jardinets, bow-windows |
+  | Moderne | 20 % | béton, préfabriqué | plats | balcons, retraits |
+
+- La richesse choisit dans la palette du quartier, la rue garde sa façade ;
+  près d'un immeuble sur trois s'en écarte, et un toit sur huit change de
+  matériau, pour que le quartier ne soit pas uniforme.
+- Les bureaux suivent aussi : lofts de brique au faubourg, pierre et verre au
+  centre ancien, murs-rideaux dans le moderne.
+
+Captures : `CITYMAYOR_DISTRICTS=1` (avec `CITYMAYOR_TOUR=1`) photographie
+chaque caractère, de haut (`quartier-<nom>-haut`) et depuis la rue.
+
 ## Lots
 
 | Lot | Contenu | On valide sur |
@@ -215,7 +237,9 @@ X11 : `env -u WAYLAND_DISPLAY`).
 | Z3 | Équilibrage, scénarios convertis | Population et budget de la démo comparés à la 0.0.7 |
 | B1 (fait) | Volumes et toits procéduraux | Captures de quartiers |
 | B2 (fait) | Façades, fenêtres creusées, jardins et kit Blender | Captures de près |
-| B3 | Styles de quartier, chantiers, montée de niveau | Une ville qui grandit |
+| B3a (fait) | Styles de quartier | Captures de quartiers |
+| B3b | Chantiers des immeubles procéduraux | Un immeuble qui monte |
+| B3c | Montée de niveau (règles 27) | Une ville qui grandit |
 | B4 | Mélange avec le catalogue, performances | Images par seconde, pose d'une route |
 
 Entre Z2 et B1, les nouvelles parcelles portent les modèles actuels quand ils

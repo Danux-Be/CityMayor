@@ -3733,6 +3733,28 @@ impl Tour {
                 views.push((format!("jardin-{k}"), Vec3::new(x, nature::ground_altitude_m(world, x, z) + 1.0, z), yaw + 0.35, 0.7, 34.0));
             }
         }
+        // `CITYMAYOR_DISTRICTS` : chaque caractère de quartier, de haut et de la rue.
+        if std::env::var_os("CITYMAYOR_DISTRICTS").is_some() {
+            let roads = urban::RoadIndex::new(&scene::roads(world));
+            views.clear();
+            let mut found: std::collections::HashMap<crate::massing::District, Vec<urban::Lot>> = std::collections::HashMap::new();
+            for (_, b) in world.buildings().iter().filter(|(_, b)| b.complete) {
+                let Some(site) = urban::site_for(world, &roads, b.tile) else { continue };
+                let Some(massing) = crate::massing::Massing::of(&site.lot, site.kind, site.capacity) else { continue };
+                found.entry(massing.district).or_default().push(site.lot);
+            }
+            for district in crate::massing::District::ALL {
+                let Some(lots) = found.get(&district) else { continue };
+                // Au milieu de la liste : loin des bords du quartier, souvent.
+                let lot = &lots[lots.len() / 2];
+                let name = format!("{district:?}").to_lowercase();
+                let yaw = lot.front[0].atan2(lot.front[1]);
+                let [x, z] = lot.at(0.0, lot.ahead);
+                let ground = nature::ground_altitude_m(world, x, z);
+                views.push((format!("quartier-{name}-haut"), Vec3::new(x, ground + 5.0, z), yaw + 0.6, 0.6, 150.0));
+                views.push((format!("quartier-{name}-rue"), Vec3::new(x, ground + 7.0, z), yaw + 0.5, 0.15, 34.0));
+            }
+        }
         // Une vue par service déjà posé (`CITYMAYOR_SERVICES=1`), et rien d'autre.
         if std::env::var_os("CITYMAYOR_SERVICES").is_some() {
             for s in world.services() {
