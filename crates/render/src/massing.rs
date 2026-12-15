@@ -305,7 +305,11 @@ impl Massing {
         if !suited || lot.rows > 0 || lot.depth() < 7.0 || lot.half_width < 2.6 {
             return None;
         }
-        if tile_hash(lot.tile, 0xCA7A_10C5) % 100 < CATALOG_SHARE && crate::catalog::design_for(lot, kind, capacity).is_some() {
+        // Un modèle du catalogue sur cinq, s'il s'accorde au quartier (B4) :
+        // sinon l'immeuble procédural prend le caractère du quartier.
+        if tile_hash(lot.tile, 0xCA7A_10C5) % 100 < CATALOG_SHARE
+            && crate::catalog::design_for(lot, kind, capacity).is_some_and(|d| d.style.is_none_or(|s| s == District::at(lot.center).0))
+        {
             return None;
         }
         Some(Self::compose(lot, arch, floors))
@@ -1598,6 +1602,30 @@ mod tests {
         assert!(built > catalog, "{built} contre {catalog}");
         assert!(shapes.len() >= 5, "{shapes:?}");
         assert!(districts.len() >= 3, "{districts:?}");
+    }
+
+    #[test]
+    fn catalogue_buildings_follow_their_district() {
+        let mut world = scene::demo_city();
+        for _ in 0..3_000 {
+            world.tick();
+        }
+        let roads = RoadIndex::new(&scene::roads(&world));
+        let (mut alike, mut other, mut neutral) = (0, 0, 0);
+        for (_, b) in world.buildings().iter() {
+            let Some(site) = site_for(&world, &roads, b.tile) else { continue };
+            if Massing::of(&site.lot, site.kind, site.capacity).is_some() {
+                continue;
+            }
+            let Some(design) = crate::catalog::design_for(&site.lot, site.kind, site.capacity) else { continue };
+            match design.style {
+                Some(s) if s == District::at(site.lot.center).0 => alike += 1,
+                Some(_) => other += 1,
+                None => neutral += 1,
+            }
+        }
+        eprintln!("catalogue : {alike} au caractère du quartier, {other} d'un autre, {neutral} sans");
+        assert!(alike > other * 2, "{alike} contre {other}");
     }
 
     #[test]
