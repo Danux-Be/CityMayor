@@ -27,7 +27,9 @@ use crate::urban::{
 const CATALOG_SHARE: u64 = 20;
 /// Sommets au plus pour l'habillage d'une façade, et pour tout un immeuble.
 const FACADE_BUDGET: usize = 2_600;
-const BUILDING_BUDGET: usize = 5_300;
+/// Au-delà (sommets depuis le début de l'immeuble), les murs hors rue restent plats.
+const DEEP_UNTIL: usize = 2_600;
+const BUILDING_BUDGET: usize = 5_000;
 /// Les jardins s'arrêtent là (sommets depuis le début de l'immeuble).
 const GARDEN_LIMIT: usize = 5_950;
 /// Écart laissé par `lot_for` de chaque côté : un immeuble mitoyen le comble.
@@ -398,7 +400,7 @@ impl Massing {
             self.yard_walls(world, mesh, lot);
         }
         for i in 0..self.blocks.len() {
-            self.block_walls(mesh, lot, i, floor);
+            self.block_walls(mesh, lot, i, floor, start + DEEP_UNTIL);
             self.block_roof(mesh, lot, i, floor);
         }
         if !lot.far {
@@ -428,7 +430,7 @@ impl Massing {
     }
 
     /// Murs d'un bloc, sans ce que cachent les blocs voisins.
-    fn block_walls(&self, mesh: &mut UrbanMesh, lot: &Lot, index: usize, floor: f32) {
+    fn block_walls(&self, mesh: &mut UrbanMesh, lot: &Lot, index: usize, floor: f32, deep_until: usize) {
         let b = self.blocks[index];
         let fp = b.fp;
         // (côté fixe, début, fin, façade avant ou arrière ?, sens sortant)
@@ -464,8 +466,10 @@ impl Massing {
                 };
                 let blind = !across && Self::party(lot, fixed);
                 let street = across && sign > 0.0 && index == 0;
-                // Fenêtres creusées de près, sur la façade sur rue.
-                let deep = !lot.far && street;
+                // Fenêtres creusées de près : toujours sur rue, ailleurs (cours,
+                // ailes, pignons percés) tant que l'immeuble reste léger.
+                let cost = ((w[1] - w[0]) / 3.0 * (b.y1 - y0) / FLOOR_M * 28.0) as usize;
+                let deep = !lot.far && (street || mesh.vertex_count() + cost < deep_until);
                 self.wall(mesh, p, q, (y0, b.y1), floor, out, blind, street, deep);
             }
         }
@@ -827,7 +831,7 @@ impl Massing {
         let roof = if self.dress.wealth == 0 { "sol.porche_bardeaux" } else { "sol.porche_tuiles" };
         let door = self.door_bay(lot);
         let mut gaps = Vec::new();
-        if let Some(k) = door {
+        if let Some(k) = door.filter(|_| mesh.vertex_count() + kit.part(roof).positions.len() < limit) {
             let r = at(bw * (k as f32 + 0.5));
             place(mesh, lot, kit.part(roof), &Spot::ground([r, fp.f1], [0.0, 1.0], floor - 0.3), Some(&self.swap()));
             gaps.push((r - 1.0, r + 1.0));

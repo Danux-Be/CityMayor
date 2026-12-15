@@ -73,6 +73,33 @@ RELIEF = {
     WORKS: ("pilastres", (0.85, 0.76, 0.72), BRICK), INDUS: ("poteaux", (0.55, 0.58, 0.62), PAINT),
     SANDWICH: ("poteaux", (0.62, 0.65, 0.68), PAINT),
 }
+# Fenêtres creusées (de près) : ouvertures peintes dans un motif de 6 m de
+# texture, (u0, u1, z0, z1) en mètres depuis le début du motif et le plancher
+# de l'étage ; mêmes mesures que `massing::openings` côté jeu. Les tableaux
+# prennent la matière du mur plein associé.
+OPENINGS = {
+    BRICK_W: [(0.89, 2.15, 0.9, 2.34), (3.89, 5.15, 0.9, 2.34)],
+    PLASTER_W: [(0.88, 2.1, 0.92, 2.34), (3.88, 5.1, 0.92, 2.34)],
+    SIDING_W: [(0.86, 2.09, 0.92, 2.34), (3.86, 5.09, 0.92, 2.34)],
+    APART: [(0.62, 2.33, 1.19, 2.44), (3.75, 5.3, 0.9, 2.44)],
+    VILLA: [(0.98, 2.1, 0.24, 2.47), (3.98, 5.1, 0.24, 2.47)],
+    PREFAB: [(0.88, 2.1, 1.05, 2.21), (3.88, 5.1, 1.05, 2.21)],
+    LBRICK: [(0.9, 2.0, 0.79, 2.49), (3.9, 5.0, 0.79, 2.49)],
+    LOFT: [(0.38, 2.55, 0.59, 2.62), (3.38, 5.55, 0.59, 2.62)],
+    TIMBER: [(0.98, 1.99, 0.98, 2.36), (3.98, 4.99, 0.98, 2.36)],
+    ASHLAR: [(0.88, 2.1, 0.26, 2.51), (3.88, 5.1, 0.26, 2.51)],
+    HOTEL: [(0.62, 2.31, 0.56, 2.4), (3.62, 5.31, 0.56, 2.4)],
+    MODERN: [(0.3, 3.25, 1.07, 2.67), (4.35, 4.95, 0.58, 2.67)],
+}
+REVEAL_LAYER = {BRICK_W: BRICK, PLASTER_W: PLASTER, SIDING_W: SIDING, APART: PLASTER, VILLA: PLASTER, PREFAB: CONCRETE,
+                LBRICK: PLASTER, LOFT: BRICK, TIMBER: PLASTER, ASHLAR: STONE, HOTEL: PLASTER, MODERN: CEDAR}
+REVEAL_M = 0.2
+# Creusement : sommets ajoutés au plus par modèle, et plafond du modèle de
+# près. Une première passe à plat donne le poids de chaque modèle
+# (`DEEP_BUDGET` vide : rien n'est creusé) ; la seconde creuse dans ce qui
+# reste, la rue d'abord (les autres murs n'en prennent que 40 %).
+DEEP_EXTRA, NEAR_MAX = 1_400, 4_900
+DEEP_BUDGET = {}
 GLASS = [W, (0.74, 0.88, 0.82), (0.92, 0.8, 0.66), (0.66, 0.72, 0.78), (0.8, 0.9, 1.0)]
 
 
@@ -86,6 +113,7 @@ class Model:
         self.faces = []   # (points, uvs, couche, teinte, lointain)
         self.rng = random.Random(zlib.crc32(name.encode()))
         self.glass = random.Random(zlib.crc32(name.encode()) ^ 0x61A5).choice(GLASS)
+        self.deep_used = 0
 
     def face(self, pts, uvs, layer, tint, out, far=True, normals=None):
         pts = [Vector(p) for p in pts]
@@ -122,11 +150,77 @@ class Model:
         else:
             u0, u1 = 0.0, length / um
         v = lambda z: (z - base) / vm
+        if far is True and snap and bay and not round_at and layer in OPENINGS and self.deep(a, b, z0, z1, base, layer, tint, o, u1 * um):
+            # Au loin, le mur plat ; de près, le mur percé (déjà posé).
+            far = "only"
         self.face([(a[0], a[1], z0), (b[0], b[1], z0), (b[0], b[1], z1), (a[0], a[1], z1)],
                   [(u0, v(z0)), (u1, v(z0)), (u1, v(z1)), (u0, v(z1))], layer, tint, (o.x, o.y, 0), far,
                   [Vector((q[0] - round_at[0], q[1] - round_at[1], 0)).normalized() for q in (a, b, b, a)] if round_at else None)
         if far is True and snap and layer in RELIEF and z1 - z0 > 2.5:
             self.relief(a, b, z0, z1, base, layer, tint, Vector((o.x, o.y)).normalized())
+
+    def deep(self, a, b, z0, z1, base, layer, tint, o, total):
+        """Mur percé de près : le mur s'arrête au bord des ouvertures peintes,
+        la vitre recule de `REVEAL_M`, tableaux dans la matière du mur plein.
+        `a` est à gauche de l'observateur ; `total` : largeur en mètres de
+        texture. Faux si aucune ouverture entière ne tombe sur le mur."""
+        um, vm = SIZE[layer]
+        a, b = Vector(a), Vector(b)
+        length = (b - a).length
+        scale = total / length
+        cut = []
+        for storey in range(math.floor((z0 - base) / 3.0 + 1e-3), math.ceil((z1 - base) / 3.0 - 1e-3)):
+            zz = base + 3.0 * storey
+            start = 0.0
+            while start < total - 0.01:
+                for h in OPENINGS[layer]:
+                    w0, w1, h0, h1 = start + h[0], start + h[1], zz + h[2], zz + h[3]
+                    if w1 <= total + 0.01 and h0 >= z0 - 0.01 and h1 <= z1 + 0.01:
+                        cut.append((w0, w1, h0, h1))
+                start += 6.0
+        if not cut:
+            return False
+        o = Vector((o[0], o[1])).normalized()
+        # Coût : une vitre et quatre tableaux par ouverture, plus le mur découpé.
+        cost = 28 * len(cut) + 16
+        budget = DEEP_BUDGET.get(self.name, 0) * (1.0 if o.y > 0.7 else 0.4)
+        if self.deep_used + cost > budget:
+            return False
+        self.deep_used += cost
+        point = lambda w, inset=0.0: a + (b - a) * (w / scale / length) - o * inset
+        uv = lambda w, z: (w / um, (z - base) / vm)
+        out = (o.x, o.y, 0)
+
+        def quad(w0, w1, h0, h1, inset=0.0):
+            p, q = point(w0, inset), point(w1, inset)
+            self.face([(p.x, p.y, h0), (q.x, q.y, h0), (q.x, q.y, h1), (p.x, p.y, h1)], [uv(w0, h0), uv(w1, h0), uv(w1, h1), uv(w0, h1)], layer, tint, out, False)
+
+        zs = sorted({z0, z1, *[c[2] for c in cut], *[c[3] for c in cut]})
+        for h0, h1 in zip(zs, zs[1:]):
+            if h1 - h0 < 0.005:
+                continue
+            mid = (h0 + h1) / 2
+            spans = sorted((c[0], c[1]) for c in cut if c[2] < mid < c[3])
+            w = 0.0
+            for s0, s1 in spans + [(total, total)]:
+                if s0 > w + 0.005:
+                    quad(w, s0, h0, h1)
+                w = max(w, s1)
+        lay = REVEAL_LAYER[layer]
+        rm, rv = SIZE[lay]
+        along = (b - a).normalized()
+        shade = tuple(c * 0.8 for c in tint)
+        for w0, w1, h0, h1 in cut:
+            quad(w0, w1, h0, h1, REVEAL_M)
+            p, q, pi, qi = point(w0), point(w1), point(w0, REVEAL_M), point(w1, REVEAL_M)
+            side = [(0, h0 / rv), (REVEAL_M / rm, h0 / rv), (REVEAL_M / rm, h1 / rv), (0, h1 / rv)]
+            self.face([(p.x, p.y, h0), (pi.x, pi.y, h0), (pi.x, pi.y, h1), (p.x, p.y, h1)], side, lay, tint, (along.x, along.y, 0), False)
+            self.face([(q.x, q.y, h0), (qi.x, qi.y, h0), (qi.x, qi.y, h1), (q.x, q.y, h1)], side, lay, tint, (-along.x, -along.y, 0), False)
+            span = (q - p).length / rm
+            flat = [(0, 0), (span, 0), (span, REVEAL_M / rv), (0, REVEAL_M / rv)]
+            self.face([(p.x, p.y, h0), (q.x, q.y, h0), (qi.x, qi.y, h0), (pi.x, pi.y, h0)], flat, lay, tint, (0, 0, 1), False)
+            self.face([(p.x, p.y, h1), (q.x, q.y, h1), (qi.x, qi.y, h1), (pi.x, pi.y, h1)], flat, lay, shade, (0, 0, -1), False)
+        return True
 
     # Éléments saillants d'un mur, de près seulement : c'est ce qui accroche
     # la lumière quand on descend dans la rue.
@@ -1422,6 +1516,12 @@ def to_object(m, far):
 
 def main(build=build_all, filename="catalogue.glb"):
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    # Première passe à plat : poids de chaque modèle, puis budget de creusement.
+    DEEP_BUDGET.clear()
+    build()
+    flat = {m.name: sum(len(f[0]) for f in m.faces if f[4] != "only") for m in MODELS}
+    MODELS.clear()
+    DEEP_BUDGET.update({name: max(0, min(DEEP_EXTRA, NEAR_MAX - n)) for name, n in flat.items()})
     build()
     names = [m.name for m in MODELS]
     assert len(set(names)) == len(names), "noms en double"
