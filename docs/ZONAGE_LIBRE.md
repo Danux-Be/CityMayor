@@ -174,6 +174,33 @@ catalogue restent utilisés quand ils tiennent sur la parcelle.
 `CITYMAYOR_TOUR=1 CITYMAYOR_CORNERS=1 CITYMAYOR_SHAPES=1` photographie deux
 immeubles par forme, côté rue et côté cour.
 
+### Ce que fait B2 (`kit.rs`, `yard.rs`, `tools/blender/make_facade_kit.py`)
+
+- **Kit Blender** (`kit.glb`, 38 pièces, de près seulement) : appui, linteau,
+  encadrement de pierre, balconnet et balcon filant de fer, balcons de béton
+  et vitré, bow-window, marquises, escalier de secours, porte de garage ;
+  porche, perron, garages, arbustes, massifs, bac, abri, banc, buis.
+- **Fenêtres creusées** sur la façade sur rue : le mur s'arrête au bord de
+  chaque fenêtre peinte (ouvertures mesurées sur les textures), la vitre
+  recule de 20 cm, les tableaux prennent la matière du mur.
+- **Façades** habillées selon leur texture : linteaux sur la brique, appuis
+  sur l'enduit, encadrements et balcons de fer sur la pierre de taille, balcon
+  filant à l'étage noble, bow-windows, escaliers de secours à l'arrière des
+  immeubles de brique modestes, marquises des boutiques.
+- **Reculs** : rien n'avance de plus d'un demi-mètre sur le trottoir. Les
+  balcons profonds et les marquises reculent la façade (pelouse ou parvis) ;
+  les maisons de ville ont souvent un jardinet (porche, buis, massifs, porte
+  de garage et son entrée).
+- **Jardins** : cours et jardins d'immeubles (arbustes, massifs, abri, banc,
+  bacs), jardins des maisons du catalogue (arbustes, massifs, garage et allée)
+  dans les cases que le modèle laisse libres.
+- **Budget** : la façade prend le plus riche de quatre niveaux de détail qui
+  tient sous ~2 600 sommets ; un immeuble reste sous 6 000.
+
+Captures : `CITYMAYOR_SHAPES` ajoute des vues `detail-bow`, `detail-pierre`,
+`detail-secours` et `jardin-N`. `CITYMAYOR_WINDOW_AT=x,y` place la fenêtre (sous
+X11 : `env -u WAYLAND_DISPLAY`).
+
 ## Lots
 
 | Lot | Contenu | On valide sur |
@@ -182,7 +209,7 @@ immeubles par forme, côté rue et côté cour.
 | Z2 | Parcelles variables, parcelles bâties figées, capacité par case | Un îlot en biais ; une rue ajoutée dans un quartier bâti |
 | Z3 | Équilibrage, scénarios convertis | Population et budget de la démo comparés à la 0.0.7 |
 | B1 (fait) | Volumes et toits procéduraux | Captures de quartiers |
-| B2 | Façades et kit de pièces Blender | Captures de près |
+| B2 (fait) | Façades, fenêtres creusées, jardins et kit Blender | Captures de près |
 | B3 | Styles de quartier, chantiers, montée de niveau | Une ville qui grandit |
 | B4 | Mélange avec le catalogue, performances | Images par seconde, pose d'une route |
 
