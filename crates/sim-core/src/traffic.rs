@@ -40,7 +40,7 @@ use crate::fixed::Fixed;
 use crate::grid::Grid;
 use crate::ids::{BuildingId, NodeId, SegmentId, TileId};
 use crate::lots::LotLayer;
-use crate::road::{Point, RoadNetwork};
+use crate::road::{Point, RoadClass, RoadNetwork};
 use crate::time::Tick;
 use crate::transit::Transit;
 
@@ -568,7 +568,10 @@ pub(crate) fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
     let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
     // t (ms) = 3,6 × longueur (mm) / vitesse (km/h).
     let millimeters = (seg.length_m.raw().max(0) as u64 * 1000) >> crate::fixed::FRAC_BITS;
-    millimeters * 36 / (10 * u64::from(seg.spec.speed_kph.max(1))) + JUNCTION_PENALTY_MS
+    // Sur une autoroute (règles 31), on s'insère ou on sort par une voie
+    // d'accélération ou de décélération : pas d'arrêt.
+    let penalty = if network.free_merges() && seg.spec.class == RoadClass::Highway { 0 } else { JUNCTION_PENALTY_MS };
+    millimeters * 36 / (10 * u64::from(seg.spec.speed_kph.max(1))) + penalty
 }
 
 /// Itinéraire d'un logement à un lieu de travail : on quitte la parcelle

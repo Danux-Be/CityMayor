@@ -594,6 +594,110 @@ pub(crate) struct EndCap {
     /// Continuité sans carrefour : normale commune (droite du sens `a → b`
     /// de ce ruban) pour que les deux rubans se coupent sur la même ligne.
     pub normal: Option<[f32; 2]>,
+    /// Voie d'accélération ou de décélération qui part de ce bout (une
+    /// bretelle s'y branche) : côté `±1` de la normale du ruban, longueur
+    /// voulue (m). Plus courte que [`AUX_LANE_M`] : la voie se prolonge
+    /// sous la bretelle jusqu'à ce qu'elle s'en détache, sans biseau.
+    pub aux: Option<(f32, f32)>,
+}
+
+/// Longueur d'une voie d'accélération ou de décélération, biseau compris.
+pub(crate) const AUX_LANE_M: f32 = 150.0;
+/// Biseau au bout de la voie.
+const AUX_TAPER_M: f32 = 60.0;
+
+/// Largeur de la voie d'accélération ou de décélération du côté `side`,
+/// à l'abscisse `s` d'un ruban de chaussée propre `s0..s1`.
+fn aux_width(caps: &[EndCap; 2], lane: f32, side: f32, s: f32, s0: f32, s1: f32) -> f32 {
+    let mut w = 0.0f32;
+    for (k, cap) in caps.iter().enumerate() {
+        let Some((reach, taper)) = aux_reach(cap, side, s1 - s0) else { continue };
+        let d = if k == 0 { s - s0 } else { s1 - s };
+        let here = if d < 0.0 || d > reach {
+            0.0
+        } else if d <= reach - taper {
+            lane
+        } else {
+            lane * (reach - d) / taper
+        };
+        w = w.max(here);
+    }
+    w
+}
+
+/// Longueur et biseau de la voie d'un bout, du côté `side`, sur un ruban
+/// de `room` mètres : la voie finit avant l'autre bout.
+fn aux_reach(cap: &EndCap, side: f32, room: f32) -> Option<(f32, f32)> {
+    let (s, length) = cap.aux?;
+    if s != side || room < 1.0 {
+        return None;
+    }
+    if length < AUX_LANE_M {
+        return Some((length.min(room), 0.0));
+    }
+    let reach = length.min(room - 2.0).max(1.0);
+    Some((reach, AUX_TAPER_M.min(reach * 0.4).max(0.5)))
+}
+
+/// Tronçons `(début, fin)` du ruban où la voie existe du côté `side`.
+fn aux_spans(caps: &[EndCap; 2], side: f32, s0: f32, s1: f32) -> Vec<(f32, f32)> {
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    if let Some((reach, _)) = aux_reach(&caps[0], side, s1 - s0) {
+        spans.push((s0, (s0 + reach).min(s1)));
+    }
+    if let Some((reach, _)) = aux_reach(&caps[1], side, s1 - s0) {
+        let span = ((s1 - reach).max(s0), s1);
+        match spans.first_mut() {
+            Some(first) if first.1 >= span.0 => first.1 = span.1,
+            _ => spans.push(span),
+        }
+    }
+    spans
+}
+
+/// Bande entre deux décalages variables `o0(s)` et `o1(s)`.
+#[allow(clippy::too_many_arguments)]
+fn band_with(mesh: &mut UrbanMesh, path: &Path, o0: impl Fn(f32) -> f32, o1: impl Fn(f32) -> f32, s0: f32, s1: f32, dy: f32, layer: Layer, tint: [f32; 3]) {
+    if s1 - s0 < 0.01 {
+        return;
+    }
+    // Tous les 2 m : les décalages varient même sur une ligne droite.
+    for (sa, sb) in pieces_of(s0, s1) {
+        let ((pa, na), (pb, nb)) = (path.at(sa), path.at(sb));
+        let quad = [offset(pa, na, o0(sa), dy), offset(pa, na, o1(sa), dy), offset(pb, nb, o1(sb), dy), offset(pb, nb, o0(sb), dy)];
+        mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], layer, tint, UP);
+    }
+}
+
+/// Parties de `a..b` hors des tronçons `spans`, puis celles dedans.
+/// Tronçons `(début, fin)` le long d'un ruban.
+type Spans = Vec<(f32, f32)>;
+
+fn split_spans(a: f32, b: f32, spans: &[(f32, f32)]) -> (Spans, Spans) {
+    let (mut outside, mut inside) = (Vec::new(), Vec::new());
+    let mut at = a;
+    for &(x, y) in spans {
+        let (x, y) = (x.max(a), y.min(b));
+        if y <= x {
+            continue;
+        }
+        if x > at {
+            outside.push((at, x));
+        }
+        inside.push((x, y));
+        at = at.max(y);
+    }
+    if b > at {
+        outside.push((at, b));
+    }
+    (outside, inside)
+}
+
+/// Morceaux de 2 m de `a..b` : le bord suit une voie qui s'élargit.
+fn pieces_of(a: f32, b: f32) -> impl Iterator<Item = (f32, f32)> {
+    let n = ((b - a) / 2.0).ceil().max(1.0) as usize;
+    let step = (b - a) / n as f32;
+    (0..n).map(move |i| (a + step * i as f32, a + step * (i + 1) as f32))
 }
 
 /// Régime d'une entrée de carrefour.
@@ -675,6 +779,20 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         }
         structures(world, mesh, &path, &runs, half, half, false, strip.nodes);
         return benches;
+    }
+
+    // --- voies d'accélération et de décélération : revêtement en plus, au
+    // bord de la chaussée, côté bretelle.
+    let aux_w = |side: f32, s: f32| aux_width(&caps, profile.lane, side, s, s0, s1);
+    let aux_of = |side: f32| aux_spans(&caps, side, s0, s1);
+    for side in [-1.0f32, 1.0] {
+        for (a, b) in aux_of(side) {
+            if side > 0.0 {
+                band_with(mesh, &path, |_| half, |s| half + aux_w(side, s), a, b, 0.0, profile.surface, WHITE);
+            } else {
+                band_with(mesh, &path, |s| -half - aux_w(side, s), |_| -half, a, b, 0.0, profile.surface, WHITE);
+            }
+        }
     }
 
     // --- terre-plein
@@ -772,8 +890,19 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         if highway || profile.planted_median {
             // Lignes de rive continues le long des voies extrêmes.
             if let (Some(first), Some(last)) = (lanes.first(), lanes.last()) {
-                line(mesh, &path, first.0 + LINE_M, m0, m1, 0.0, 0.0, 0.0);
-                line(mesh, &path, last.1 - LINE_M, m0, m1, 0.0, 0.0, 0.0);
+                for (o, side) in [(first.0 + LINE_M, -1.0f32), (last.1 - LINE_M, 1.0)] {
+                    let (outside, inside) = split_spans(m0, m1, &aux_of(side));
+                    for (a, b) in outside {
+                        line(mesh, &path, o, a, b, 0.0, 0.0, 0.0);
+                    }
+                    // Le long d'une voie d'accélération : ligne discontinue
+                    // courte, et la rive suit le bord de la voie.
+                    for (a, b) in inside {
+                        line(mesh, &path, o, a, b, 3.0, 3.5, 0.0);
+                        let edge = |s: f32| o + side * aux_w(side, s);
+                        band_with(mesh, &path, |s| edge(s) - LINE_M * 0.5, |s| edge(s) + LINE_M * 0.5, a, b, PAINT_LIFT_M, Layer::Marking, WHITE);
+                    }
+                }
             }
             if profile.two_way() {
                 let inner = profile.median * 0.5 + profile.inner_shoulder;
@@ -850,21 +979,36 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
             // Côté îlot : bordure seule (l'îlot est dessiné à part).
             wall(mesh, &path, edge, w0, w1, 0.0, CURB_M, -side, Layer::Concrete, [0.95, 0.95, 0.95]);
         } else {
+            // Le bord suit la voie d'accélération, par morceaux de 2 m.
+            let spans = aux_of(side);
             for (a, b) in on_ground(w0, w1) {
-                if strip.walled {
-                    retaining(world, mesh, &path, edge, a, b, 0.0, side);
-                } else {
-                    skirt(world, carve, mesh, &path, edge, a, b, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
+                let (outside, inside) = split_spans(a, b, &spans);
+                let pieces = outside
+                    .into_iter()
+                    .map(|(x, y)| (x, y, edge))
+                    .chain(inside.into_iter().flat_map(|(x, y)| pieces_of(x, y)).map(|(x, y)| (x, y, (half + aux_w(side, (x + y) * 0.5)) * side)));
+                for (x, y, o) in pieces {
+                    if strip.walled {
+                        retaining(world, mesh, &path, o, x, y, 0.0, side);
+                    } else {
+                        skirt(world, carve, mesh, &path, o, x, y, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
+                    }
                 }
             }
         }
         // Glissières : lisse à 0,45–0,77 m sur poteaux tous les 4 m.
         if profile.guardrails {
-            let o = (half - 0.4) * side;
-            wall(mesh, &path, o, s0, s1, 0.45, 0.77, side, Layer::Guardrail, WHITE);
-            wall(mesh, &path, o, s0, s1, 0.45, 0.77, -side, Layer::Guardrail, WHITE);
+            let rail = |s: f32| (half + aux_w(side, s) - 0.4) * side;
+            let (outside, inside) = split_spans(s0, s1, &aux_of(side));
+            let pieces = outside.into_iter().chain(inside.into_iter().flat_map(|(x, y)| pieces_of(x, y)));
+            for (a, b) in pieces {
+                let o = rail((a + b) * 0.5);
+                wall(mesh, &path, o, a, b, 0.45, 0.77, side, Layer::Guardrail, WHITE);
+                wall(mesh, &path, o, a, b, 0.45, 0.77, -side, Layer::Guardrail, WHITE);
+            }
             let mut s = s0 + 2.0;
             while s < s1 {
+                let o = rail(s);
                 let (p, n) = path.at(s);
                 let d = [n[1], -n[0]];
                 let c = offset(p, n, o + 0.1 * side, 0.0);
@@ -1274,6 +1418,21 @@ pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Op
             }
             let kr = list[ramp];
             caps[kr.0][usize::from(!kr.1)].core = core;
+            // Voie d'accélération (bretelle qui entre) ou de décélération
+            // (qui sort) : sur la chaussée d'en face, côté bretelle.
+            // Et sur la chaussée qui suit la bretelle, jusqu'à ce qu'elle
+            // s'en détache (pas d'encoche au musoir).
+            {
+                let (r, opposite) = (&arms[ramp], if along == main_a { main_b } else { main_a });
+                let (p, _) = r.track_at(core.max(4.0));
+                for (k, length) in [(list[opposite], AUX_LANE_M), (list[along], core)] {
+                    let n = end_normal(k.0, k.1);
+                    let lateral = (p[0] - r.node[0]) * n[0] + (p[1] - r.node[2]) * n[1];
+                    if lateral.abs() > 0.5 && length > 1.0 {
+                        caps[k.0][usize::from(!k.1)].aux = Some((lateral.signum(), length));
+                    }
+                }
+            }
             // Coin d'asphalte entre le bord de la chaussée et le début de
             // la bretelle.
             let (r, main) = (&arms[ramp], &arms[along]);

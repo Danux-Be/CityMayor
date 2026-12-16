@@ -448,12 +448,26 @@ pub struct RoadNetwork {
     edges: Vec<EdgeRef>,
     adjacency_stale: bool,
     roundabouts: Vec<Roundabout>,
+    /// Voies d'accélération et de décélération (règles 31) : on entre sur
+    /// une route de la classe autoroute sans s'arrêter.
+    free_merges: bool,
 }
 
 impl RoadNetwork {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Insertions sans arrêt sur les autoroutes (règles 31) ?
+    #[must_use]
+    pub const fn free_merges(&self) -> bool {
+        self.free_merges
+    }
+
+    /// Active les insertions sans arrêt (le monde, selon ses règles).
+    pub fn set_free_merges(&mut self, on: bool) {
+        self.free_merges = on;
     }
 
     #[must_use]

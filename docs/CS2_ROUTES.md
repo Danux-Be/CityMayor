@@ -77,7 +77,7 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 |---|---|---|---|
 | R1 (fait) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
 | R2 (fait) | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
-| R3 | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
+| R3 (fait) | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
 | R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 31 | Une rue de chaque type, vue de près |
 | R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 32 | Un carrefour encombré dégagé par des feux et une voie de tourne |
 | R6 | Économie : coût au mètre, entretien par type, usure, dépôt d'entretien | 33 | Budget de la démo comparé ; une avenue usée puis réparée |
@@ -258,7 +258,32 @@ R3 se livre en deux parties :
   passe sous l'autoroute sans carrefour, comme sur les grandes cartes.
 - **Test d'outils** : `CITYMAYOR_TOOLTEST=echangeurs` ouvre une carte plate
   de 1,6 km avec une autoroute à chaussées séparées. Elle pose les trois
-  échangeurs, montre un refus trop près, puis annule le dernier.
+  échangeurs, montre un refus trop près, puis annule le dernier ; deux vues
+  d'aplomb montrent les voies d'accélération du losange (R3b).
+
+## Ce que fait R3b : voies d'accélération et de décélération (règles 31)
+
+- **Simulation** : sur une route de la classe autoroute (chaussée ou
+  bretelle), on s'insère et on sort sans pénalité de carrefour. Les
+  échangeurs coupent les chaussées à chaque bretelle : avant, le trafic qui
+  restait sur l'autoroute payait 4 s par bretelle. Les rues gardent leur
+  pénalité ; avant les règles 31, rien ne change.
+- **Rendu** : au musoir d'une bretelle, la chaussée d'en face reçoit une
+  voie en plus, côté bretelle : en amont d'une sortie (décélération), en
+  aval d'une entrée (accélération). 150 m dont 60 m de biseau, raccourcie
+  si le tronçon est court ; la bande d'arrêt, la glissière et le talus
+  suivent la voie. La ligne de rive devient discontinue le long de la voie,
+  et une nouvelle rive borde la voie. Côté bretelle, la voie continue
+  jusqu'à ce que la bretelle se détache de la chaussée.
+- **Conduite** (rendu des véhicules) : une voiture qui va prendre une
+  sortie se range d'avance dans la voie du côté de la bretelle. Au musoir,
+  la courbe de raccord ne recule plus jusqu'à une bordure de carrefour qui
+  n'existe pas : elle partait du milieu de la chaussée, d'où un coup de
+  volant. Le test `cars_drive_every_interchange_movement` fait rouler une
+  voiture sur les dix mouvements de chaque échangeur.
+- **Vidéo de conduite** : `CITYMAYOR_DRIVE=dossier` (avec
+  `CITYMAYOR_HOUR=11`) enregistre, à 30 i/s, une voiture suivie par
+  mouvement sur la carte des trois échangeurs.
 
 ## Points d'attention
 

@@ -553,6 +553,17 @@ impl LaneNetwork {
         if leg.forward { (s.core[0], s.length - s.core[1]) } else { (s.core[1], s.length - s.core[0]) }
     }
 
+    /// Côté où part le tronçon `b` au bout de `a` : `+1` à droite, `-1` à
+    /// gauche, `0` dans l'axe (à moins de 1,5 m).
+    fn branch_side(&self, a: Leg, b: Leg) -> f32 {
+        let (p, t) = self.pose(a, self.range(a).1, 0.0);
+        let (q, _) = self.pose(b, self.range(b).0, 0.0);
+        // Droite du sens de marche : la tangente tournée d'un quart de tour.
+        let right = [-t[1], t[0]];
+        let lateral = (q[0] - p[0]) * right[0] + (q[2] - p[2]) * right[1];
+        if lateral.abs() < 1.5 { 0.0 } else { lateral.signum() }
+    }
+
     /// Angle du virage (rad, positif à droite) entre la fin d'un tronçon et
     /// le début du suivant.
     fn turn(&self, a: Leg, b: Leg) -> f32 {
@@ -578,8 +589,10 @@ impl LaneNetwork {
             return None;
         }
         // Virage à droite : la courbe ne commence qu'à l'arrondi de bordure
-        // (sinon elle mord sur le trottoir).
-        let (pre, post) = if self.turn(leg, n) > 0.3 {
+        // (sinon elle mord sur le trottoir). Pas au musoir d'une bretelle :
+        // ni carrefour ni bordure, le raccord partirait du milieu de la
+        // chaussée.
+        let (pre, post) = if self.turn(leg, n) > 0.3 && self.entry(leg).junction != 0 {
             let curb = |l: Leg, end: usize| self.strips[l.strip as usize].curb[usize::from(l.forward)][end];
             let from = self.strips[leg.strip as usize].length - curb(leg, 1);
             ((from - exit).max(0.0), (start - curb(n, 0)).max(0.0))
@@ -724,7 +737,6 @@ pub struct Vehicle {
     /// queue (traînés derrière la tête, comme une remorque).
     trail: [[f32; 3]; 2],
     /// Numéro unique (suivi d'une image à l'autre, dans les tests).
-    #[cfg_attr(not(test), allow(dead_code))]
     serial: u32,
 }
 
@@ -1514,6 +1526,24 @@ impl Vehicle {
         [self.front[0], self.front[2]]
     }
 
+    /// Essieu arrière, au sol (x, z).
+    #[must_use]
+    pub fn tail(&self) -> [f32; 2] {
+        [self.back[0], self.back[2]]
+    }
+
+    /// Numéro unique du véhicule.
+    #[must_use]
+    pub fn serial(&self) -> u32 {
+        self.serial
+    }
+
+    /// Arrivé, il s'efface.
+    #[must_use]
+    pub fn leaving(&self) -> bool {
+        self.leaving
+    }
+
     /// Bus de ligne aux portes ouvertes (ou taxi à sa station), pour la
     /// foule.
     #[must_use]
@@ -1560,6 +1590,20 @@ impl Default for TrafficView {
 
 impl TrafficView {
     #[must_use]
+    /// Une voiture de `a` à `b` (au sol, sur les routes les plus proches),
+    /// partie du début de son trajet : son numéro.
+    pub fn launch_between(&mut self, world: &World, a: [f32; 2], b: [f32; 2]) -> Option<u32> {
+        let fx = |x: f32| sim_core::Fixed::from_raw((f64::from(x) * 65_536.0) as i64);
+        let point = |p: [f32; 2]| sim_core::Point::new(fx(p[0]), fx(p[1]));
+        let near = |p: [f32; 2]| world.roads().nearest_on_road(point(p), sim_core::Fixed::from_int(6)).map(|(s, _, _)| s);
+        let route = sim_core::traffic::route_between(world.roads(), near(a)?, (near(b)?, point(b)), world.current_tick())?;
+        let before = self.vehicles.len();
+        if !self.launch(route, a, b, Launch { duty: None, freight: false, hail: None }, false) || self.vehicles.len() == before {
+            return None;
+        }
+        self.vehicles.last().map(|v| v.serial)
+    }
+
     pub fn vehicles(&self) -> &[Vehicle] {
         &self.vehicles
     }
@@ -2951,9 +2995,16 @@ impl TrafficView {
                     // la voie du bord avant son arrêt.
                     0
                 } else {
-                    match next.map(|n| network.turn(leg, n)) {
-                        Some(a) if a > 0.5 => 0,
-                        Some(a) if a < -0.5 => count - 1,
+                    match next.map(|n| (n, network.turn(leg, n))) {
+                        Some((_, a)) if a > 0.5 => 0,
+                        Some((_, a)) if a < -0.5 => count - 1,
+                        // Sortie en biais vers une route plus étroite (une
+                        // bretelle qui quitte l'autoroute) : la voie de son côté.
+                        Some((n, _)) if network.lanes(n).len() < lanes.len() => match network.branch_side(leg, n) {
+                            side if side > 0.0 => 0,
+                            side if side < 0.0 => count - 1,
+                            _ => v.habit % count,
+                        },
                         _ => v.habit % count,
                     }
                 };
@@ -3344,6 +3395,128 @@ mod tests {
 
     /// Ville de démonstration animée pendant `seconds`, vue par `check` à
     /// chaque pas.
+    /// Une voiture par mouvement d'un échangeur posé sur l'autoroute de la
+    /// carte de test : arrive-t-elle, sans quitter la chaussée ni donner
+    /// de coup de volant ? Renvoie les défauts relevés.
+    pub(crate) fn interchange_drives(kind: sim_core::interchange::InterchangeKind) -> Vec<String> {
+        use sim_core::interchange::{CARRIAGEWAY_OFFSET_M, Frame, pieces};
+        let mut world = crate::scene::interchange_test();
+        world.tick();
+        let z = f64::from(crate::scene::INTERCHANGE_TEST_AXIS_M);
+        let plan = pieces(kind, Frame::east(800.0, z));
+        let avenue: Vec<[f32; 2]> =
+            plan.iter().filter(|p| p.spec == sim_core::RoadSpec::AVENUE).flat_map(|p| [p.from, p.to]).map(|p| [p.x.to_f32(), p.y.to_f32()]).collect();
+        let north = avenue.iter().copied().min_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+        let south = avenue.iter().copied().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+        world.queue(sim_core::Command::BuildRoads { pieces: plan });
+        world.tick();
+        let (zf, d) = (z as f32, CARRIAGEWAY_OFFSET_M as f32);
+        // Chaussée est (vers +x) au sud de l'axe, ouest au nord.
+        let (east_in, east_out) = ([150.0, zf + d], [1450.0, zf + d]);
+        let (west_in, west_out) = ([1450.0, zf - d], [150.0, zf - d]);
+        let moves = [
+            ("traversée est", east_in, east_out),
+            ("traversée ouest", west_in, west_out),
+            ("est → nord", east_in, north),
+            ("est → sud", east_in, south),
+            ("ouest → nord", west_in, north),
+            ("ouest → sud", west_in, south),
+            ("nord → est", north, east_out),
+            ("nord → ouest", north, west_out),
+            ("sud → est", south, east_out),
+            ("sud → ouest", south, west_out),
+        ];
+        let strips = crate::scene::roads(&world);
+        let (_, network, _) = LaneNetwork::with_mesh(&world, &strips);
+        let fx = |x: f32| sim_core::Fixed::from_raw((f64::from(x) * 65_536.0) as i64);
+        let point = |p: [f32; 2]| sim_core::Point::new(fx(p[0]), fx(p[1]));
+        let mut faults = Vec::new();
+        for (name, a, b) in moves {
+            let near = |p: [f32; 2]| world.roads().nearest_on_road(point(p), sim_core::Fixed::from_int(4)).map(|(s, _, _)| s);
+            let (Some(from), Some(to)) = (near(a), near(b)) else {
+                faults.push(format!("{kind:?} {name} : pas de route au départ ou à l'arrivée"));
+                continue;
+            };
+            let Some(route) = sim_core::traffic::route_between(world.roads(), from, (to, point(b)), world.current_tick()) else {
+                faults.push(format!("{kind:?} {name} : aucun itinéraire"));
+                continue;
+            };
+            let mut view = TrafficView::default();
+            view.set_network(network.clone());
+            if !view.launch(route.clone(), a, b, Launch { duty: None, freight: false, hail: None }, false) {
+                faults.push(format!("{kind:?} {name} : départ refusé"));
+                continue;
+            }
+            let dt = MAX_STEP_S.min(0.05);
+            let (mut t, mut off_road, mut jerk, mut stopped, mut arrived) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, false);
+            let mut heading: Option<f32> = None;
+            let mut worst_at = [0.0f32; 2];
+            while t < 240.0 {
+                view.drive(dt, &mut [], &HashMap::new());
+                t += dt;
+                let Some(v) = view.vehicles.first() else {
+                    arrived = true;
+                    break;
+                };
+                if v.leaving {
+                    arrived = true;
+                    break;
+                }
+                // Sur la chaussée : à moins d'une demi-largeur (et 1 m) d'un axe.
+                let p = [v.front[0], v.front[2]];
+                let inside = world.roads().segments().any(|(id, seg)| {
+                    let half = Profile::of(seg.spec).half_width() + 1.0;
+                    world.roads().nearest_on_road_where(point(p), fx(half), |s| std::ptr::eq(s, seg)).is_some_and(|(found, _, _)| found == id)
+                });
+                if !inside {
+                    off_road += dt;
+                    worst_at = p;
+                }
+                let h = (v.front[2] - v.back[2]).atan2(v.front[0] - v.back[0]);
+                if let Some(prev) = heading {
+                    let turn = ((h - prev + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs();
+                    // Plus de 25° par seconde à pleine vitesse : coup de volant.
+                    let rate = turn / dt;
+                    if v.speed > 8.0 && rate > 25f32.to_radians() * (30.0 / v.speed).max(1.0) {
+                        jerk = jerk.max(rate.to_degrees());
+                        worst_at = p;
+                    }
+                }
+                heading = Some(h);
+                stopped = if v.speed < 0.5 { stopped + dt } else { 0.0 };
+                if stopped > 60.0 {
+                    break;
+                }
+            }
+            let mut what = Vec::new();
+            if !arrived {
+                what.push(format!("n'arrive pas ({t:.0} s, arrêtée {stopped:.0} s)"));
+            }
+            if off_road > 0.2 {
+                what.push(format!("hors chaussée {off_road:.1} s"));
+            }
+            if jerk > 0.0 {
+                what.push(format!("coup de volant {jerk:.0}°/s"));
+            }
+            if !what.is_empty() {
+                faults.push(format!("{kind:?} {name} : {} (vers {:.0}, {:.0}) ; {} tronçons", what.join(", "), worst_at[0], worst_at[1], route.len()));
+            }
+        }
+        faults
+    }
+
+    #[test]
+    fn cars_drive_every_interchange_movement() {
+        let mut all = Vec::new();
+        for kind in sim_core::interchange::InterchangeKind::ALL {
+            all.extend(interchange_drives(kind));
+        }
+        for f in &all {
+            eprintln!("{f}");
+        }
+        assert!(all.is_empty(), "{} défauts", all.len());
+    }
+
     fn drive_demo(seconds: f32, mut check: impl FnMut(&TrafficView, f32)) -> TrafficView {
         let mut world = crate::scene::demo_city();
         for _ in 0..crate::session::NEW_GAME_TICKS {
