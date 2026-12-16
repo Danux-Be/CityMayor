@@ -4221,6 +4221,7 @@ fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f
         ring_center: None,
         structure,
         tram: false,
+        walled: elevation != [0.0, 0.0],
     }
 }
 
@@ -4287,6 +4288,7 @@ fn update_ghost(
                         ring_center: None,
                         structure: vec![crate::profile::Structure::Ground; n],
                         tram: false,
+                        walled: false,
                     });
                 }
             }
@@ -5272,6 +5274,13 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("33-hauteur-viaduc-fantome", road, vec![(true, true, p(-60.0, -30.0)), (false, false, p(-60.0, 34.0))]),
         ("34-hauteur-viaduc", road, vec![(true, true, p(-60.0, 34.0)), (false, false, p(-60.0, 130.0))]),
         ("35-hauteur-descente", road, vec![(true, true, p(-60.0, 130.0)), (false, false, p(-60.0, 130.0))]),
+        ("35b-viaduc-piles", Tool::Select, vec![]),
+        // Ouvrages (R2b) : une rue au sol, une rampe qui descend à −7,5 m
+        // entre deux murs de soutènement, un tunnel, puis la sortie.
+        ("36-tunnel-entree", road, vec![(true, true, p(-210.0, 190.0)), (true, true, p(-162.0, 190.0)), (false, false, p(-18.0, 190.0))]),
+        ("37-tunnel-rampe", road, vec![(true, true, p(-18.0, 190.0)), (false, false, p(78.0, 190.0))]),
+        ("38-tunnel", road, vec![(true, true, p(78.0, 190.0)), (false, false, p(222.0, 190.0))]),
+        ("39-tunnel-sortie", road, vec![(true, true, p(222.0, 190.0)), (false, false, p(222.0, 190.0))]),
     ]
 }
 
@@ -5303,6 +5312,13 @@ fn tool_test(
             } else if name.contains("hauteur") {
                 // De côté : la hauteur du viaduc se lit.
                 camera.look_at(Vec3::new(TEST_X - 60.0, 0.0, TEST_Z), 1.9, 0.3, 110.0);
+            } else if name == "35b-viaduc-piles" {
+                // Sous le viaduc : piles hors de la rue, culées aux bouts.
+                camera.look_at(Vec3::new(TEST_X - 60.0, 0.0, TEST_Z), 5.0, 0.6, 100.0);
+            } else if name.contains("tunnel") {
+                // De trois quarts : les murs de la rampe et le portail.
+                let x = if name.starts_with("39") { 110.0 } else { -50.0 };
+                camera.look_at(Vec3::new(TEST_X + x, 0.0, TEST_Z + 190.0), 0.9, 0.45, 80.0);
             } else if name.contains("remplacement") {
                 // Presque d'aplomb : la rue se voit entre ses maisons.
                 camera.look_at(Vec3::new(TEST_X - 40.0, 0.0, TEST_Z + 10.0), 0.35, 1.3, 120.0);
@@ -5313,7 +5329,11 @@ fn tool_test(
         if tools.controller.tool != tool {
             tools.controller.set_tool(tool);
         }
-        tools.controller.elevation_m = if name.starts_with("33") || name.starts_with("34") { 5.0 } else { 0.0 };
+        tools.controller.elevation_m = match name.split('-').next() {
+            Some("33" | "34") => 5.0,
+            Some("37" | "38") => -7.5,
+            _ => 0.0,
+        };
         // Terrain et peinture : sous-menu ouvert ; étape 19 : annuler.
         tools.open = match tool {
             Tool::Terrain { .. } => Some(Category::Terrain),
