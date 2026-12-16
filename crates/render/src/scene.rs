@@ -1351,6 +1351,9 @@ pub struct RoadStrip {
     pub structure: Vec<crate::profile::Structure>,
     /// Rails de tram dans la chaussée (règles 17 et plus).
     pub tram: bool,
+    /// Hauteur voulue à un bout au moins (règles 29) : murs de
+    /// soutènement au lieu de talus.
+    pub walled: bool,
 }
 
 /// Maillage de terrain prêt à téléverser.
@@ -1473,12 +1476,13 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
             }
         }
         let ends = [ring_level.get(&segment.a.raw()).copied(), ring_level.get(&segment.b.raw()).copied()];
+        let height = |n: sim_core::NodeId| world.roads().node(n).map_or(0.0, |n| n.elevation.to_f32());
+        let walled = height(segment.a) != 0.0 || height(segment.b) != 0.0;
         let (points, structure) = if let (Some(ya), Some(yb)) = (ends[0], ends[1]) {
             // Tronçon d'anneau : plat.
             let _ = yb;
             (plan.iter().map(|p| [p[0], ya, p[1]]).collect(), vec![crate::profile::Structure::Ground; plan.len()])
         } else {
-            let height = |n: sim_core::NodeId| world.roads().node(n).map_or(0.0, |n| n.elevation.to_f32());
             crate::profile::profile_pinned(world, plan, segment.spec, ROAD_LIFT_M, &above, ends, [height(segment.a), height(segment.b)])
         };
         let ring_center = world
@@ -1498,6 +1502,7 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
             ring_center,
             structure,
             tram: segment.tram,
+            walled,
         });
     }
     strips.extend(done.into_iter().flatten());

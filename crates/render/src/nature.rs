@@ -196,6 +196,9 @@ pub struct RoadCarve {
     /// largeur totale (trottoirs compris) et largeur de la plateforme au-
     /// delà (`CARVE_MARGIN_M`, moins pour les tranchées du métro).
     pieces: Vec<([f32; 3], [f32; 3], f32, f32)>,
+    /// Le sol remonte-t-il en remblai sous ce tronçon ? Pas sous une route
+    /// murée (hauteur voulue, règles 29) : ses murs tiennent la chaussée.
+    fill: Vec<bool>,
     /// Ruban de chaque tronçon : seul le point le plus proche de chaque
     /// route fixe le niveau (une route en courbe et en pente ne tire pas
     /// le sol vers le niveau de ses tronçons voisins).
@@ -223,6 +226,10 @@ const CARVE_SLOPE: f32 = 0.8;
 /// Plateforme au pied des murs d'une tranchée de métro (m).
 const TRENCH_MARGIN_M: f32 = 2.0;
 const CARVE_CELL_M: f32 = 32.0;
+/// Plateforme au pied des murs de soutènement d'une route murée (m).
+const WALL_MARGIN_M: f32 = 1.5;
+/// Niveau de la mer et des lacs (m).
+const WATER_LEVEL_M: f32 = sim_core::terrain::WATER_LEVEL_CM as f32 / 100.0;
 
 impl RoadCarve {
     #[must_use]
@@ -260,7 +267,8 @@ impl RoadCarve {
                     continue;
                 }
                 let index = carve.pieces.len() as u32;
-                carve.pieces.push((w[0], w[1], reach, CARVE_MARGIN_M));
+                carve.pieces.push((w[0], w[1], reach, if strip.walled { WALL_MARGIN_M } else { CARVE_MARGIN_M }));
+                carve.fill.push(!strip.walled);
                 carve.owner.push(owner as u32);
                 let pad = reach + CARVE_MARGIN_M + 16.0;
                 let (x0, x1) = (w[0][0].min(w[1][0]) - pad, w[0][0].max(w[1][0]) + pad);
@@ -296,6 +304,7 @@ impl RoadCarve {
             for w in points.windows(2) {
                 let index = self.pieces.len() as u32;
                 self.pieces.push((w[0], w[1], *half, TRENCH_MARGIN_M));
+                self.fill.push(true);
                 self.owner.push(first + k as u32);
                 let pad = half + CARVE_MARGIN_M + 16.0;
                 let (x0, x1) = (w[0][0].min(w[1][0]) - pad, w[0][0].max(w[1][0]) + pad);
@@ -347,7 +356,7 @@ impl RoadCarve {
         }
         // Par route : le tronçon le plus proche (quelques routes par cellule :
         // un tableau suffit, sans allocation de table à chaque appel).
-        let mut per_road: Vec<(u32, (f32, f32, f32))> = Vec::with_capacity(8);
+        let mut per_road: Vec<(u32, (f32, f32, f32, bool))> = Vec::with_capacity(8);
         for &i in self.cells.get(&key).map_or(&[][..], Vec::as_slice) {
             let (a, b, reach, margin) = self.pieces[i as usize];
             let (abx, abz) = (b[0] - a[0], b[2] - a[2]);
@@ -357,16 +366,17 @@ impl RoadCarve {
             let d = ((x - px).powi(2) + (z - pz).powi(2)).sqrt();
             let road = a[1] + (b[1] - a[1]) * t;
             let owner = self.owner[i as usize];
+            let fill = self.fill[i as usize];
             let slot = match per_road.iter().position(|(o, _)| *o == owner) {
                 Some(slot) => slot,
                 None => {
-                    per_road.push((owner, (f32::INFINITY, road, reach + margin - CARVE_MARGIN_M)));
+                    per_road.push((owner, (f32::INFINITY, road, reach + margin - CARVE_MARGIN_M, fill)));
                     per_road.len() - 1
                 }
             };
             let entry = &mut per_road[slot].1;
             if d < entry.0 {
-                *entry = (d, road, reach + margin - CARVE_MARGIN_M);
+                *entry = (d, road, reach + margin - CARVE_MARGIN_M, fill);
             }
         }
         // La plateforme vient de la route la plus proche ; les autres ne font
@@ -374,7 +384,9 @@ impl RoadCarve {
         // depuis leur bord (deux routes à des hauteurs différentes près
         // d'un carrefour ne se disputent pas le sol).
         let closest = per_road.iter().map(|(_, v)| v.0).fold(f32::INFINITY, f32::min);
-        for (_, (d, road, reach)) in per_road {
+        // Sous l'eau, pas de remblai : un quai (`roads::skirt`) borde la route.
+        let wet = h < WATER_LEVEL_M - 0.3;
+        for (_, (d, road, reach, fill)) in per_road {
             let over = d - reach - CARVE_MARGIN_M;
             if over >= 24.0 {
                 continue;
@@ -385,7 +397,9 @@ impl RoadCarve {
                 let level = if d < reach { road - CARVE_DEPTH_M } else { road - 0.04 };
                 let over = over.max(0.0);
                 hi = hi.min(level + over * CARVE_SLOPE);
-                lo = lo.max(level - 0.15 - over * FILL_SLOPE);
+                if fill && !wet {
+                    lo = lo.max(level - 0.15 - over * FILL_SLOPE);
+                }
             } else {
                 // Petite plateforme (une demi-cellule de terrain), puis talus.
                 hi = hi.min(road - CARVE_DEPTH_M + (d - reach - 4.5).max(0.0) * CARVE_SLOPE);

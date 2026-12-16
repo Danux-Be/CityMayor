@@ -324,7 +324,7 @@ fn push_track(world: &World, mesh: &mut UrbanMesh, track: &Track) {
     // Viaducs, ponts et tunnels : ceux des routes, à la largeur des voies.
     let runs = structure_runs(&track.bed, &track.kinds);
     let half = TRACK_SPACING_M * 0.5 + 2.6;
-    structures(world, mesh, &track.bed, &runs, half, half + 0.6, false);
+    structures(world, mesh, &track.bed, &runs, half, half + 0.6, false, [u32::MAX; 2]);
     let hs = |s: f32| track.half_spacing(s);
     for (s0, s1) in open_runs(track, 0.0, length, true) {
         // Ballast : plateforme, puis talus jusqu'au sol (sauf sur un pont).

@@ -312,6 +312,16 @@ fn skirt(
         // jour sous le trottoir), sinon sur le terrain naturel.
         let ground =
             |p: [f32; 3]| carve.map_or_else(|| ground_altitude_m(world, p[0], p[2]) - 0.6, |c| crate::nature::carved_ground_at(world, c, p[0], p[2]) - 0.05);
+        // Au bord de l'eau : un quai en pierre, pas un talus qui y plonge.
+        let wet = |p: [f32; 3], n: [f32; 2]| {
+            let q = offset(p, n, o + 1.5 * side, 0.0);
+            let level = crate::nature::water_level_m(world, q[0], q[2]).unwrap_or(WATER_LEVEL_M);
+            (ground_altitude_m(world, q[0], q[2]) < level - 0.3).then_some(level)
+        };
+        if let Some(level) = wet(pa, na).or_else(|| wet(pb, nb)) {
+            quay(mesh, [(ta, na, w[0].2), (tb, nb, w[1].2)], side, level);
+            continue;
+        }
         let (ga, gb) = (ground(ta), ground(tb));
         // Déblai (terrain plus haut que la route) : le sol creusé suffit.
         if ga >= ta[1] && gb >= tb[1] {
@@ -323,6 +333,87 @@ fn skirt(
         let (fa, fb) = (offset(pa, na, o + spread * side, 0.0), offset(pb, nb, o + spread * side, 0.0));
         let quad = [ta, tb, [fb[0], gb, fb[2]], [fa[0], ga, fa[2]]];
         mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], layer, tint, [na[0] * side, 0.6, na[1] * side]);
+    }
+}
+
+/// Niveau de la mer et des lacs (m).
+const WATER_LEVEL_M: f32 = sim_core::terrain::WATER_LEVEL_CM as f32 / 100.0;
+/// Pierre des quais, béton des murs de soutènement.
+const QUAY_STONE: [f32; 3] = [0.78, 0.74, 0.66];
+const RETAINING: [f32; 3] = [0.74, 0.73, 0.7];
+/// Écart des bollards d'amarrage le long d'un quai (m).
+const BOLLARD_STEP_M: f32 = 16.0;
+
+/// Quai entre deux stations (bord de la route, normale, abscisse) :
+/// parement de pierre jusque sous l'eau, couronnement, et
+/// un bollard tous les [`BOLLARD_STEP_M`]. `level` : surface de l'eau.
+fn quay(mesh: &mut UrbanMesh, st: [([f32; 3], [f32; 2], f32); 2], side: f32, level: f32) {
+    let [(ta, na, sa), (tb, nb, sb)] = st;
+    let [um, vm] = Layer::Ashlar.size_m();
+    let at = |t: [f32; 3], n: [f32; 2], d: f32, y: f32| [t[0] + n[0] * d * side, y, t[2] + n[1] * d * side];
+    let foot = level - 2.0;
+    let face = [at(ta, na, 0.25, foot), at(tb, nb, 0.25, foot), at(tb, nb, 0.25, tb[1] - 0.25), at(ta, na, 0.25, ta[1] - 0.25)];
+    let uv = [[sa / um, (ta[1] - foot) / vm], [sb / um, (tb[1] - foot) / vm], [sb / um, 0.0], [sa / um, 0.0]];
+    let out = [(na[0] + nb[0]) * 0.5 * side, 0.0, (na[1] + nb[1]) * 0.5 * side];
+    mesh.polygon(&face, &uv, Layer::Ashlar, QUAY_STONE, out);
+    // Couronnement : dalle qui déborde un peu du parement.
+    let lip = [at(ta, na, 0.32, ta[1] - 0.25), at(tb, nb, 0.32, tb[1] - 0.25), at(tb, nb, 0.32, tb[1] + 0.04), at(ta, na, 0.32, ta[1] + 0.04)];
+    mesh.surface(&lip, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Layer::Concrete, QUAY_STONE, out);
+    let top = [at(ta, na, -0.1, ta[1] + 0.04), at(tb, nb, -0.1, tb[1] + 0.04), at(tb, nb, 0.32, tb[1] + 0.04), at(ta, na, 0.32, ta[1] + 0.04)];
+    mesh.surface(&top, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, QUAY_STONE, UP);
+    if (sa / BOLLARD_STEP_M).floor() != (sb / BOLLARD_STEP_M).floor() {
+        let b = at(tb, nb, 0.05, tb[1] + 0.04);
+        crate::urban::tube(mesh, b, [b[0], b[1] + 0.45, b[2]], 0.14, Layer::Concrete, [0.2, 0.21, 0.22]);
+        crate::urban::tube(mesh, [b[0], b[1] + 0.42, b[2]], [b[0], b[1] + 0.5, b[2]], 0.19, Layer::Concrete, [0.2, 0.21, 0.22]);
+    }
+}
+
+/// Mur de soutènement au bord `o` d'une route murée (hauteur voulue,
+/// règles 29), de `s0` à `s1`, `dy` au-dessus de la chaussée. En remblai,
+/// le mur descend jusque sous le terrain et porte un garde-corps plein
+/// au-delà de 1,2 m ; en déblai, il retient le sol et le dépasse un peu.
+#[allow(clippy::too_many_arguments)]
+fn retaining(world: &World, mesh: &mut UrbanMesh, path: &Path, o: f32, s0: f32, s1: f32, dy: f32, side: f32) {
+    if s1 - s0 < 0.01 {
+        return;
+    }
+    const THICK_M: f32 = 0.4;
+    let [um, vm] = Layer::Concrete.size_m();
+    let ground = |p: [f32; 3], n: [f32; 2]| {
+        let q = offset(p, n, o + (THICK_M + 0.8) * side, 0.0);
+        ground_altitude_m(world, q[0], q[2])
+    };
+    let top = |r: f32, g: f32| {
+        if g > r {
+            g + 0.5
+        } else if r - g > 1.2 {
+            r + 1.0
+        } else {
+            r + 0.25
+        }
+    };
+    let st = path.stations(s0, s1);
+    for w in st.windows(2) {
+        let ((pa, na, sa), (pb, nb, sb)) = (w[0], w[1]);
+        let (ra, rb) = (pa[1] + dy, pb[1] + dy);
+        let (ga, gb) = (ground(pa, na), ground(pb, nb));
+        let (ha, hb) = (top(ra, ga), top(rb, gb));
+        let (fa, fb) = (ra.min(ga) - 0.8, rb.min(gb) - 0.8);
+        let at = |p: [f32; 3], n: [f32; 2], d: f32, y: f32| {
+            let q = offset(p, n, o + d * side, 0.0);
+            [q[0], y, q[2]]
+        };
+        let normal = |s: f32| [(na[0] + nb[0]) * 0.5 * s, 0.0, (na[1] + nb[1]) * 0.5 * s];
+        // Parement extérieur, du pied au sommet.
+        let face = [at(pa, na, THICK_M, fa), at(pb, nb, THICK_M, fb), at(pb, nb, THICK_M, hb), at(pa, na, THICK_M, ha)];
+        let uv = [[sa / um, (ha - fa) / vm], [sb / um, (hb - fb) / vm], [sb / um, 0.0], [sa / um, 0.0]];
+        mesh.polygon(&face, &uv, Layer::Concrete, RETAINING, normal(side));
+        // Côté route : de la chaussée au sommet.
+        let inner = [at(pa, na, 0.0, ra), at(pb, nb, 0.0, rb), at(pb, nb, 0.0, hb), at(pa, na, 0.0, ha)];
+        let uv = [[sa / um, (ha - ra) / vm], [sb / um, (hb - rb) / vm], [sb / um, 0.0], [sa / um, 0.0]];
+        mesh.polygon(&inner, &uv, Layer::Concrete, RETAINING, normal(-side));
+        let cap = [at(pa, na, 0.0, ha), at(pb, nb, 0.0, hb), at(pb, nb, THICK_M, hb), at(pa, na, THICK_M, ha)];
+        mesh.surface(&cap, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, [0.82, 0.81, 0.78], UP);
     }
 }
 
@@ -574,10 +665,15 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
             beacons(mesh, &path, paved_to, half);
         }
         for (a, b) in on_ground(s0, s1) {
-            skirt(world, carve, mesh, &path, half, a, b, 0.0, 1.0, Layer::Works, WHITE);
-            skirt(world, carve, mesh, &path, -half, a, b, 0.0, -1.0, Layer::Works, WHITE);
+            for side in [-1.0f32, 1.0] {
+                if strip.walled {
+                    retaining(world, mesh, &path, half * side, a, b, 0.0, side);
+                } else {
+                    skirt(world, carve, mesh, &path, half * side, a, b, 0.0, side, Layer::Works, WHITE);
+                }
+            }
         }
-        structures(world, mesh, &path, &runs, half, half, false);
+        structures(world, mesh, &path, &runs, half, half, false, strip.nodes);
         return benches;
     }
 
@@ -744,14 +840,22 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
             band(mesh, &path, lo, hi, w0, w1, CURB_M, Layer::Sidewalk, WHITE);
             wall(mesh, &path, edge, w0, w1, 0.0, CURB_M, -side, Layer::Concrete, [0.95, 0.95, 0.95]);
             for (a, b) in on_ground(w0, w1) {
-                skirt(world, carve, mesh, &path, outer, a, b, CURB_M, side, Layer::Lawn, [0.62, 0.7, 0.45]);
+                if strip.walled {
+                    retaining(world, mesh, &path, outer, a, b, CURB_M, side);
+                } else {
+                    skirt(world, carve, mesh, &path, outer, a, b, CURB_M, side, Layer::Lawn, [0.62, 0.7, 0.45]);
+                }
             }
         } else if inner_side == Some(side) {
             // Côté îlot : bordure seule (l'îlot est dessiné à part).
             wall(mesh, &path, edge, w0, w1, 0.0, CURB_M, -side, Layer::Concrete, [0.95, 0.95, 0.95]);
         } else {
             for (a, b) in on_ground(w0, w1) {
-                skirt(world, carve, mesh, &path, edge, a, b, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
+                if strip.walled {
+                    retaining(world, mesh, &path, edge, a, b, 0.0, side);
+                } else {
+                    skirt(world, carve, mesh, &path, edge, a, b, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
+                }
             }
         }
         // Glissières : lisse à 0,45–0,77 m sur poteaux tous les 4 m.
@@ -781,7 +885,7 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         }
     }
     let reach = if profile.sidewalk > 0.0 { half + profile.sidewalk } else { half };
-    structures(world, mesh, &path, &runs, half, reach, profile.sidewalk > 0.0);
+    structures(world, mesh, &path, &runs, half, reach, profile.sidewalk > 0.0, strip.nodes);
     benches
 }
 
@@ -811,8 +915,10 @@ const TUNNEL_HEIGHT_M: f32 = 5.6;
 
 /// Ponts (tablier, garde-corps, piles) et tunnels (parois, voûte,
 /// portails) d'une route. `half` : demi-chaussée ; `reach` : bord extérieur
-/// (trottoir compris).
-fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structure, f32, f32)], half: f32, reach: f32, walk: bool) {
+/// (trottoir compris) ; `own` : nœuds de la route (ses piles évitent les
+/// autres routes, pas elle).
+#[allow(clippy::too_many_arguments)]
+fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structure, f32, f32)], half: f32, reach: f32, walk: bool, own: [u32; 2]) {
     let concrete = [0.78, 0.77, 0.74];
     let top = if walk { CURB_M } else { 0.0 };
     for (k, &(kind, a, b)) in runs.iter().enumerate() {
@@ -837,16 +943,38 @@ fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structu
                         [offset(pa, na, -reach, -DECK_M), offset(pb, nb, -reach, -DECK_M), offset(pb, nb, reach, -DECK_M), offset(pa, na, reach, -DECK_M)];
                     mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, [0.6, 0.6, 0.58], [0.0, -1.0, 0.0]);
                 }
+                // Culées : mur en travers sous le bout du tablier, là où le
+                // pont quitte le sol.
+                if kind == Structure::Bridge {
+                    let ground_before = k > 0 && runs[k - 1].0 == Structure::Ground;
+                    let ground_after = runs.get(k + 1).is_some_and(|r| r.0 == Structure::Ground);
+                    for (at, inward) in [(a, 1.0f32), (b, -1.0)].into_iter().zip([ground_before, ground_after]).filter(|(_, g)| *g).map(|(x, _)| x) {
+                        abutment(world, mesh, path, at + inward * 0.6, reach, concrete);
+                    }
+                }
                 // Piles tous les 30 m, avec chevêtre sous le tablier ; pas
                 // sous une travée levante (le chenal), portée par ses pylônes.
+                // Une pile qui tomberait sur une autre route glisse le long du
+                // pont (jusqu'à 15 m), sinon on s'en passe.
                 let span = b - a;
                 let count = if kind == Structure::Lift { 0 } else { (span / 30.0).floor() as i32 };
+                let columns: Vec<f32> = if half > 6.0 { vec![-half * 0.55, half * 0.55] } else { vec![0.0] };
+                let clear = |s: f32| {
+                    let (c, n) = path.at(s);
+                    columns.iter().all(|o| {
+                        let foot = offset(c, n, *o, 0.0);
+                        !on_other_road(world, [foot[0], foot[2]], own)
+                    })
+                };
                 for p in 1..=count.max(0) {
-                    let s = a + span * p as f32 / (count + 1) as f32;
+                    let wanted = a + span * p as f32 / (count + 1) as f32;
+                    let Some(s) = [0.0f32, 5.0, -5.0, 10.0, -10.0, 15.0, -15.0].iter().map(|d| wanted + d).find(|s| *s > a + 4.0 && *s < b - 4.0 && clear(*s))
+                    else {
+                        continue;
+                    };
                     let (c, n) = path.at(s);
                     let under = c[1] - DECK_M;
-                    let columns: Vec<f32> = if half > 6.0 { vec![-half * 0.55, half * 0.55] } else { vec![0.0] };
-                    for o in columns {
+                    for &o in &columns {
                         let foot = offset(c, n, o, 0.0);
                         let ground = ground_altitude_m(world, foot[0], foot[2]) - 1.5;
                         if under - ground > 0.5 {
@@ -883,6 +1011,42 @@ fn structures(world: &World, mesh: &mut UrbanMesh, path: &Path, runs: &[(Structu
             }
         }
     }
+}
+
+/// Le point `p` (plan, m) est-il sur l'emprise d'une route au sol autre que
+/// celle des nœuds `own` (marge d'un mètre) ?
+fn on_other_road(world: &World, p: [f32; 2], own: [u32; 2]) -> bool {
+    let to_fixed = |v: f32| sim_core::Fixed::from_raw((f64::from(v) * 65536.0).round() as i64);
+    let roads = world.roads();
+    let point = sim_core::Point::new(to_fixed(p[0]), to_fixed(p[1]));
+    let keep = |seg: &sim_core::RoadSegment| {
+        let at_grade = |n: sim_core::NodeId| roads.node(n).is_none_or(|n| n.elevation.to_f32().abs() < sim_core::road::GRADE_SEPARATION_M as f32);
+        [seg.a.raw(), seg.b.raw()] != own && [seg.b.raw(), seg.a.raw()] != own && at_grade(seg.a) && at_grade(seg.b)
+    };
+    roads
+        .nearest_on_road_where(point, sim_core::Fixed::from_int(20), keep)
+        .and_then(|(id, _, d)| roads.segment(id).map(|seg| d.to_f32() < seg.spec.reach_m().to_f32() + 1.0))
+        .unwrap_or(false)
+}
+
+/// Culée d'un pont à l'abscisse `s` : voile en travers, du terrain au
+/// dessous du tablier.
+fn abutment(world: &World, mesh: &mut UrbanMesh, path: &Path, s: f32, reach: f32, tint: [f32; 3]) {
+    let (c, n) = path.at(s.clamp(0.0, path.length()));
+    let under = c[1] - DECK_M;
+    let foot = [-reach, 0.0, reach]
+        .iter()
+        .map(|o| {
+            let q = offset(c, n, *o, 0.0);
+            ground_altitude_m(world, q[0], q[2])
+        })
+        .fold(f32::INFINITY, f32::min)
+        - 1.0;
+    if under - foot < 0.6 {
+        return;
+    }
+    let mid = [c[0], (under + foot) * 0.5, c[2]];
+    slab(mesh, mid, n, reach + 0.3, (under - foot) * 0.5, 0.6, Layer::Concrete, tint);
 }
 
 /// Portail de tunnel à l'abscisse `s` : tête en béton autour de
@@ -1283,8 +1447,9 @@ pub(crate) fn merge_with_pieces(strips: &[RoadStrip]) -> Vec<(RoadStrip, Vec<(us
         ends.entry(strip.nodes[0]).or_default().push((i, true));
         ends.entry(strip.nodes[1]).or_default().push((i, false));
     }
-    let mergeable =
-        |a: &RoadStrip, b: &RoadStrip| a.spec == b.spec && (a.progress - b.progress).abs() < 1e-6 && a.ring_center.is_none() && b.ring_center.is_none();
+    let mergeable = |a: &RoadStrip, b: &RoadStrip| {
+        a.spec == b.spec && (a.progress - b.progress).abs() < 1e-6 && a.ring_center.is_none() && b.ring_center.is_none() && a.walled == b.walled
+    };
     // Voisin de continuité de chaque bout : (ruban, son bout).
     let mut link: HashMap<(usize, bool), (usize, bool)> = HashMap::new();
     let mut nodes: Vec<_> = ends.iter().collect();
@@ -2157,6 +2322,70 @@ mod tests {
 
     /// Le cache des rubans redonne exactement la voirie refaite en entier,
     /// après une route posée.
+    /// Terrain de 48 × 16 tuiles à 5 m ; `river` : un fleuve à −4 m sur
+    /// les colonnes 24 à 31.
+    fn banked(river: bool) -> sim_core::World {
+        let (w, h) = (48u32, 16u32);
+        let heights = (0..h).flat_map(|_| (0..w).map(move |x| if river && (24..32).contains(&x) { -400 } else { 500 })).collect();
+        sim_core::World::new(sim_core::SimConfig::default(), 1, sim_core::Terrain::from_heights(w, h, heights).expect("relief"))
+    }
+
+    fn at(x: f32, z: f32) -> sim_core::Point {
+        sim_core::Point::new(sim_core::Fixed::from_int(x as i32), sim_core::Fixed::from_int(z as i32))
+    }
+
+    #[test]
+    fn streets_along_the_water_get_a_quay() {
+        let quay = |river: bool| {
+            let mut world = banked(river);
+            // Le bord du trottoir côté fleuve tombe sur la berge.
+            world.queue(sim_core::Command::BuildRoad { from: at(186.0, 16.0), to: at(186.0, 112.0), spec: RoadSpec::TWO_WAY });
+            world.tick();
+            let strips = scene::roads(&world);
+            assert_eq!(strips.len(), 1, "rue posée");
+            layers(&road_network(&world, &strips).mesh).contains(&Layer::Ashlar.index())
+        };
+        assert!(quay(true), "un quai en pierre borde le fleuve");
+        assert!(!quay(false), "pas de quai loin de l'eau");
+    }
+
+    #[test]
+    fn raised_roads_stand_between_walls_without_fill() {
+        let mut world = banked(false);
+        world.queue(sim_core::Command::BuildRoadAt {
+            from: at(40.0, 64.0),
+            to: at(200.0, 64.0),
+            from_handle: sim_core::Point::default(),
+            to_handle: sim_core::Point::default(),
+            spec: RoadSpec::TWO_WAY,
+            elevation: [sim_core::Fixed::ZERO, sim_core::Fixed::from_int(4)],
+        });
+        world.tick();
+        let strips = scene::roads(&world);
+        assert!(strips.len() == 1 && strips[0].walled, "rampe murée");
+        // Près du bout haut (≈ 3,5 m au-dessus du sol), à 3 m de l'axe : le
+        // sol n'est pas remblayé, les murs tiennent la chaussée.
+        let carve = crate::nature::RoadCarve::new(&strips);
+        let ground = carve.grade(190.0, 67.0, 5.0);
+        assert!((ground - 5.0).abs() < 0.01, "sol naturel sous la rampe : {ground}");
+        let mut plain = strips.clone();
+        plain[0].walled = false;
+        let filled = crate::nature::RoadCarve::new(&plain).grade(190.0, 67.0, 5.0);
+        assert!(filled > 6.0, "une route sans murs garde son remblai : {filled}");
+    }
+
+    #[test]
+    fn piers_keep_off_other_streets() {
+        let mut world = banked(false);
+        world.queue(sim_core::Command::BuildRoad { from: at(40.0, 64.0), to: at(200.0, 64.0), spec: RoadSpec::TWO_WAY });
+        world.tick();
+        let (_, seg) = world.roads().segments().next().expect("rue");
+        let own = [seg.a.raw(), seg.b.raw()];
+        assert!(on_other_road(&world, [120.0, 66.0], [u32::MAX; 2]), "sur la chaussée");
+        assert!(!on_other_road(&world, [120.0, 80.0], [u32::MAX; 2]), "à 16 m de l'axe");
+        assert!(!on_other_road(&world, [120.0, 66.0], own), "sa propre route ne compte pas");
+    }
+
     #[test]
     fn cached_road_mesh_matches_a_full_rebuild() {
         let mut world = scene::demo_city_with_rules(sim_core::RULES);
@@ -2223,6 +2452,7 @@ mod tests {
             ring_center: None,
             structure: vec![crate::profile::Structure::Ground; 21],
             tram: false,
+            walled: false,
         }
     }
 

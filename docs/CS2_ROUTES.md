@@ -76,7 +76,7 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 | Lot | Contenu | Règles | On valide sur |
 |---|---|---|---|
 | R1 (fait) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
-| R2 (R2a fait) | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
+| R2 (fait) | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
 | R3 | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
 | R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 31 | Une rue de chaque type, vue de près |
 | R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 32 | Un carrefour encombré dégagé par des feux et une voie de tourne |
@@ -198,6 +198,33 @@ R2 se livre en deux parties :
 - La commande `BuildRoadAt` porte les deux hauteurs ; à hauteur nulle,
   l'outil envoie toujours `BuildCurve`. Avant les règles 29, la hauteur
   est ignorée.
+
+## Ce que fait R2b : ouvrages (rendu)
+
+Rien ne change dans la simulation : les parties se rejouent à l'identique.
+
+- **Murs de soutènement** : une route posée avec une hauteur voulue (un
+  bout au moins) est bordée de murs au lieu de talus. En remblai, le mur
+  descend sous le terrain et porte un garde-corps plein au-delà de 1,2 m ;
+  en déblai, il retient le sol et le dépasse de 0,5 m. Le terrain n'est
+  plus remblayé sous ces routes, et la plateforme de déblai se réduit à
+  1,5 m. Les routes au sol gardent leurs talus.
+- **Quais** : là où le bord d'une route au sol donne sur l'eau, un
+  parement de pierre descend sous la surface, avec un couronnement et un
+  bollard tous les 16 m. Sous le niveau de la mer, le terrain n'est plus
+  remblayé le long des routes.
+- **Culées** : un voile en travers sous le bout du tablier, là où un pont
+  quitte le sol.
+- **Piles** : une pile qui tomberait sur une autre route au sol glisse le
+  long du pont (jusqu'à 15 m) ; sinon, on s'en passe. Les viaducs du rail
+  suivent la même règle.
+- **Portails de tunnel** : déjà dessinés là où le tunnel débouche ; une
+  rampe et son tunnel ne se fusionnent en un seul ruban que s'ils sont tous
+  deux murés, pour que le portail tombe au bon endroit.
+- **Test d'outils** : étapes 35b (vue sous le viaduc) et 36 à 39 (rampe à
+  −7,5 m, tunnel, sortie).
+- **Reste à faire** : un viaduc peut encore passer à travers un bâtiment
+  déjà construit sous lui ; l'empêcher touche la simulation (règles 30).
 
 ## Points d'attention
 
