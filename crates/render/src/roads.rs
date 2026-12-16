@@ -1852,6 +1852,10 @@ pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Op
             skirt_disc(world, &mut mesh, c, r);
         }
     }
+    // Raquettes au bout des impasses.
+    for cul in cul_de_sacs(strips) {
+        draw_cul_de_sac(world, &carve, &mut mesh, &cul);
+    }
     RoadNetworkMesh { mesh, strips: merged, caps, inner_sides, walks, benches }
 }
 
@@ -2694,6 +2698,174 @@ fn arc_skirt(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, line: &[([f
     }
 }
 
+// ------------------------------------------------------------------ raquettes
+//
+// Une rue qui s'arrête sans croiser personne (nœud d'un seul bras) se
+// termine en raquette : un anneau de chaussée autour d'un îlot planté, le
+// trottoir en couronne. Le cercle est posé au-delà du bout de la rue, tangent
+// à ses bords : les parcelles riveraines n'y touchent pas.
+
+/// Raquette au bout d'une impasse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CulDeSac {
+    /// Centre (altitude de la chaussée au bout de la rue).
+    pub center: [f32; 3],
+    /// Direction du centre vers la rue.
+    pub dir: [f32; 2],
+    /// Rayon de la chaussée, de l'îlot, et largeur du trottoir.
+    pub radius: f32,
+    pub island: f32,
+    pub walk: f32,
+    /// Demi-largeur de la rue (l'embouchure).
+    pub half: f32,
+}
+
+impl CulDeSac {
+    /// Rayon extérieur, trottoir compris.
+    #[must_use]
+    pub fn outer(&self) -> f32 {
+        self.radius + self.walk
+    }
+}
+
+/// Rayon de chaussée d'une raquette au bout d'une rue de demi-largeur `half`.
+fn turning_radius(half: f32) -> f32 {
+    (half + 6.0).max(9.0)
+}
+
+/// Distance d'un point à une polyligne (plan horizontal).
+fn distance_to_polyline(p: [f32; 2], points: &[[f32; 3]]) -> f32 {
+    let mut best = f32::INFINITY;
+    for w in points.windows(2) {
+        let (a, b) = ([w[0][0], w[0][2]], [w[1][0], w[1][2]]);
+        let (abx, abz) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = abx * abx + abz * abz;
+        let t = if len2 < 1e-9 { 0.0 } else { (((p[0] - a[0]) * abx + (p[1] - a[1]) * abz) / len2).clamp(0.0, 1.0) };
+        best = best.min((p[0] - a[0] - abx * t).hypot(p[1] - a[1] - abz * t));
+    }
+    if points.len() == 1 {
+        best = (p[0] - points[0][0]).hypot(p[1] - points[0][2]);
+    }
+    best
+}
+
+/// Raquettes des impasses, sur les rubans fusionnés
+/// ([`merge_continuations`]) : rues ouvertes à double sens et trottoirs,
+/// au sol, assez longues, sans autre route à portée du cercle.
+#[must_use]
+pub(crate) fn cul_de_sacs(strips: &[RoadStrip]) -> Vec<CulDeSac> {
+    let mut degree: HashMap<u32, u32> = HashMap::new();
+    for strip in strips {
+        *degree.entry(strip.nodes[0]).or_default() += 1;
+        *degree.entry(strip.nodes[1]).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    for (i, strip) in strips.iter().enumerate() {
+        let profile = Profile::of(strip.spec);
+        let eligible = strip.progress >= 1.0
+            && strip.ring_center.is_none()
+            && !strip.walled
+            && strip.spec.class != RoadClass::Highway
+            && profile.surface == Layer::Asphalt
+            && profile.sidewalk > 0.0
+            && profile.two_way()
+            && strip.points.len() >= 2;
+        if !eligible {
+            continue;
+        }
+        let half = profile.half_width();
+        let radius = turning_radius(half);
+        if Path::new(&strip.points).length() < radius * 2.0 {
+            continue;
+        }
+        for start in [true, false] {
+            let node = strip.nodes[usize::from(!start)];
+            if degree.get(&node) != Some(&1) || strip.nodes[0] == strip.nodes[1] {
+                continue;
+            }
+            let (end, structure) = if start { (0, strip.structure.first()) } else { (strip.points.len() - 1, strip.structure.last()) };
+            if structure.is_some_and(|s| *s != Structure::Ground) {
+                continue;
+            }
+            let p = strip.points[end];
+            // Direction vers la rue : le premier point à plus d'un mètre.
+            let inward = |k: usize| if start { strip.points[k] } else { strip.points[strip.points.len() - 1 - k] };
+            let Some(q) = (1..strip.points.len()).map(inward).find(|q| (q[0] - p[0]).hypot(q[2] - p[2]) > 1.0) else { continue };
+            let l = (q[0] - p[0]).hypot(q[2] - p[2]);
+            let dir = [(q[0] - p[0]) / l, (q[2] - p[2]) / l];
+            let back = (radius * radius - half * half).sqrt();
+            let center = [p[0] - dir[0] * back, p[1], p[2] - dir[1] * back];
+            let walk = profile.sidewalk;
+            let outer = radius + walk;
+            let c = [center[0], center[2]];
+            // Une autre route (ou la rue elle-même, si elle revient) trop près.
+            let crowded = strips.iter().enumerate().any(|(k, other)| {
+                let reach = outer + Profile::of(other.spec).reach() + 1.0;
+                if k == i {
+                    // La rue elle-même : seulement ce qui est loin de son bout.
+                    let far: Vec<[f32; 3]> = strip.points.iter().copied().filter(|q| (q[0] - p[0]).hypot(q[2] - p[2]) > outer * 2.5).collect();
+                    return far.len() >= 2 && distance_to_polyline(c, &far) < reach;
+                }
+                distance_to_polyline(c, &other.points) < reach
+            });
+            if crowded {
+                continue;
+            }
+            let island = (radius - 2.0 * profile.lane - 0.5).max(2.0);
+            out.push(CulDeSac { center, dir, radius, island, walk, half });
+        }
+    }
+    out
+}
+
+/// Dessine une raquette : chaussée, bordure et trottoir en couronne (sauf
+/// l'embouchure), talus, îlot planté.
+fn draw_cul_de_sac(world: &World, carve: &RoadCarve, mesh: &mut UrbanMesh, cul: &CulDeSac) {
+    let CulDeSac { center: c, dir, radius, island, walk, half } = *cul;
+    let n = [-dir[1], dir[0]];
+    let at = |phi: f32, r: f32, dy: f32| {
+        let (u, v) = (phi.cos() * r, phi.sin() * r);
+        [c[0] + dir[0] * u + n[0] * v, c[1] + dy, c[2] + dir[1] * u + n[1] * v]
+    };
+    // Chaussée : le disque entier (l'îlot le recouvre au centre).
+    disc(mesh, c, radius, 0.0, Layer::Asphalt, WHITE);
+    // Couronne du trottoir, bordure et talus, hors de l'embouchure.
+    let mouth = (half / radius).clamp(-1.0, 1.0).asin();
+    let steps = 36;
+    let span = std::f32::consts::TAU - 2.0 * mouth;
+    let out_tint = [0.62, 0.7, 0.45];
+    for k in 0..steps {
+        let (a0, a1) = (mouth + span * k as f32 / steps as f32, mouth + span * (k + 1) as f32 / steps as f32);
+        let mid = (a0 + a1) * 0.5;
+        let radial = |dy: f32| {
+            let o = at(mid, 1.0, 0.0);
+            [o[0] - c[0], dy, o[2] - c[2]]
+        };
+        let top = [at(a0, radius, CURB_M), at(a1, radius, CURB_M), at(a1, radius + walk, CURB_M), at(a0, radius + walk, CURB_M)];
+        mesh.surface(&top, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Sidewalk, WHITE, UP);
+        // Bordure, face à la chaussée.
+        let curb = [at(a1, radius, 0.0), at(a0, radius, 0.0), at(a0, radius, CURB_M), at(a1, radius, CURB_M)];
+        let inward = radial(0.0);
+        mesh.surface(&curb, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Layer::Concrete, [0.95, 0.95, 0.95], [-inward[0], 0.0, -inward[2]]);
+        // Talus jusqu'au sol terrassé.
+        let (ta, tb) = (at(a0, radius + walk, CURB_M), at(a1, radius + walk, CURB_M));
+        let (ga, gb) = (crate::nature::carved_ground_at(world, carve, ta[0], ta[2]) - 0.05, crate::nature::carved_ground_at(world, carve, tb[0], tb[2]) - 0.05);
+        if ga < ta[1] || gb < tb[1] {
+            let spread = (ta[1] - ga.min(gb)).max(0.0) * 1.2;
+            let (fa, fb) = (at(a0, radius + walk + spread, 0.0), at(a1, radius + walk + spread, 0.0));
+            let quad = [ta, tb, [fb[0], gb, fb[2]], [fa[0], ga, fa[2]]];
+            let o = radial(0.0);
+            mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Lawn, out_tint, [o[0], 0.6, o[2]]);
+        }
+    }
+    // Îlot : pelouse bordée et un arbre au centre.
+    disc(mesh, c, island, CURB_M, Layer::Lawn, [0.62, 0.82, 0.55]);
+    ring_wall(mesh, c, island, CURB_M);
+    let kit = crate::kit::Kit::get();
+    let pick = ((c[0] * 0.13 + c[2] * 0.07).floor()).rem_euclid(3.0) as usize;
+    place_part(mesh, kit.part(&format!("sol.arbre_rue_{pick}")), [c[0], c[1] + CURB_M, c[2]], c[0] + c[2]);
+}
+
 fn disc(mesh: &mut UrbanMesh, center: [f32; 3], radius: f32, dy: f32, layer: Layer, tint: [f32; 3]) {
     let n = 32;
     let pts: Vec<[f32; 3]> = (0..n)
@@ -2889,6 +3061,41 @@ mod tests {
             structure: vec![crate::profile::Structure::Ground; 21],
             tram: false,
             walled: false,
+        }
+    }
+
+    #[test]
+    fn dead_end_streets_get_a_turning_circle() {
+        // Une rue seule : une raquette à chaque bout, tangente aux bords.
+        let street = strip(RoadSpec::TWO_WAY, 1.0);
+        let culs = cul_de_sacs(std::slice::from_ref(&street));
+        assert_eq!(culs.len(), 2);
+        let half = Profile::of(RoadSpec::TWO_WAY).half_width();
+        for cul in &culs {
+            assert!(cul.radius > half + 4.0 && cul.island >= 2.0 && cul.island < cul.radius - 5.0);
+            let end =
+                if (cul.center[0] - street.points[0][0]).abs() < (cul.center[0] - street.points[20][0]).abs() { street.points[0] } else { street.points[20] };
+            let back = (cul.center[0] - end[0]).hypot(cul.center[2] - end[2]);
+            assert!((back * back + half * half - cul.radius * cul.radius).abs() < 0.01, "bords tangents");
+        }
+        // Pas de raquette en chantier, sur une autoroute, ou près d'une autre route.
+        assert!(cul_de_sacs(&[strip(RoadSpec::TWO_WAY, 0.5)]).is_empty());
+        assert!(cul_de_sacs(&[strip(RoadSpec::HIGHWAY, 1.0)]).is_empty());
+        let mut beside = strip(RoadSpec::TWO_WAY, 1.0);
+        beside.nodes = [7, 8];
+        for p in &mut beside.points {
+            p[2] += 14.0;
+        }
+        assert!(cul_de_sacs(&[street.clone(), beside]).is_empty());
+        // Dessinée : chaussée, trottoir, pelouse de l'îlot.
+        let world = sim_core::World::new(sim_core::SimConfig::default(), 1, sim_core::Terrain::flat(32, 32));
+        let carve = crate::nature::RoadCarve::new(std::slice::from_ref(&street));
+        let mut mesh = UrbanMesh::default();
+        draw_cul_de_sac(&world, &carve, &mut mesh, &culs[0]);
+        assert!(mesh.is_sane());
+        let drawn = layers(&mesh);
+        for layer in [Layer::Asphalt, Layer::Sidewalk, Layer::Lawn] {
+            assert!(drawn.contains(&layer.index()));
         }
     }
 

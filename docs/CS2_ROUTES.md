@@ -399,6 +399,31 @@ donc sa ville à l'identique.
   (trafic) et `trees_and_noise_walls_quiet_the_street_from_rules_33`
   (monde).
 
+## Ce que fait R4c : raquettes au bout des impasses
+
+Rendu seul, sans règles nouvelles : une partie ancienne voit ses impasses
+s'arrondir, sa simulation ne change pas.
+
+- **Où.** Au bout d'une rue qui ne rejoint rien (nœud d'un seul bras) :
+  rue ouverte, à double sens et trottoirs, au sol, sans murs, au moins
+  deux fois plus longue que le rayon. Pas de raquette s'il passe une autre
+  route à portée du cercle (`roads::cul_de_sacs`).
+- **Forme.** Chaussée en disque de rayon `demi-largeur + 6 m` (9 m au
+  moins), posé au-delà du bout de la rue et tangent à ses bords : la
+  chaussée et les trottoirs se raccordent sans marche, et les parcelles
+  riveraines ne sont pas touchées. Trottoir en couronne avec sa bordure,
+  sauf à l'embouchure ; talus jusqu'au sol ; îlot central en pelouse
+  bordée, planté d'un arbre de rue.
+- **Sol.** Le sol est creusé sous la raquette comme sous l'îlot d'un
+  rond-point (`RoadCarve`), à la hauteur du bout de la rue, avec une
+  marge d’une diagonale de tuile (le sol est interpolé entre sommets).
+- **Voitures.** Les trajets vont de parcelle à parcelle et ne
+  s'engagent pas au-delà de la dernière : la raquette n'en voit pas
+  passer, rien à changer dans leur conduite.
+- **Test.** `dead_end_streets_get_a_turning_circle` ; le test d'outils
+  `rues` ajoute deux vues : `r97-raquette` (de près) et `r98-raquettes`
+  (le bout des rangées).
+
 ## Points d'attention
 
 - **Déterminisme.** Accroches et guides sont dans l'interface. La

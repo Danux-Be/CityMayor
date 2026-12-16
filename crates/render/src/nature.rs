@@ -251,6 +251,23 @@ impl RoadCarve {
             let radius = list.iter().map(|s| crate::roads::Profile::of(s.spec).reach()).fold(0.0, f32::max) + 4.0;
             carve.islands.push(([center[0], center[2]], radius, center[1], 0.1));
         }
+        // Raquettes des impasses : plates, à la hauteur de la rue.
+        let lonely = {
+            let mut degree: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+            for strip in strips {
+                *degree.entry(strip.nodes[0]).or_default() += 1;
+                *degree.entry(strip.nodes[1]).or_default() += 1;
+            }
+            degree.values().any(|d| *d == 1)
+        };
+        if lonely {
+            for cul in crate::roads::cul_de_sacs(&crate::roads::merge_continuations(strips)) {
+                // Marge d'une diagonale de tuile (≈ 11,3 m) : le sol est
+                // interpolé entre sommets de tuile, et ne doit pas remonter
+                // au bord de la raquette.
+                carve.islands.push(([cul.center[0], cul.center[2]], cul.outer() + 12.0, cul.center[1], 0.0));
+            }
+        }
         for (owner, strip) in strips.iter().enumerate() {
             if let (Some(c), Some(p)) = (strip.ring_center, strip.points.first()) {
                 let r = ((p[0] - c[0]).powi(2) + (p[2] - c[1]).powi(2)).sqrt();
