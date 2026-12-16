@@ -104,6 +104,9 @@ pub struct NatureBudget {
     pub marina_income_cents: i64,
     pub air_fares_cents: i64,
     pub freight_fees_cents: i64,
+    /// Entretien des routes au mètre (règles 36), compté en plus de
+    /// l'entretien par segment (nul à partir de ces règles).
+    pub road_upkeep_cents: i64,
 }
 
 impl BudgetBreakdown {
@@ -200,7 +203,7 @@ impl Treasury {
             residential_tax_cents,
             business_tax_cents,
             education_income_cents: residential_tax_cents.saturating_add(business_tax_cents).saturating_mul(nature.skilled_bonus_permille) / 1_000,
-            road_upkeep_cents: i64::from(road_segments).saturating_mul(params.upkeep_per_segment_cents),
+            road_upkeep_cents: i64::from(road_segments).saturating_mul(params.upkeep_per_segment_cents).saturating_add(nature.road_upkeep_cents),
             building_upkeep_cents: i64::from(buildings).saturating_mul(params.upkeep_per_building_cents),
             resource_income_cents: nature.resource_income_cents,
             snow_clearing_cents: nature.snow_clearing_cents,

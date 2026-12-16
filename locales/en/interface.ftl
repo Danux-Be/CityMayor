@@ -83,6 +83,7 @@ tool-snap-length = Snap lengths
 tool-snap-align = Line up
 tool-snap-grid = Grid
 tool-road-slope = slope { $slope } %
+tool-road-cost = { $cost }
 
 tool-hint-select = Choose a tool below.
 tool-hint-road-start = Click to start the road.

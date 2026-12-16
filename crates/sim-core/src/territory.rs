@@ -186,7 +186,7 @@ mod tests {
 
     /// 512 × 512 tuiles plates (8 × 8 parcelles), départ en haut à gauche.
     fn world() -> World {
-        let mut world = World::new(SimConfig { road_construction: false, ..SimConfig::default() }, 1, Terrain::flat(512, 512));
+        let mut world = World::new(SimConfig { road_construction: false, road_prices: false, ..SimConfig::default() }, 1, Terrain::flat(512, 512));
         world.set_territory(Territory::starting(512, 512, 128));
         world
     }

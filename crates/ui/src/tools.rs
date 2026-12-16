@@ -1912,7 +1912,7 @@ mod tests {
     /// Chaussées séparées nord-sud (x = 500 m, sens de marche à droite) sur
     /// 128 × 128 tuiles ; `twin` : avec la chaussée jumelle.
     fn motorway(twin: bool, bend: bool) -> World {
-        let config = SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() };
+        let config = SimConfig { road_construction: false, road_prices: false, building_construction: false, ..SimConfig::default() };
         let mut w = World::new(config, 1, Terrain::flat(128, 128));
         let p = |x: f32, y: f32| point([x, y]);
         // Vers le sud (y croissants), à droite : à l'ouest de l'axe.

@@ -69,6 +69,9 @@ pub struct SimConfig {
     /// `RoadClass::construction_ticks`). `false` : ouverture immédiate
     /// (scénarios de test, démo pré-construite).
     pub road_construction: bool,
+    /// Les routes se paient à la pose (règles [`ROAD_PRICE_RULES`] et
+    /// plus). `false` : routes posées avec la carte (décor, démo, tests).
+    pub road_prices: bool,
     /// Les bâtiments passent par un chantier (stades, `ConstructionStage`)
     /// avant d'accueillir habitants et emplois. `false` : livraison immédiate.
     pub building_construction: bool,
@@ -162,6 +165,7 @@ impl Default for SimConfig {
             road_access_radius_tiles: 2,
             road_snap_radius_m: Fixed::from_int(1),
             road_construction: true,
+            road_prices: true,
             building_construction: true,
             power_required: true,
             water_required: true,
@@ -687,7 +691,11 @@ pub struct World {
 ///     voie de tourne, ceux qui tournent bloquent l'entrée ; un carrefour
 ///     peut interdire de tourner à gauche ; plus de demi-tour ailleurs qu'au
 ///     bout d'une impasse. L'itinéraire suit les tronçons, plus les nœuds.
-pub const RULES: u32 = 35;
+/// 36. Économie des routes : la pose se paie au mètre selon le type
+///     (triplé en pont, quadruplé en tunnel), l'annulation la rend, et
+///     l'entretien du mois se compte au mètre (1 % du prix) au lieu d'un
+///     forfait par segment.
+pub const RULES: u32 = 36;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -705,6 +713,18 @@ pub const FREE_MERGE_RULES: u32 = 31;
 /// Premières règles où une route porte des éléments de profil en travers
 /// (`RoadFeatures`).
 pub const PROFILE_RULES: u32 = 32;
+
+/// Premières règles où les routes se paient au mètre.
+pub const ROAD_PRICE_RULES: u32 = 36;
+
+/// Pont, tunnel : multiplicateur du prix au mètre (règles 36).
+pub const BRIDGE_PRICE_FACTOR: i64 = 3;
+pub const TUNNEL_PRICE_FACTOR: i64 = 4;
+/// Entretien du mois : le prix de la route divisé par ce nombre.
+pub const ROAD_UPKEEP_DIVISOR: i64 = 100;
+/// Hauteur voulue (m) à partir de laquelle une route est un pont ou un
+/// tunnel pour le prix.
+const STRUCTURE_PRICE_M: i32 = 4;
 
 /// Premières règles des voies de tourne et des interdictions de tourner.
 pub const TURN_RULES: u32 = 35;
@@ -1089,7 +1109,65 @@ impl World {
     /// Budget du mois en cours si la ville restait telle qu'elle est.
     #[must_use]
     pub fn budget_estimate(&self) -> crate::economy::BudgetBreakdown {
-        self.treasury.estimate(&self.census, self.roads.live_segments(), self.buildings.live_count(), self.nature_budget(), &self.config.budget)
+        self.treasury.estimate(&self.census, self.flat_rate_segments(), self.buildings.live_count(), self.nature_budget(), &self.config.budget)
+    }
+
+    /// Segments à l'entretien forfaitaire (avant les règles 36).
+    fn flat_rate_segments(&self) -> u32 {
+        if self.road_prices_on() { 0 } else { self.roads.live_segments() }
+    }
+
+    /// Les routes se paient-elles au mètre (règles 36) ?
+    #[must_use]
+    pub const fn road_prices_on(&self) -> bool {
+        self.rules >= ROAD_PRICE_RULES
+    }
+
+    /// Prix d'une route (centimes, règles 36) : le prix au mètre du type,
+    /// multiplié là où elle passe en pont (hauteur voulue, ou au-dessus de
+    /// l'eau) ou en tunnel. Huit points le long de la courbe en décident.
+    #[must_use]
+    pub fn road_price_cents(&self, curve: BezierCubic, length_m: Fixed, spec: RoadSpec, elevation: [Fixed; 2]) -> i64 {
+        const SAMPLES: i64 = 8;
+        let tile = i64::from(self.config.tile_size_m.max(1));
+        let high = Fixed::from_int(STRUCTURE_PRICE_M);
+        let factors: i64 = (0..SAMPLES)
+            .map(|k| {
+                let t = Fixed::from_raw((2 * k + 1) * crate::fixed::ONE_RAW / (2 * SAMPLES));
+                let e = elevation[0] + (elevation[1] - elevation[0]).mul(t);
+                let p = curve.eval(t);
+                let on_water = || self.water_at_tile(p.x.floor_to_int() as i64 / tile, p.y.floor_to_int() as i64 / tile).is_some();
+                if e <= Fixed::ZERO - high {
+                    TUNNEL_PRICE_FACTOR
+                } else if e >= high || on_water() {
+                    BRIDGE_PRICE_FACTOR
+                } else {
+                    1
+                }
+            })
+            .sum();
+        spec.cents_per_m().saturating_mul(i64::from(length_m.ceil_to_int().max(1))).saturating_mul(factors) / SAMPLES
+    }
+
+    /// Prix d'un segment du réseau (hauteur voulue lue sur ses nœuds).
+    fn segment_price_cents(&self, seg: &crate::road::RoadSegment) -> i64 {
+        let elevation = |n: NodeId| self.roads.node(n).map_or(Fixed::ZERO, |n| n.elevation);
+        self.road_price_cents(seg.curve, seg.length_m, seg.spec, [elevation(seg.a), elevation(seg.b)])
+    }
+
+    /// Ce que coûte un geste sur les routes : la valeur des segments après,
+    /// moins celle d'avant ; démolir ou déclasser ne rembourse rien.
+    fn road_change_cents(&self, change: &crate::road::RoadChange) -> i64 {
+        let value = |seg: &Option<crate::road::RoadSegment>| seg.as_ref().map_or(0, |s| self.segment_price_cents(s));
+        change.segments.iter().map(|c| value(&c.after) - value(&c.before)).sum::<i64>().max(0)
+    }
+
+    /// Entretien des routes du mois au mètre (règles 36).
+    fn road_upkeep_cents(&self) -> i64 {
+        if !self.road_prices_on() {
+            return 0;
+        }
+        self.roads.segments().map(|(_, s)| self.segment_price_cents(s)).sum::<i64>() / ROAD_UPKEEP_DIVISOR
     }
 
     /// Redevances des usines sur gisement et déneigement, pour un mois.
@@ -1137,6 +1215,7 @@ impl World {
             marina_income_cents,
             air_fares_cents,
             freight_fees_cents,
+            road_upkeep_cents: self.road_upkeep_cents(),
         }
     }
 
@@ -1464,7 +1543,7 @@ impl World {
         // que le premier règlement tombe après un mois complet de jeu.
         if self.calendar.is_month_start(self.tick) {
             let nature = self.nature_budget();
-            let report = self.treasury.settle_month(&self.census, self.roads.live_segments(), self.buildings.live_count(), nature, &self.config.budget);
+            let report = self.treasury.settle_month(&self.census, self.flat_rate_segments(), self.buildings.live_count(), nature, &self.config.budget);
             self.power.reset_ledger();
             self.events.push(SimEvent::BudgetSettled { report });
         }
@@ -1561,6 +1640,7 @@ impl World {
                 }),
                 Command::ReplaceRoad { segment, spec } => self.replace_road(segment, spec),
                 Command::SetRoadConstruction { enabled } => self.config.road_construction = enabled,
+                Command::SetRoadPrices { enabled } => self.config.road_prices = enabled,
                 Command::DevelopService { kind } => {
                     // Sans arbre (démo, règles 13 et avant), tout est permis :
                     // rien à acheter.
@@ -3624,9 +3704,20 @@ impl World {
             return;
         }
         let mark = self.roads.mark();
+        let events = self.events.len();
         gesture(self);
         if let Some(change) = self.roads.changes_since(&mark) {
-            self.history.push(Edit { changes: vec![Change::Roads(Box::new(RoadEdit { change, tick: self.tick }))], cost_cents: 0 });
+            // Règles 36 : le geste se paie ; sans l'argent, il est défait.
+            let cost_cents = if self.road_prices_on() && self.config.road_prices { self.road_change_cents(&change) } else { 0 };
+            let edit = Change::Roads(Box::new(RoadEdit { change, tick: self.tick }));
+            if cost_cents > self.treasury.funds_cents {
+                self.revert(&edit);
+                self.events.truncate(events);
+                self.events.push(SimEvent::CommandRejected { error: CommandError::Road(RoadError::InsufficientFunds) });
+                return;
+            }
+            self.treasury.pay_works(cost_cents);
+            self.history.push(Edit { changes: vec![edit], cost_cents });
         }
     }
 
@@ -4504,7 +4595,16 @@ mod tests {
     /// Scénarios instantanés : les chantiers ont leurs propres tests.
     /// L'eau et la pollution ont leurs propres essais (plus bas).
     fn config() -> SimConfig {
-        SimConfig { road_construction: false, building_construction: false, water_required: false, pollution: false, ..SimConfig::default() }
+        // Routes gratuites : les tests posent des réseaux entiers (le prix a
+        // son propre test, `roads_are_paid_by_the_metre_from_rules_36`).
+        SimConfig {
+            road_construction: false,
+            road_prices: false,
+            building_construction: false,
+            water_required: false,
+            pollution: false,
+            ..SimConfig::default()
+        }
     }
 
     /// Vallée en V de 64 × 64 tuiles : une rivière descend vers l'est, 20 cm
@@ -7136,6 +7236,52 @@ mod tests {
         // Loin de tout carrefour : refusé.
         world.queue(Command::SetJunction { at: tile_point(5, 30), setting: crate::road::JunctionSetting { mode: JunctionMode::Lights, ..Default::default() } });
         assert!(world.tick().events.iter().any(|e| matches!(e, SimEvent::CommandRejected { .. })));
+    }
+
+    #[test]
+    fn roads_are_paid_by_the_metre_from_rules_36() {
+        use crate::road::RoadSpec;
+        let start = 5_000_000;
+        let town = |rules: u32, funds: i64, elevation: i32| {
+            let budget = crate::economy::BudgetParams { start_funds_cents: funds, ..Default::default() };
+            let mut world = World::new(SimConfig { budget, road_prices: true, ..config() }, 1, Terrain::flat(64, 64));
+            world.set_rules(rules);
+            let e = Fixed::from_int(elevation);
+            world.queue(Command::BuildRoadAt {
+                from: tile_point(2, 30),
+                to: tile_point(52, 30),
+                from_handle: Point::default(),
+                to_handle: Point::default(),
+                spec: RoadSpec::TWO_WAY,
+                elevation: [e, e],
+            });
+            let events = world.tick().events;
+            (world, events)
+        };
+        let length = |w: &World| w.roads().segments().map(|(_, s)| i64::from(s.length_m.ceil_to_int())).sum::<i64>();
+        // Avant les règles 36 : la pose est gratuite, l'entretien forfaitaire.
+        let (old, _) = town(ROAD_PRICE_RULES - 1, start, 0);
+        assert_eq!(old.treasury().funds_cents, start);
+        assert_eq!(old.budget_estimate().road_upkeep_cents, i64::from(old.roads().live_segments()) * 150);
+        // Au sol : le prix au mètre ; l'entretien, 1 % par mois.
+        let (mut ground, _) = town(ROAD_PRICE_RULES, start, 0);
+        let price = RoadSpec::TWO_WAY.cents_per_m() * length(&ground);
+        assert!(price > 0 && length(&ground) >= 399);
+        assert_eq!(ground.treasury().funds_cents, start - price);
+        assert_eq!(ground.budget_estimate().road_upkeep_cents, price / ROAD_UPKEEP_DIVISOR);
+        // En pont, trois fois plus cher.
+        let (bridge, _) = town(ROAD_PRICE_RULES, start, 8);
+        assert_eq!(start - bridge.treasury().funds_cents, BRIDGE_PRICE_FACTOR * price);
+        // L'annulation rend tout.
+        ground.queue(Command::Undo);
+        ground.tick();
+        assert_eq!(ground.treasury().funds_cents, start);
+        assert_eq!(ground.roads().live_segments(), 0);
+        // Sans l'argent : refusée, rien de posé.
+        let (poor, events) = town(ROAD_PRICE_RULES, price - 1, 0);
+        assert_eq!(poor.roads().live_segments(), 0);
+        assert_eq!(poor.treasury().funds_cents, price - 1);
+        assert!(events.contains(&SimEvent::CommandRejected { error: CommandError::Road(RoadError::InsufficientFunds) }), "{events:?}");
     }
 
     #[test]

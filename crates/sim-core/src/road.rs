@@ -338,6 +338,31 @@ impl RoadSpec {
         self.forward_lanes + self.backward_lanes
     }
 
+    /// Prix d'un mètre posé au sol (centimes, règles 36) : selon la classe,
+    /// les voies et le profil en travers.
+    #[must_use]
+    pub fn cents_per_m(self) -> i64 {
+        let base = match self.class {
+            RoadClass::Gravel => 300,
+            RoadClass::Street => 600,
+            RoadClass::Avenue => 1_000,
+            RoadClass::Boulevard => 1_400,
+            RoadClass::Highway => 2_400,
+        };
+        let f = self.features;
+        let extra = |flag: RoadFeatures, cents: i64| if f.has(flag) { cents } else { 0 };
+        let total = base
+            + 200 * self.total_lanes() as i64
+            + extra(RoadFeatures::TREES, 200)
+            + extra(RoadFeatures::PARKING, 100)
+            + extra(RoadFeatures::BIKE, 150)
+            + extra(RoadFeatures::BUS, 100)
+            + extra(RoadFeatures::WIDE_WALK, 150)
+            + extra(RoadFeatures::NOISE_WALL, 800)
+            - extra(RoadFeatures::ALLEY, 200);
+        total.max(200)
+    }
+
     /// # Errors
     /// Aucune voie, ou vitesse nulle.
     pub fn validate(self) -> Result<(), RoadError> {
@@ -526,6 +551,8 @@ pub enum RoadError {
     NotReplaceable,
     /// Pas de carrefour réglable à cet endroit (règles 34).
     NoJunction,
+    /// Pas assez d'argent pour la pose (règles 36).
+    InsufficientFunds,
 }
 
 impl RoadError {
@@ -543,12 +570,13 @@ impl RoadError {
             RoadError::SameType => "error-road-same-type",
             RoadError::NotReplaceable => "error-road-not-replaceable",
             RoadError::NoJunction => "error-road-no-junction",
+            RoadError::InsufficientFunds => "error-insufficient-funds",
         }
     }
 
     /// Toutes les variantes (valeurs d'exemple pour les identifiants) : sert
     /// aux tests de complétude des fichiers de langue.
-    pub const ALL: [RoadError; 10] = [
+    pub const ALL: [RoadError; 11] = [
         RoadError::UnknownNode(NodeId::new(0)),
         RoadError::UnknownSegment(SegmentId::new(0)),
         RoadError::SelfLoop,
@@ -559,6 +587,7 @@ impl RoadError {
         RoadError::SameType,
         RoadError::NotReplaceable,
         RoadError::NoJunction,
+        RoadError::InsufficientFunds,
     ];
 }
 
@@ -575,6 +604,7 @@ impl core::fmt::Display for RoadError {
             RoadError::SameType => write!(f, "la route est déjà de ce type"),
             RoadError::NotReplaceable => write!(f, "cette route ne peut pas changer de type"),
             RoadError::NoJunction => write!(f, "pas de carrefour réglable ici"),
+            RoadError::InsufficientFunds => write!(f, "pas assez d’argent pour cette route"),
         }
     }
 }
