@@ -273,9 +273,9 @@ pub fn encode(command: &Command) -> String {
         Command::SetShips { port, departures, fare_cents } => join("ships", &[i64::from(*port), i64::from(*departures), i64::from(*fare_cents)]),
         Command::SetFlights { airport, departures, fare_cents } => join("flights", &[i64::from(*airport), i64::from(*departures), i64::from(*fare_cents)]),
         Command::SetFreight { terminal, trips } => join("freight", &[i64::from(*terminal), i64::from(*trips)]),
-        Command::SetJunction { at, mode, crossings } => {
+        Command::SetJunction { at, setting } => {
             let [x, y] = point_fields(*at);
-            join("junction", &[x, y, i64::from(mode.index()), i64::from(*crossings)])
+            join("junction", &[x, y, i64::from(setting.mode.index()), i64::from(setting.flags())])
         }
     }
 }
@@ -531,7 +531,10 @@ pub fn decode(text: &str) -> Result<Command, String> {
         "junction" => {
             need(4)?;
             let mode = crate::road::JunctionMode::from_index(u8_of(f[2])?).ok_or_else(|| format!("régime inconnu : {}", f[2]))?;
-            Command::SetJunction { at: point(&f[0..2]), mode, crossings: f[3] != 0 }
+            // Drapeaux : passages piétons (règles 34), voies de tourne et
+            // gauche interdite (règles 35).
+            let flags = u8::try_from(f[3]).ok().filter(|f| *f < 8).ok_or_else(|| format!("drapeaux de carrefour : {}", f[3]))?;
+            Command::SetJunction { at: point(&f[0..2]), setting: crate::road::JunctionSetting::with_flags(mode, flags) }
         }
         "remove-rail" => {
             need(2)?;
@@ -645,7 +648,8 @@ mod tests {
             Command::SetShips { port: 4, departures: 2, fare_cents: 3_250 },
             Command::SetFlights { airport: 9, departures: 3, fare_cents: 12_000 },
             Command::SetFreight { terminal: 7, trips: 4 },
-            Command::SetJunction { at: p(65_536 * 64, 65_536 * 32), mode: crate::road::JunctionMode::AllStop, crossings: false },
+            Command::SetJunction { at: p(65_536 * 64, 65_536 * 32), setting: crate::road::JunctionSetting::with_flags(crate::road::JunctionMode::AllStop, 0) },
+            Command::SetJunction { at: p(65_536 * 8, 65_536 * 32), setting: crate::road::JunctionSetting::with_flags(crate::road::JunctionMode::Lights, 7) },
         ]
     }
 

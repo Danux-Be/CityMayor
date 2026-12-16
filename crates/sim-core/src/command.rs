@@ -206,7 +206,7 @@ pub enum Command {
     SetFreight { terminal: u32, trips: u8 },
     /// Règle le carrefour le plus proche de `at` (règles 34) : régime et
     /// passages piétons.
-    SetJunction { at: Point, mode: crate::road::JunctionMode, crossings: bool },
+    SetJunction { at: Point, setting: crate::road::JunctionSetting },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

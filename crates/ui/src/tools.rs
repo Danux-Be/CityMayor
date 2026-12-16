@@ -71,7 +71,7 @@ pub enum Tool {
     /// Carrefour (règles 34) : un clic règle son régime ; `None` : allume
     /// ou éteint ses passages piétons.
     Junction {
-        mode: Option<JunctionMode>,
+        edit: JunctionEdit,
     },
     /// Zonage en forme libre : polygone (un clic par sommet, puis sur le
     /// premier ou deux fois au même endroit pour fermer), ou pinceau de
@@ -657,7 +657,7 @@ impl ToolController {
                 Ghost::Roundabout { center: cursor, radius_m: r, spec, validity: area_validity(world, cursor, r + 6.0) }
             }
             Tool::Interchange { kind } => interchange_ghost(world, kind, cursor),
-            Tool::Junction { mode } => junction_ghost(world, mode, cursor),
+            Tool::Junction { edit } => junction_ghost(world, edit, cursor),
             Tool::Zone { zone, brush_m: Some(radius_m) } => {
                 let mut points: Vec<Point> = self.points.iter().map(|p| point(*p)).collect();
                 if points.is_empty() {
@@ -946,7 +946,7 @@ impl ToolController {
             }
             Tool::Junction { .. } => {
                 if let Ghost::Junction { at, next, validity: Ok(()), .. } = ghost {
-                    commands.push(Command::SetJunction { at: point(at), mode: next.mode, crossings: next.crossings });
+                    commands.push(Command::SetJunction { at: point(at), setting: next });
                 }
             }
             Tool::Zone { brush_m: Some(_), .. } => {
@@ -1165,8 +1165,75 @@ const INTERCHANGE_STRAIGHT_M: i32 = 2;
 /// Plus loin du curseur (m), pas de carrefour visé.
 const JUNCTION_PICK_M: i32 = 16;
 
+/// Réglage que pose un clic de l'outil Carrefour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JunctionEdit {
+    /// Ce régime.
+    Mode(JunctionMode),
+    /// Allume ou éteint les passages piétons.
+    Crossings,
+    /// Ajoute ou retire les voies de tourne (règles 35).
+    TurnLanes,
+    /// Interdit ou permet de tourner à gauche (règles 35).
+    NoLeft,
+}
+
+impl JunctionEdit {
+    pub const ALL: [JunctionEdit; 7] = [
+        JunctionEdit::Mode(JunctionMode::Auto),
+        JunctionEdit::Mode(JunctionMode::Lights),
+        JunctionEdit::Mode(JunctionMode::AllStop),
+        JunctionEdit::Mode(JunctionMode::Priority),
+        JunctionEdit::Crossings,
+        JunctionEdit::TurnLanes,
+        JunctionEdit::NoLeft,
+    ];
+
+    /// Le réglage après le clic.
+    #[must_use]
+    pub fn apply(self, now: JunctionSetting) -> JunctionSetting {
+        match self {
+            JunctionEdit::Mode(mode) => JunctionSetting { mode, ..now },
+            JunctionEdit::Crossings => JunctionSetting { crossings: !now.crossings, ..now },
+            JunctionEdit::TurnLanes => JunctionSetting { turn_lanes: !now.turn_lanes, ..now },
+            JunctionEdit::NoLeft => JunctionSetting { no_left: !now.no_left, ..now },
+        }
+    }
+
+    /// Réglage des règles 35 (voies de tourne, gauche interdite) ?
+    #[must_use]
+    pub const fn needs_turn_rules(self) -> bool {
+        matches!(self, JunctionEdit::TurnLanes | JunctionEdit::NoLeft)
+    }
+
+    /// Clé du nom du bouton.
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            JunctionEdit::Mode(mode) => mode.message_key(),
+            JunctionEdit::Crossings => "junction-crossings",
+            JunctionEdit::TurnLanes => "junction-turn-lanes",
+            JunctionEdit::NoLeft => "junction-no-left",
+        }
+    }
+
+    /// Nom de l'icône.
+    #[must_use]
+    pub const fn icon(self) -> &'static str {
+        match self {
+            JunctionEdit::Mode(JunctionMode::Auto) => "junction_auto",
+            JunctionEdit::Mode(JunctionMode::Lights) => "junction_lights",
+            JunctionEdit::Mode(JunctionMode::AllStop) => "junction_all_stop",
+            JunctionEdit::Mode(JunctionMode::Priority) => "junction_priority",
+            JunctionEdit::Crossings => "junction_crossings",
+            JunctionEdit::TurnLanes => "junction_turn_lanes",
+            JunctionEdit::NoLeft => "junction_no_left",
+        }
+    }
+}
+
 /// Fantôme de réglage de carrefour au curseur.
-fn junction_ghost(world: &World, mode: Option<JunctionMode>, cursor: [f32; 2]) -> Ghost {
+fn junction_ghost(world: &World, edit: JunctionEdit, cursor: [f32; 2]) -> Ghost {
     let none = |validity| Ghost::Junction { at: cursor, now: JunctionSetting::default(), next: JunctionSetting::default(), validity };
     if !world.junction_on() {
         return none(Err("tool-error-junction-rules"));
@@ -1176,10 +1243,10 @@ fn junction_ghost(world: &World, mode: Option<JunctionMode>, cursor: [f32; 2]) -
     };
     let Some(pos) = world.roads().node(node).map(|n| [n.pos.x.to_f32(), n.pos.y.to_f32()]) else { return none(Err("tool-error-junction-none")) };
     let now = world.roads().junction(node);
-    let next = match mode {
-        Some(mode) => JunctionSetting { mode, ..now },
-        None => JunctionSetting { crossings: !now.crossings, ..now },
-    };
+    if edit.needs_turn_rules() && !world.roads().turn_rules() {
+        return Ghost::Junction { at: pos, now, next: now, validity: Err("tool-error-junction-turn-rules") };
+    }
+    let next = edit.apply(now);
     let validity = if next == now { Err("tool-error-junction-same") } else { Ok(()) };
     Ghost::Junction { at: pos, now, next, validity }
 }

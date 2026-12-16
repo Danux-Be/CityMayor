@@ -175,6 +175,8 @@ ICONS = {
     "junction_all_stop": p("M17.5 6 H30.5 L42 17.5 V30.5 L30.5 42 H17.5 L6 30.5 V17.5 Z") + p("M15 24 H33", T),
     "junction_priority": p("M24 4 L44 24 L24 44 L4 24 Z") + p("M24 13 L35 24 L24 35 L13 24 Z", H),
     "junction_crossings": p("M8 6 V42 M40 6 V42", T) + r(13, 9, 22, 5, 1, F) + r(13, 18, 22, 5, 1, F) + r(13, 27, 22, 5, 1, F) + r(13, 36, 22, 5, 1, F),
+    "junction_turn_lanes": p("M14 44 V6 M34 44 V22", T) + p("M24 44 V30 C24 22 22 18 14 18") + p("M19 12 L12 18 L19 24"),
+    "junction_no_left": c(24, 24, 20) + p("M28 38 V20 H16") + p("M21 14 L15 20 L21 26") + p("M10 10 L38 38"),
 }
 
 

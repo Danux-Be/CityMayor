@@ -608,6 +608,34 @@ pub struct RoadNetwork {
     /// Attente (ms) en arrivant au bout `a` (`[0]`) ou `b` (`[1]`) de
     /// chaque segment, refaite après chaque balayage du trafic.
     waits: Vec<[u32; 2]>,
+    /// Voies de tourne et interdictions de tourner (règles 35).
+    turn_rules: bool,
+    /// Ce que l'itinéraire doit savoir de chaque bout de segment, refait
+    /// avec les attentes : voir [`EndInfo`].
+    ends: Vec<[EndInfo; 2]>,
+}
+
+/// Un bout de segment, vu de son nœud (règles 35).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndInfo {
+    /// Direction du segment au nœud, unitaire, en s'éloignant du nœud.
+    pub dir: Point,
+    /// Bras du nœud.
+    pub degree: u16,
+    /// Attente de plus pour tourner à gauche en arrivant par ce bout (ms).
+    pub left_ms: u32,
+    /// Tourner à gauche est interdit en arrivant par ce bout.
+    pub no_left: bool,
+}
+
+/// Mouvement d'un tronçon au suivant, à un nœud.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Straight,
+    Right,
+    Left,
+    /// Demi-tour (sur le même tronçon, ou presque à rebours).
+    UTurn,
 }
 
 /// Régime voulu d'un carrefour (règles 34).
@@ -656,16 +684,35 @@ impl JunctionMode {
     }
 }
 
-/// Réglage d'un carrefour : régime et passages piétons.
+/// Réglage d'un carrefour : régime, passages piétons, et (règles 35)
+/// voies de tourne et interdiction de tourner à gauche.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct JunctionSetting {
     pub mode: JunctionMode,
     pub crossings: bool,
+    /// Voie de tourne à gauche aux entrées qui ont la place : deux voies
+    /// entrantes au moins, ou la zone hachurée d'une avenue 2+1.
+    pub turn_lanes: bool,
+    pub no_left: bool,
 }
 
 impl Default for JunctionSetting {
     fn default() -> Self {
-        Self { mode: JunctionMode::Auto, crossings: true }
+        Self { mode: JunctionMode::Auto, crossings: true, turn_lanes: false, no_left: false }
+    }
+}
+
+impl JunctionSetting {
+    /// Drapeaux du journal : passages piétons, voies de tourne, gauche
+    /// interdite.
+    #[must_use]
+    pub const fn flags(self) -> u8 {
+        self.crossings as u8 | (self.turn_lanes as u8) << 1 | (self.no_left as u8) << 2
+    }
+
+    #[must_use]
+    pub const fn with_flags(mode: JunctionMode, flags: u8) -> Self {
+        Self { mode, crossings: flags & 1 != 0, turn_lanes: flags & 2 != 0, no_left: flags & 4 != 0 }
     }
 }
 
@@ -687,6 +734,13 @@ const WAIT_PRIORITY_MS: u32 = 1_000;
 const WAIT_GIVE_WAY_MS: (u32, u32) = (3_000, 8_000);
 const WAIT_STOP_MS: (u32, u32) = (6_000, 10_000);
 const WAIT_LIGHTS_MS: (u32, u32) = (9_000, 3_000);
+/// Tourner à gauche (règles 35) : attendre un trou dans le trafic d'en
+/// face, plus court depuis une voie de tourne.
+const LEFT_MS: (u32, u32) = (2_000, 6_000);
+const LEFT_LANE_MS: (u32, u32) = (1_000, 4_000);
+/// Sans voie de tourne, ceux qui tournent à gauche bloquent ceux qui vont
+/// tout droit : attente de plus selon la charge de l'entrée.
+const BLOCKING_MS: (u32, u32) = (0, 3_000);
 /// Attente au carrefour tant qu'elle n'est pas calculée (segment neuf).
 pub const DEFAULT_WAIT_MS: u32 = 4_000;
 
@@ -724,7 +778,7 @@ impl RoadNetwork {
     #[must_use]
     pub fn junctions_key(&self) -> u32 {
         self.junctions.iter().fold(0u32, |h, (node, s)| {
-            let v = node.wrapping_mul(0x9E37_79B9) ^ (u32::from(s.mode.index()) << 1 | u32::from(s.crossings));
+            let v = node.wrapping_mul(0x9E37_79B9) ^ (u32::from(s.mode.index()) << 3 | u32::from(s.flags()));
             h.rotate_left(5) ^ v
         })
     }
@@ -844,38 +898,141 @@ impl RoadNetwork {
         arms.iter().position(|(id, _)| *id == segment).map_or(EntryControl::Priority, |k| self.entry_controls(node, &arms, now)[k])
     }
 
+    /// Voies de tourne et interdictions (règles 35) ?
+    #[must_use]
+    pub const fn turn_rules(&self) -> bool {
+        self.turn_rules
+    }
+
+    /// Active les voies de tourne et les interdictions (le monde, selon ses
+    /// règles).
+    pub fn set_turn_rules(&mut self, on: bool) {
+        self.turn_rules = on;
+    }
+
+    /// Voies qui arrivent au nœud par ce bout du segment.
+    fn incoming_lanes(seg: &RoadSegment, at_a: bool) -> u8 {
+        if at_a { seg.spec.backward_lanes } else { seg.spec.forward_lanes }
+    }
+
+    /// Une voie de tourne tient-elle à cette entrée ? Deux voies entrantes
+    /// au moins, ou la zone hachurée d'une avenue 2+1 (vers son sens léger).
+    #[must_use]
+    pub fn turn_lane_fits(seg: &RoadSegment, at_a: bool) -> bool {
+        let spec = seg.spec;
+        let incoming = Self::incoming_lanes(seg, at_a);
+        let outgoing = if at_a { spec.forward_lanes } else { spec.backward_lanes };
+        incoming >= 2 || (incoming >= 1 && outgoing > incoming)
+    }
+
+    /// Bout d'un segment vu de son nœud (règles 35).
+    #[must_use]
+    pub fn end_info(&self, segment: SegmentId, at_b: bool) -> Option<EndInfo> {
+        self.ends.get(segment.index()).map(|e| e[usize::from(at_b)])
+    }
+
+    /// Mouvement en arrivant par `from` (segment, parcouru de `a` vers `b`
+    /// ?) puis en repartant par `to`.
+    #[must_use]
+    pub fn turn(&self, from: (SegmentId, bool), to: (SegmentId, bool)) -> Turn {
+        if from.0 == to.0 {
+            return Turn::UTurn;
+        }
+        let (Some(a), Some(b)) = (self.end_info(from.0, from.1), self.end_info(to.0, !to.1)) else { return Turn::Straight };
+        // En arrivant : à rebours de la direction du bout.
+        let (ix, iy) = (Fixed::ZERO - a.dir.x, Fixed::ZERO - a.dir.y);
+        let (ox, oy) = (b.dir.x, b.dir.y);
+        let cross = ix.mul(oy) - iy.mul(ox);
+        let dot = ix.mul(ox) + iy.mul(oy);
+        if dot < Fixed::ZERO - Fixed::from_permille(900) {
+            Turn::UTurn
+        } else if cross < Fixed::ZERO - Fixed::from_permille(350) {
+            // Circulation à droite : la droite du sens de marche est (-y, x).
+            Turn::Left
+        } else if cross > Fixed::from_permille(350) {
+            Turn::Right
+        } else {
+            Turn::Straight
+        }
+    }
+
+    /// Coût du mouvement d'un tronçon au suivant (ms) ; `None` s'il est
+    /// interdit (règles 35 : tourner à gauche là où c'est interdit, demi-
+    /// tour ailleurs qu'au bout d'une impasse).
+    #[must_use]
+    pub fn movement_ms(&self, from: (SegmentId, bool), to: (SegmentId, bool)) -> Option<u64> {
+        if !self.turn_rules {
+            return Some(0);
+        }
+        let Some(end) = self.end_info(from.0, from.1) else { return Some(0) };
+        match self.turn(from, to) {
+            Turn::UTurn if from.0 == to.0 => (end.degree <= 1).then_some(0),
+            Turn::Left | Turn::UTurn if end.degree >= 3 => (!end.no_left).then_some(u64::from(end.left_ms)),
+            _ => Some(0),
+        }
+    }
+
     /// Recalcule l'attente à chaque entrée de carrefour, selon le régime et
     /// la saturation des segments (`load`, 0 à 1 et plus).
     pub fn refresh_waits(&mut self, now: Tick, load: impl Fn(SegmentId) -> Fixed) {
         let mut waits = vec![[0u32; 2]; self.segments.len()];
+        let mut ends = vec![[EndInfo::default(); 2]; self.segments.len()];
         let all_arms = self.arms();
+        let scaled = |(base, per): (u32, u32), x: Fixed| base + (Fixed::from_int(per as i32).mul(x.clamp01())).floor_to_int().max(0) as u32;
         for (index, arms) in all_arms.iter().enumerate() {
+            let node = NodeId::new(index as u32);
+            let dirs: Vec<Point> = arms.iter().map(|(id, at_a)| self.segment(*id).map_or(Point::default(), |s| Self::arm_dir(s, *at_a))).collect();
+            for ((id, at_a), dir) in arms.iter().zip(&dirs) {
+                if let Some(slot) = ends.get_mut(id.index()) {
+                    slot[usize::from(!*at_a)] = EndInfo { dir: *dir, degree: arms.len() as u16, left_ms: 0, no_left: false };
+                }
+            }
             if arms.len() < 3 {
                 continue;
             }
+            let setting = self.junction(node);
             let controls = self.entry_controls(NodeId::new(index as u32), arms, now);
             let loads: Vec<Fixed> = arms.iter().map(|(id, _)| load(*id).clamp01()).collect();
             let priority: Fixed = controls.iter().zip(&loads).filter(|(c, _)| **c == EntryControl::Priority).fold(Fixed::ZERO, |a, (_, l)| a + *l);
             let total: Fixed = loads.iter().fold(Fixed::ZERO, |a, l| a + *l);
             let all_stop = controls.iter().all(|c| *c == EntryControl::Stop);
             for (k, ((id, at_a), control)) in arms.iter().zip(&controls).enumerate() {
-                let scaled = |(base, per): (u32, u32), x: Fixed| base + (Fixed::from_int(per as i32).mul(x.clamp01())).floor_to_int().max(0) as u32;
                 let highway = self.free_merges && self.segment(*id).is_some_and(|s| s.spec.class == RoadClass::Highway);
-                let wait = match control {
-                    // Bretelles et autoroutes : insertion sans arrêt (règles 31).
-                    _ if highway => 0,
-                    EntryControl::Priority => WAIT_PRIORITY_MS,
-                    EntryControl::GiveWay => scaled(WAIT_GIVE_WAY_MS, priority),
-                    EntryControl::Stop if all_stop => scaled(WAIT_STOP_MS, total - loads[k]),
-                    EntryControl::Stop => scaled(WAIT_STOP_MS, priority),
-                    EntryControl::Lights => scaled(WAIT_LIGHTS_MS, loads[k]),
-                };
+                // Règles 35 : tourner à gauche, selon le trafic d'en face (le
+                // bras le plus opposé) ; sans voie de tourne, on bloque.
+                let mut blocking = 0;
+                if self.turn_rules && !highway {
+                    let lane = setting.turn_lanes && self.segment(*id).is_some_and(|s| Self::turn_lane_fits(s, *at_a));
+                    let facing = (0..arms.len())
+                        .filter(|j| *j != k)
+                        .min_by_key(|j| (dirs[k].x.mul(dirs[*j].x) + dirs[k].y.mul(dirs[*j].y), *j))
+                        .map_or(Fixed::ZERO, |j| loads[j]);
+                    if let Some(slot) = ends.get_mut(id.index()) {
+                        let end = &mut slot[usize::from(!*at_a)];
+                        end.left_ms = scaled(if lane { LEFT_LANE_MS } else { LEFT_MS }, facing);
+                        end.no_left = setting.no_left;
+                    }
+                    if !lane && !setting.no_left {
+                        blocking = scaled(BLOCKING_MS, loads[k]);
+                    }
+                }
+                let wait = blocking
+                    + match control {
+                        // Bretelles et autoroutes : insertion sans arrêt (règles 31).
+                        _ if highway => 0,
+                        EntryControl::Priority => WAIT_PRIORITY_MS,
+                        EntryControl::GiveWay => scaled(WAIT_GIVE_WAY_MS, priority),
+                        EntryControl::Stop if all_stop => scaled(WAIT_STOP_MS, total - loads[k]),
+                        EntryControl::Stop => scaled(WAIT_STOP_MS, priority),
+                        EntryControl::Lights => scaled(WAIT_LIGHTS_MS, loads[k]),
+                    };
                 if let Some(slot) = waits.get_mut(id.index()) {
                     slot[usize::from(!*at_a)] = wait;
                 }
             }
         }
         self.waits = waits;
+        self.ends = ends;
     }
 
     /// Attente en arrivant au bout du segment (`forward` : au bout `b`),
