@@ -654,10 +654,16 @@ pub struct World {
 ///     que Ctrl+Z défait, sauf si un bâtiment s'est construit depuis au bord
 ///     d'une route neuve. Une route peut changer de type sans être démolie ;
 ///     un quadrillage est un seul geste.
-pub const RULES: u32 = 28;
+/// 29. Hauteur voulue : une route se pose en viaduc, en tranchée ou en
+///     tunnel ; elle croise sans carrefour une route d'une autre hauteur
+///     (5 m d'écart) et, hors du sol, ne dessert pas les parcelles.
+pub const RULES: u32 = 29;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
+
+/// Premières règles où une route se pose à la hauteur voulue.
+pub const ELEVATION_RULES: u32 = 29;
 
 /// Premières règles où les bâtiments montent de niveau.
 pub const LEVEL_RULES: u32 = 27;
@@ -1450,17 +1456,22 @@ impl World {
                     self.events.push(SimEvent::BuildingsBulldozed { rect, removed });
                 }
                 Command::BuildRoad { from, to, spec } => {
-                    self.road_gesture(|w| w.build_road(from, to, Point::default(), Point::default(), spec));
+                    self.road_gesture(|w| w.build_road(from, to, Point::default(), Point::default(), spec, [Fixed::ZERO; 2]));
                 }
                 Command::BuildCurve { from, to, from_handle, to_handle, spec } => {
-                    self.road_gesture(|w| w.build_road(from, to, from_handle, to_handle, spec));
+                    self.road_gesture(|w| w.build_road(from, to, from_handle, to_handle, spec, [Fixed::ZERO; 2]));
+                }
+                Command::BuildRoadAt { from, to, from_handle, to_handle, spec, elevation } => {
+                    // Avant les règles 29, pas de hauteur voulue.
+                    let elevation = if self.rules >= ELEVATION_RULES { elevation } else { [Fixed::ZERO; 2] };
+                    self.road_gesture(|w| w.build_road(from, to, from_handle, to_handle, spec, elevation));
                 }
                 Command::BuildRoundabout { center, radius_m, spec } => {
                     self.road_gesture(|w| w.build_roundabout(center, radius_m, spec));
                 }
                 Command::BuildRoadGrid { lines, spec } => self.road_gesture(|w| {
                     for (from, to) in lines {
-                        w.build_road(from, to, Point::default(), Point::default(), spec);
+                        w.build_road(from, to, Point::default(), Point::default(), spec, [Fixed::ZERO; 2]);
                     }
                 }),
                 Command::ReplaceRoad { segment, spec } => self.replace_road(segment, spec),
@@ -3604,7 +3615,7 @@ impl World {
         self.events.push(SimEvent::RoadsOpened { count });
     }
 
-    fn build_road(&mut self, from: Point, to: Point, from_handle: Point, to_handle: Point, spec: RoadSpec) {
+    fn build_road(&mut self, from: Point, to: Point, from_handle: Point, to_handle: Point, spec: RoadSpec, elevation: [Fixed; 2]) {
         if !self.point_in_bounds(from) || !self.point_in_bounds(to) {
             self.events.push(SimEvent::CommandRejected { error: CommandError::OutOfBounds });
             return;
@@ -3614,7 +3625,10 @@ impl World {
             let curve = BezierCubic::from_handles(from, from_handle, to, to_handle);
             curve.sample_into(curve.suggested_steps().max(64), &mut samples);
         }
-        if self.service_in_the_way(&samples, spec.reach_m()) {
+        // Un tunnel passe sous les services.
+        let depth = Fixed::from_int(-crate::road::TUNNEL_DEPTH_M);
+        let tunnel = elevation.iter().all(|e| *e <= depth);
+        if !tunnel && self.service_in_the_way(&samples, spec.reach_m()) {
             self.events.push(SimEvent::CommandRejected { error: CommandError::Service(ServiceError::UnderRoad) });
             return;
         }
@@ -3623,8 +3637,8 @@ impl World {
             return;
         }
         let snap = self.config.road_snap_radius_m;
-        let (a, a_is_new) = self.node_on_network(from, snap, spec);
-        let (b, b_is_new) = self.node_on_network(to, snap, spec);
+        let (a, a_is_new) = self.node_on_network(from, snap, spec, elevation[0]);
+        let (b, b_is_new) = self.node_on_network(to, snap, spec, elevation[1]);
         // Une poignée n'est appliquée qu'à un nœud **créé** par cette commande :
         // toucher la poignée d'un carrefour existant déformerait les routes
         // voisines, ce qui est un geste d'édition distinct (itération 2, outil
@@ -3645,6 +3659,10 @@ impl World {
         // au lieu de la croiser).
         let (Some(na), Some(nb)) = (self.roads.node(a).copied(), self.roads.node(b).copied()) else { return };
         let curve = BezierCubic::from_handles(na.pos, from_handle, nb.pos, to_handle);
+        // Hauteur de la nouvelle route le long de son tracé : celle des
+        // nœuds (un nœud existant garde la sienne).
+        let level_at = |t: Fixed| na.elevation + (nb.elevation - na.elevation).mul(t);
+        let separation = Fixed::from_int(crate::road::GRADE_SEPARATION_M);
         // Croisements : chaque route croisée est coupée et la nouvelle route
         // passe par le nœud commun (vrai carrefour). Les autoroutes ne
         // croisent rien à niveau (ponts à venir).
@@ -3655,10 +3673,12 @@ impl World {
                 let mut ignore = vec![a, b];
                 ignore.extend(cuts.iter().map(|(_, n)| *n));
                 let pos = |n: NodeId, roads: &RoadNetwork| roads.node(n).map(|n| n.pos);
-                let next = self.roads.crossings(curve, &ignore).into_iter().find(|(seg, _, t_new)| {
+                let next = self.roads.crossings(curve, &ignore).into_iter().find(|(seg, t_seg, t_new)| {
                     let p = curve.eval(*t_new);
                     let highway = self.roads.segment(*seg).is_some_and(|s| s.spec.class == RoadClass::Highway);
-                    !highway && ignore.iter().all(|n| pos(*n, &self.roads).is_none_or(|q| q.distance(p) > attach))
+                    // Assez d'écart de hauteur : l'une passe au-dessus de l'autre.
+                    let apart = (self.roads.elevation_at(*seg, *t_seg) - level_at(*t_new)).abs() >= separation;
+                    !highway && !apart && ignore.iter().all(|n| pos(*n, &self.roads).is_none_or(|q| q.distance(p) > attach))
                 });
                 let Some((seg, t_seg, t_new)) = next else { break };
                 let p = curve.eval(t_new);
@@ -3741,7 +3761,7 @@ impl World {
     /// Nœud pour un bout de route : un nœud existant à portée, sinon un
     /// point sur une route existante (qui est coupée : carrefour en T),
     /// sinon un nouveau nœud. Renvoie aussi `true` si le nœud est neuf.
-    fn node_on_network(&mut self, point: Point, snap: Fixed, spec: RoadSpec) -> (NodeId, bool) {
+    fn node_on_network(&mut self, point: Point, snap: Fixed, spec: RoadSpec, elevation: Fixed) -> (NodeId, bool) {
         let (node, is_new) = self.node_at_or_create_near(point, Self::ATTACH_RADIUS_M.max(snap));
         if !is_new {
             return (node, false);
@@ -3749,14 +3769,19 @@ impl World {
         if spec.class != RoadClass::Highway {
             if let Some((seg, t, _)) = self.roads.nearest_on_road(point, Self::ATTACH_RADIUS_M.max(snap)) {
                 let highway = self.roads.segment(seg).is_some_and(|s| s.spec.class == RoadClass::Highway);
-                if !highway {
+                let apart = (self.roads.elevation_at(seg, t) - elevation).abs() >= Fixed::from_int(crate::road::GRADE_SEPARATION_M);
+                if !highway && !apart {
                     if let Ok(n) = self.roads.split_segment(seg, t) {
                         return (n, false);
                     }
                 }
             }
         }
-        (self.roads.add_node(point), true)
+        let node = self.roads.add_node(point);
+        if elevation != Fixed::ZERO {
+            self.roads.set_node_elevation(node, elevation);
+        }
+        (node, true)
     }
 
     /// Nœud existant (relié à une route) à portée de `radius`, sinon
@@ -6886,5 +6911,68 @@ mod tests {
         world.queue(Command::ReplaceRoad { segment: SegmentId::new(0), spec: crate::road::RoadSpec::AVENUE });
         assert!(world.tick().events.contains(&SimEvent::CommandRejected { error: CommandError::Road(RoadError::NotReplaceable) }));
         assert_eq!(world.roads.live_segments(), 1);
+    }
+
+    fn raised(from: (i32, i32), to: (i32, i32), elevation: [i32; 2]) -> Command {
+        Command::BuildRoadAt {
+            from: tile_point(from.0, from.1),
+            to: tile_point(to.0, to.1),
+            from_handle: Point::default(),
+            to_handle: Point::default(),
+            spec: crate::road::RoadSpec::TWO_WAY,
+            elevation: elevation.map(Fixed::from_int),
+        }
+    }
+
+    #[test]
+    fn a_raised_road_crosses_without_a_junction() {
+        let mut world = road_world();
+        world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(40, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(raised((20, 4), (20, 40), [8, 8]));
+        world.tick();
+        assert_eq!(world.roads.live_segments(), 2, "saut-de-mouton : pas de carrefour");
+        // Une rue au sol qui le croise aussi passe dessous ; une autre à
+        // 6 m s'y raccorde.
+        world.queue(raised((30, 4), (30, 40), [6, 6]));
+        world.tick();
+        assert_eq!(world.roads.live_segments(), 3);
+        world.queue(raised((10, 30), (40, 30), [6, 6]));
+        world.tick();
+        assert_eq!(world.roads.live_segments(), 3 + 2 + 2 + 1, "carrefour avec la rue à 6 m, pas avec celle à 8 m");
+        // Un bout posé au milieu d'un viaduc depuis le sol : pas de T.
+        world.queue(Command::BuildRoad { from: tile_point(5, 12), to: tile_point(20, 12), spec: crate::road::RoadSpec::TWO_WAY });
+        world.tick();
+        assert_eq!(world.roads.live_segments(), 9, "le viaduc n'est pas coupé");
+    }
+
+    #[test]
+    fn viaducts_serve_no_lots() {
+        let mut world = road_world();
+        world.queue(raised((2, 20), (40, 20), [8, 8]));
+        world.queue(Command::ZoneRect { rect: Rect::new(2, 17, 40, 23), zone: ZoneType::Residential });
+        world.tick();
+        world.tick();
+        let id = SegmentId::new(0);
+        let seg = *world.roads.segment(id).unwrap();
+        assert!(!world.roads.at_grade(&seg) && !world.roads.serves_lots(&seg));
+        assert!(world.lots.iter().all(|l| l.segment != id), "pas de parcelle le long du viaduc");
+        // Le même au sol en a.
+        let mut ground = road_world();
+        ground.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(40, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        ground.queue(Command::ZoneRect { rect: Rect::new(2, 17, 40, 23), zone: ZoneType::Residential });
+        ground.tick();
+        ground.tick();
+        assert!(ground.lots.iter().any(|l| l.segment == id));
+    }
+
+    #[test]
+    fn heights_wait_for_their_rules() {
+        let mut world = road_world();
+        world.set_rules(ELEVATION_RULES - 1);
+        world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(40, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(raised((20, 4), (20, 40), [8, 8]));
+        world.tick();
+        assert_eq!(world.roads.live_segments(), 4, "au sol : un carrefour");
+        assert!(world.roads.nodes().all(|(_, n)| n.elevation == Fixed::ZERO));
     }
 }

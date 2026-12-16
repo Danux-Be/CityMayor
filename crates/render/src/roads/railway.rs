@@ -217,7 +217,7 @@ fn net_tracks(world: &World, rails: &RailNetwork, metro: bool) -> Vec<Track> {
             let above: Vec<(f32, f32)> =
                 if seg.elevated { plan.iter().zip(&arc).map(|(p, s)| (*s, ground(*p) + LIFT_M + VIADUCT_HEIGHT_M)).collect() } else { Vec::new() };
             let ends = [Some(node_height(seg.a)), Some(node_height(seg.b))];
-            profile_pinned(world, &plan, RoadSpec::HIGHWAY, LIFT_M, &above, ends)
+            profile_pinned(world, &plan, RoadSpec::HIGHWAY, LIFT_M, &above, ends, [0.0, 0.0])
         };
         let bed = Path::new(&points);
         // Passages à niveau : abscisse et demi-largeur de la route.

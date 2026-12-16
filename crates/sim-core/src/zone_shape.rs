@@ -230,7 +230,7 @@ impl World {
         let (mut attached, mut filled) = (false, Vec::new());
         let mut line = Vec::new();
         for (id, seg) in self.roads().segments() {
-            if !seg.spec.class.serves_lots() || self.roads().is_ring_segment(id) {
+            if !self.roads().serves_lots(seg) || self.roads().is_ring_segment(id) {
                 continue;
             }
             let reach = seg.spec.reach_m();

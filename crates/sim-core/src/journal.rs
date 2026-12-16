@@ -176,6 +176,18 @@ pub fn encode(command: &Command) -> String {
             &[&point_fields(*from)[..], &point_fields(*to)[..], &point_fields(*from_handle)[..], &point_fields(*to_handle)[..], &spec_fields(*spec)[..]]
                 .concat(),
         ),
+        Command::BuildRoadAt { from, to, from_handle, to_handle, spec, elevation } => join(
+            "road-at",
+            &[
+                &point_fields(*from)[..],
+                &point_fields(*to)[..],
+                &point_fields(*from_handle)[..],
+                &point_fields(*to_handle)[..],
+                &spec_fields(*spec)[..],
+                &[elevation[0].raw(), elevation[1].raw()],
+            ]
+            .concat(),
+        ),
         Command::BuildRoundabout { center, radius_m, spec } => {
             join("roundabout", &[&point_fields(*center)[..], &[radius_m.raw()], &spec_fields(*spec)[..]].concat())
         }
@@ -300,6 +312,17 @@ pub fn decode(text: &str) -> Result<Command, String> {
         "curve" => {
             need(12)?;
             Command::BuildCurve { from: point(&f[0..2]), to: point(&f[2..4]), from_handle: point(&f[4..6]), to_handle: point(&f[6..8]), spec: spec(&f[8..12])? }
+        }
+        "road-at" => {
+            need(14)?;
+            Command::BuildRoadAt {
+                from: point(&f[0..2]),
+                to: point(&f[2..4]),
+                from_handle: point(&f[4..6]),
+                to_handle: point(&f[6..8]),
+                spec: spec(&f[8..12])?,
+                elevation: [Fixed::from_raw(f[12]), Fixed::from_raw(f[13])],
+            }
         }
         "roundabout" => {
             need(7)?;
@@ -517,6 +540,14 @@ mod tests {
             Command::BuildRoundabout { center: p(65_536 * 100, 65_536 * 200), radius_m: Fixed::from_int(20), spec: RoadSpec::ONE_WAY },
             Command::BulldozeRoad { segment: SegmentId::new(42) },
             Command::ReplaceRoad { segment: SegmentId::new(7), spec: RoadSpec::AVENUE },
+            Command::BuildRoadAt {
+                from: p(1, 2),
+                to: p(3, 4),
+                from_handle: p(5, 6),
+                to_handle: p(7, 8),
+                spec: RoadSpec::TWO_WAY,
+                elevation: [Fixed::from_int(-10), Fixed::from_ratio(15, 2)],
+            },
             Command::BuildRoadGrid { lines: vec![(p(1, 2), p(3, 4)), (p(-5, 6), p(7, 65_536))], spec: RoadSpec::TWO_WAY },
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
