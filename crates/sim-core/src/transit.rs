@@ -562,7 +562,7 @@ fn part_ms(network: &RoadNetwork, segment: SegmentId, meters: Fixed, tram: bool)
     let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
     // Le stationnement freine le bus, sauf sur sa voie (règles 33).
     let bus_lane = network.profile_effects() && seg.spec.features.has(crate::road::RoadFeatures::BUS);
-    let road_kph = if tram || bus_lane { seg.spec.speed_kph.max(1) } else { crate::traffic::car_kph(network, seg.spec) };
+    let road_kph = if tram || bus_lane { seg.spec.speed_kph.max(1) } else { crate::traffic::car_kph(network, segment, seg.spec) };
     let kph = u64::from(road_kph).min(if tram { TRAM_KPH } else { BUS_KPH });
     // t (ms) = 3,6 × longueur (mm) / vitesse (km/h).
     let millimeters = (meters.raw().max(0) as u64 * 1000) >> FRAC_BITS;

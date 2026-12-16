@@ -643,6 +643,11 @@ pub struct RoadNetwork {
     /// Ce que l'itinéraire doit savoir de chaque bout de segment, refait
     /// avec les attentes : voir [`EndInfo`].
     ends: Vec<[EndInfo; 2]>,
+    /// Usure des routes (règles 37).
+    wear_rules: bool,
+    /// Usure de chaque segment, en millionièmes (`wear::FULL_PPM` : hors
+    /// d'usage), par indice de segment.
+    wear: Vec<u32>,
 }
 
 /// Un bout de segment, vu de son nœud (règles 35).
@@ -938,6 +943,58 @@ impl RoadNetwork {
     /// règles).
     pub fn set_turn_rules(&mut self, on: bool) {
         self.turn_rules = on;
+    }
+
+    /// Les routes s'usent-elles (règles 37) ?
+    #[must_use]
+    pub const fn wear_rules(&self) -> bool {
+        self.wear_rules
+    }
+
+    pub fn set_wear_rules(&mut self, on: bool) {
+        self.wear_rules = on;
+    }
+
+    /// Usure d'un segment (millionièmes ; 0 avant les règles 37).
+    #[must_use]
+    pub fn wear_ppm(&self, segment: SegmentId) -> u32 {
+        if self.wear_rules { self.wear.get(segment.index()).copied().unwrap_or(0) } else { 0 }
+    }
+
+    pub fn set_wear_ppm(&mut self, segment: SegmentId, ppm: u32) {
+        let i = segment.index();
+        if self.wear.len() <= i {
+            self.wear.resize(i + 1, 0);
+        }
+        self.wear[i] = ppm.min(crate::wear::FULL_PPM);
+    }
+
+    /// Ralentissement (%) d'une chaussée usée : nul jusqu'à mi-usure, puis
+    /// jusqu'à [`crate::wear::MAX_SLOWDOWN_PERCENT`] hors d'usage.
+    #[must_use]
+    pub fn wear_slowdown_percent(&self, segment: SegmentId) -> u32 {
+        let half = crate::wear::FULL_PPM / 2;
+        let over = self.wear_ppm(segment).saturating_sub(half);
+        (u64::from(over) * u64::from(crate::wear::MAX_SLOWDOWN_PERCENT) / u64::from(half)) as u32
+    }
+
+    /// Stade d'usure visible : 0 (bon), 1 (fissuré), 2 (abîmé).
+    #[must_use]
+    pub fn wear_stage(&self, segment: SegmentId) -> u8 {
+        match self.wear_ppm(segment) {
+            p if p >= crate::wear::DAMAGED_PPM => 2,
+            p if p >= crate::wear::CRACKED_PPM => 1,
+            _ => 0,
+        }
+    }
+
+    /// Empreinte des stades d'usure (le rendu se refait quand elle change).
+    #[must_use]
+    pub fn wear_key(&self) -> u64 {
+        self.segments().fold(0u64, |h, (id, _)| {
+            let stage = self.wear_stage(id);
+            if stage == 0 { h } else { h ^ (u64::from(id.raw()).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(stage)).rotate_left(u32::from(stage) * 7) }
+        })
     }
 
     /// Voies qui arrivent au nœud par ce bout du segment.

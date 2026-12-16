@@ -1713,6 +1713,7 @@ pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Op
     // Le sol terrassé (même calcul que le maillage du sol) : les talus de
     // la voirie descendent jusqu'à lui.
     let carve = crate::nature::RoadCarve::new(strips);
+    let per_segment = strips;
     let merged = merge_continuations(strips);
     let strips = merged.as_slice();
     let mut mesh = UrbanMesh::default();
@@ -1924,7 +1925,88 @@ pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Op
     for cul in cul_de_sacs(strips) {
         draw_cul_de_sac(world, &carve, &mut mesh, &cul);
     }
+    // Chaussées usées (règles 37) : fissures, rapiéçages.
+    wear_decals(world, per_segment, &mut mesh);
     RoadNetworkMesh { mesh, strips: merged, caps, inner_sides, walks, benches }
+}
+
+// ------------------------------------------------------------------ usure
+
+/// Segment d'un ruban (ses deux nœuds en désignent un seul).
+fn strip_segment(world: &World, strip: &RoadStrip) -> Option<sim_core::SegmentId> {
+    let roads = world.roads();
+    roads.neighbors(sim_core::NodeId::new(strip.nodes[0])).iter().map(|e| e.segment).find(|id| {
+        roads.segment(*id).is_some_and(|s| {
+            let ends = [s.a.raw(), s.b.raw()];
+            ends.contains(&strip.nodes[0]) && ends.contains(&strip.nodes[1])
+        })
+    })
+}
+
+/// Fissures et rapiéçages sur les chaussées usées (règles 37) : d'autant
+/// plus nombreux que l'usure est avancée, placés par un tirage propre à
+/// chaque segment (la même route se dessine toujours pareil).
+fn wear_decals(world: &World, strips: &[RoadStrip], mesh: &mut UrbanMesh) {
+    if !world.roads().wear_rules() {
+        return;
+    }
+    for strip in strips {
+        if strip.progress < 1.0 || strip.points.len() < 2 || strip.ring_center.is_some() {
+            continue;
+        }
+        let Some(id) = strip_segment(world, strip) else { continue };
+        let stage = world.roads().wear_stage(id);
+        if stage == 0 {
+            continue;
+        }
+        let profile = Profile::of(strip.spec);
+        if profile.surface != Layer::Asphalt {
+            continue;
+        }
+        let path = Path::new(&strip.points);
+        let length = path.length();
+        let ch = profile.carriage_half() - 0.4;
+        if length < 8.0 || ch < 0.5 {
+            continue;
+        }
+        let mut seed = u64::from(id.raw()).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let lift = |p: [f32; 3], dy: f32| [p[0], p[1] + dy, p[2]];
+        let quad = |mesh: &mut UrbanMesh, corners: [(f32, f32); 4], dy: f32, tint: [f32; 3]| {
+            let pts = corners.map(|(s, o)| lift(offset_point(&path, s.clamp(0.0, length), o), dy));
+            mesh.surface(&pts, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Asphalt, tint, UP);
+        };
+        // Rapiéçages (chaussée abîmée) : rectangles d'enrobé plus sombre.
+        if stage >= 2 {
+            for _ in 0..(length / 14.0) as usize {
+                let (s0, o0) = (3.0 + next() * (length - 8.0), -ch + next() * (2.0 * ch - 1.0));
+                let (ls, lo) = (1.2 + next() * 1.8, 0.7 + next() * 0.9);
+                let o1 = (o0 + lo).min(ch);
+                quad(mesh, [(s0, o0), (s0 + ls, o0), (s0 + ls, o1), (s0, o1)], PAINT_LIFT_M * 0.3, [0.5, 0.5, 0.53]);
+            }
+        }
+        // Fissures : lignes brisées, surtout dans le sens de la route.
+        let per = if stage >= 2 { 5.0 } else { 11.0 };
+        for _ in 0..(length / per) as usize {
+            let mut at = (2.0 + next() * (length - 4.0), -ch + next() * 2.0 * ch);
+            for _ in 0..(3 + (next() * 3.0) as usize) {
+                let step = (0.5 + next() * 0.8, (next() - 0.5) * 0.9);
+                let to = (at.0 + step.0, (at.1 + step.1).clamp(-ch, ch));
+                let (ds, d_o) = (to.0 - at.0, to.1 - at.1);
+                let l = (ds * ds + d_o * d_o).sqrt().max(1e-3);
+                let w = 0.025 + next() * 0.02;
+                let n = (-d_o / l * w, ds / l * w);
+                let corners = [(at.0 - n.0, at.1 - n.1), (to.0 - n.0, to.1 - n.1), (to.0 + n.0, to.1 + n.1), (at.0 + n.0, at.1 + n.1)];
+                quad(mesh, corners, PAINT_LIFT_M * 0.6, [0.16, 0.16, 0.17]);
+                at = to;
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ carrefours

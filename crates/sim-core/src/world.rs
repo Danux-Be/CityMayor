@@ -557,6 +557,8 @@ pub struct World {
     garbage: crate::garbage::Garbage,
     health: crate::health::Health,
     police: crate::police::Police,
+    /// Usure des routes et dépôts d'entretien (règles 37).
+    road_wear: crate::wear::RoadWear,
     fire: crate::fire::Fire,
     education: crate::education::Education,
     /// Paliers (règles [`PROGRESSION_RULES`] et plus, si activés).
@@ -695,7 +697,10 @@ pub struct World {
 ///     (triplé en pont, quadruplé en tunnel), l'annulation la rend, et
 ///     l'entretien du mois se compte au mètre (1 % du prix) au lieu d'un
 ///     forfait par segment.
-pub const RULES: u32 = 36;
+/// 37. Usure des routes : chaque segment s'use avec l'âge et le trafic,
+///     ralentit à partir de mi-usure ; les dépôts d'entretien des routes
+///     réparent les plus usés à leur portée.
+pub const RULES: u32 = 37;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -713,6 +718,9 @@ pub const FREE_MERGE_RULES: u32 = 31;
 /// Premières règles où une route porte des éléments de profil en travers
 /// (`RoadFeatures`).
 pub const PROFILE_RULES: u32 = 32;
+
+/// Premières règles où les routes s'usent.
+pub const WEAR_RULES: u32 = 37;
 
 /// Premières règles où les routes se paient au mètre.
 pub const ROAD_PRICE_RULES: u32 = 36;
@@ -891,6 +899,7 @@ impl World {
                 roads.set_profile_effects(RULES >= PROFILE_EFFECT_RULES);
                 roads.set_junction_controls(RULES >= JUNCTION_RULES);
                 roads.set_turn_rules(RULES >= TURN_RULES);
+                roads.set_wear_rules(RULES >= WEAR_RULES);
                 roads
             },
             road_access,
@@ -922,6 +931,7 @@ impl World {
             garbage: crate::garbage::Garbage::default(),
             health: crate::health::Health::default(),
             police: crate::police::Police::default(),
+            road_wear: crate::wear::RoadWear::default(),
             fire: crate::fire::Fire::default(),
             education: crate::education::Education::default(),
             progression: crate::progression::Progression::default(),
@@ -1162,6 +1172,36 @@ impl World {
         change.segments.iter().map(|c| value(&c.after) - value(&c.before)).sum::<i64>().max(0)
     }
 
+    /// Usure des segments qu'un geste a créés ou refaits (règles 37) : une
+    /// route neuve ou d'un autre type est à neuf ; un morceau d'une route
+    /// coupée garde l'usure de la route d'où il vient (même type, un bout
+    /// commun).
+    fn carry_wear(&mut self, change: &crate::road::RoadChange) {
+        if !self.roads.wear_rules() {
+            return;
+        }
+        let removed: Vec<(crate::road::RoadSegment, u32)> = change
+            .segments
+            .iter()
+            .filter(|c| c.after.is_none())
+            .filter_map(|c| c.before.map(|s| (s, self.roads.wear_ppm(SegmentId::new(c.index)))))
+            .collect();
+        for c in &change.segments {
+            let Some(after) = &c.after else { continue };
+            let wear = match &c.before {
+                Some(before) if before.spec == after.spec => continue,
+                Some(_) => 0,
+                None => removed
+                    .iter()
+                    .filter(|(s, _)| s.spec == after.spec && [s.a, s.b].iter().any(|n| *n == after.a || *n == after.b))
+                    .map(|(_, w)| *w)
+                    .max()
+                    .unwrap_or(0),
+            };
+            self.roads.set_wear_ppm(SegmentId::new(c.index), wear);
+        }
+    }
+
     /// Entretien des routes du mois au mètre (règles 36).
     fn road_upkeep_cents(&self) -> i64 {
         if !self.road_prices_on() {
@@ -1182,7 +1222,13 @@ impl World {
         let police_upkeep: i64 = if self.rules >= POLICE_RULES { self.services.iter().map(|s| s.kind.police_upkeep_cents()).sum() } else { 0 };
         let fire_upkeep: i64 = if self.rules >= FIRE_RULES { self.services.iter().map(|s| s.kind.fire_upkeep_cents()).sum() } else { 0 };
         let education_upkeep: i64 = if self.rules >= EDUCATION_RULES { self.services.iter().map(|s| s.kind.education_upkeep_cents()).sum() } else { 0 };
-        let service_upkeep_cents = power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep + fire_upkeep + education_upkeep;
+        let depot_upkeep: i64 = if self.wear_on() {
+            self.services.iter().filter(|s| s.kind == crate::service::ServiceKind::RoadMaintenance).count() as i64 * crate::wear::DEPOT_UPKEEP_CENTS
+        } else {
+            0
+        };
+        let service_upkeep_cents =
+            power_upkeep + water_upkeep + line_upkeep + garbage_upkeep + health_upkeep + police_upkeep + fire_upkeep + education_upkeep + depot_upkeep;
         let (transit_fares_cents, transit_upkeep_cents) = if self.transit_on() { self.transit_month_cents() } else { (0, 0) };
         let (taxi_fares_cents, coach_fares_cents, taxi_upkeep_cents) = if self.taxis_on() { self.taxi_month_cents() } else { (0, 0, 0) };
         let (train_fares_cents, rail_upkeep_cents) = if self.rails_on() { self.rail_month_cents() } else { (0, 0) };
@@ -1376,6 +1422,7 @@ impl World {
         self.roads.set_profile_effects(self.rules >= PROFILE_EFFECT_RULES);
         self.roads.set_junction_controls(self.rules >= JUNCTION_RULES);
         self.roads.set_turn_rules(self.rules >= TURN_RULES);
+        self.roads.set_wear_rules(self.rules >= WEAR_RULES);
     }
 
     /// Commandes reçues depuis la création du monde, avec leur tick.
@@ -1503,6 +1550,7 @@ impl World {
             self.road_marks = self.roads.feature_tiles(self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             self.refresh_waits();
         }
+        self.step_road_wear();
 
         // Incendies d'abord : un bâtiment détruit ne compte plus nulle part.
         self.step_fire();
@@ -2236,6 +2284,48 @@ impl World {
             by_index[id.index()] = l;
         }
         self.roads.refresh_waits(self.tick, |id| by_index.get(id.index()).copied().unwrap_or(Fixed::ZERO));
+    }
+
+    /// Usure des routes et réparations des dépôts (règles 37).
+    fn step_road_wear(&mut self) {
+        if !self.roads.wear_rules() || !crate::wear::RoadWear::due(self.tick) {
+            return;
+        }
+        let depots: Vec<crate::wear::Depot> = self
+            .services
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| s.kind == crate::service::ServiceKind::RoadMaintenance && (!self.power_on() || self.power.service_powered(*i)))
+            .map(|(_, s)| crate::wear::Depot { id: s.id, front: s.plot.front })
+            .collect();
+        let (traffic, roads) = (&self.traffic, &self.roads);
+        let mut by_index = Vec::new();
+        for (id, _) in roads.segments() {
+            if by_index.len() <= id.index() {
+                by_index.resize(id.index() + 1, Fixed::ZERO);
+            }
+            by_index[id.index()] = traffic.saturation(roads, id);
+        }
+        self.road_wear.update(&mut self.roads, |id| by_index.get(id.index()).copied().unwrap_or(Fixed::ZERO), &depots, self.config.ticks_per_day);
+    }
+
+    /// Fixe l'usure d'un segment : cartes de test et de démonstration
+    /// seulement (une partie l'obtient par le trafic).
+    #[doc(hidden)]
+    pub fn set_road_wear(&mut self, segment: SegmentId, ppm: u32) {
+        self.roads.set_wear_ppm(segment, ppm);
+    }
+
+    /// Usure des routes et réparations (règles 37).
+    #[must_use]
+    pub const fn road_wear(&self) -> &crate::wear::RoadWear {
+        &self.road_wear
+    }
+
+    /// Les routes s'usent-elles (règles 37) ?
+    #[must_use]
+    pub const fn wear_on(&self) -> bool {
+        self.rules >= WEAR_RULES
     }
 
     /// Règle le carrefour le plus proche (règles 34).
@@ -3717,6 +3807,9 @@ impl World {
                 return;
             }
             self.treasury.pay_works(cost_cents);
+            if let Change::Roads(road_edit) = &edit {
+                self.carry_wear(&road_edit.change);
+            }
             self.history.push(Edit { changes: vec![edit], cost_cents });
         }
     }
@@ -7236,6 +7329,42 @@ mod tests {
         // Loin de tout carrefour : refusé.
         world.queue(Command::SetJunction { at: tile_point(5, 30), setting: crate::road::JunctionSetting { mode: JunctionMode::Lights, ..Default::default() } });
         assert!(world.tick().events.iter().any(|e| matches!(e, SimEvent::CommandRejected { .. })));
+    }
+
+    #[test]
+    fn roads_wear_from_rules_37_and_cut_pieces_keep_their_wear() {
+        use crate::road::RoadSpec;
+        let town = |rules: u32| {
+            let mut world = World::new(config(), 1, Terrain::flat(64, 64));
+            world.set_rules(rules);
+            world.queue(Command::BuildRoad { from: tile_point(2, 30), to: tile_point(60, 30), spec: RoadSpec::TWO_WAY });
+            for _ in 0..crate::wear::ROUND_TICKS {
+                world.tick();
+            }
+            world
+        };
+        let street = |w: &World| w.roads().segments().map(|(id, _)| id).next().expect("la rue");
+        let old = town(WEAR_RULES - 1);
+        assert_eq!(old.roads().wear_ppm(street(&old)), 0);
+        let mut world = town(WEAR_RULES);
+        let id = street(&world);
+        assert!(world.roads().wear_ppm(id) > 0, "l'âge use la rue");
+        // Une rue usée, coupée par une autre : ses morceaux gardent l'usure ;
+        // la rue neuve est à neuf.
+        world.roads.set_wear_ppm(id, 700_000);
+        world.queue(Command::BuildRoad { from: tile_point(30, 10), to: tile_point(30, 50), spec: RoadSpec::AVENUE });
+        world.tick();
+        let wear_of =
+            |w: &World, spec: RoadSpec| w.roads().segments().filter(|(_, s)| s.spec == spec).map(|(id, _)| w.roads().wear_ppm(id)).collect::<Vec<_>>();
+        let pieces = wear_of(&world, RoadSpec::TWO_WAY);
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces.iter().all(|w| *w >= 700_000), "{pieces:?}");
+        assert!(wear_of(&world, RoadSpec::AVENUE).iter().all(|w| *w < 1_000), "avenue neuve");
+        // Remplacée par un autre type : refaite à neuf.
+        let piece = world.roads().segments().find(|(_, s)| s.spec == RoadSpec::TWO_WAY).map(|(id, _)| id).expect("morceau");
+        world.queue(Command::ReplaceRoad { segment: piece, spec: RoadSpec::STREET_TREES });
+        world.tick();
+        assert!(world.roads().wear_ppm(piece) < 1_000);
     }
 
     #[test]

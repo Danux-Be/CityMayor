@@ -706,6 +706,14 @@ impl City {
         let works = works.wrapping_add(crate::lift::routes_key(world).rotate_left(7));
         // Réglages de carrefour (règles 34) : panneaux, feux, passages.
         let works = works.wrapping_add(world.roads().junctions_key().rotate_left(11));
+        // Stades d'usure (règles 37) : fissures et rapiéçages.
+        let works = works.wrapping_add(
+            {
+                let k = world.roads().wear_key();
+                (k ^ (k >> 32)) as u32
+            }
+            .rotate_left(23),
+        );
         let signature = (world.roads().live_segments(), works);
         let network_changed = signature.0 != self.road_signature.0 || self.chunks.is_empty();
         if signature != self.road_signature || self.chunks.is_empty() || terrain_rect.is_some() {

@@ -614,7 +614,7 @@ pub(crate) fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
     // Sur une autoroute (règles 31), on s'insère ou on sort par une voie
     // d'accélération ou de décélération : pas d'arrêt.
     let penalty = if network.free_merges() && seg.spec.class == RoadClass::Highway { 0 } else { JUNCTION_PENALTY_MS };
-    millimeters * 36 / (10 * u64::from(car_kph(network, seg.spec))) + penalty
+    millimeters * 36 / (10 * u64::from(car_kph(network, segment, seg.spec))) + penalty
 }
 
 /// [`route_between`] à partir des règles 35 : la recherche suit les
@@ -711,15 +711,18 @@ pub(crate) fn leg_ms(network: &RoadNetwork, segment: SegmentId, forward: bool) -
     }
     let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
     let millimeters = (seg.length_m.raw().max(0) as u64 * 1000) >> crate::fixed::FRAC_BITS;
-    millimeters * 36 / (10 * u64::from(car_kph(network, seg.spec))) + u64::from(network.wait_ms(segment, forward))
+    millimeters * 36 / (10 * u64::from(car_kph(network, segment, seg.spec))) + u64::from(network.wait_ms(segment, forward))
 }
 
 /// Vitesse des voitures sur un type de route (km/h) : le stationnement
 /// la freine de 10 km/h (règles 33).
 #[must_use]
-pub fn car_kph(network: &RoadNetwork, spec: crate::road::RoadSpec) -> u16 {
+pub fn car_kph(network: &RoadNetwork, segment: SegmentId, spec: crate::road::RoadSpec) -> u16 {
     let kph = spec.speed_kph.max(1);
-    if network.profile_effects() && spec.features.has(crate::road::RoadFeatures::PARKING) { kph.saturating_sub(10).max(20) } else { kph }
+    let kph = if network.profile_effects() && spec.features.has(crate::road::RoadFeatures::PARKING) { kph.saturating_sub(10).max(20) } else { kph };
+    // Chaussée usée (règles 37) : plus lente à partir de mi-usure.
+    let slow = network.wear_slowdown_percent(segment);
+    if slow == 0 { kph } else { ((u32::from(kph) * (100 - slow.min(90)) / 100) as u16).max(5) }
 }
 
 /// Itinéraire d'un logement à un lieu de travail : on quitte la parcelle

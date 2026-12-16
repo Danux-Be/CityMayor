@@ -2854,21 +2854,29 @@ fn panel_content(kind: PanelKind, tools: &Tools, world: &World, texts: &Texts) -
                 } else {
                     texts.format("road-under-construction", &[("percent", Arg::from((seg.construction_progress(now).to_f32() * 100.0).round()))])
                 };
-                Some((
-                    text::road_type(texts, seg.spec),
-                    vec![
-                        (texts.text("info-status"), status),
-                        (texts.text("info-length"), texts.format("unit-meters", &[("value", Arg::from(seg.length_m.to_f32().round()))])),
-                        (texts.text("info-speed"), texts.format("road-speed-limit", &[("speed", Arg::from(seg.spec.speed_kph))])),
-                        (
-                            texts.text("info-lanes"),
-                            texts.format(
-                                "info-lanes-value",
-                                &[("forward", Arg::from(seg.spec.forward_lanes)), ("backward", Arg::from(seg.spec.backward_lanes))],
-                            ),
-                        ),
-                    ],
-                ))
+                let mut rows = vec![
+                    (texts.text("info-status"), status),
+                    (texts.text("info-length"), texts.format("unit-meters", &[("value", Arg::from(seg.length_m.to_f32().round()))])),
+                    (texts.text("info-speed"), texts.format("road-speed-limit", &[("speed", Arg::from(seg.spec.speed_kph))])),
+                    (
+                        texts.text("info-lanes"),
+                        texts.format("info-lanes-value", &[("forward", Arg::from(seg.spec.forward_lanes)), ("backward", Arg::from(seg.spec.backward_lanes))]),
+                    ),
+                ];
+                // Règles 37 : état de la chaussée, et ce qu'il coûte en vitesse.
+                if world.roads().wear_rules() {
+                    let roads = world.roads();
+                    let percent = (u64::from(roads.wear_ppm(segment)) * 100 / u64::from(sim_core::wear::FULL_PPM)) as u32;
+                    let key = ["road-condition-good", "road-condition-cracked", "road-condition-damaged"][usize::from(roads.wear_stage(segment))];
+                    let slow = roads.wear_slowdown_percent(segment);
+                    let mut value = texts.format(key, &[("percent", Arg::from(percent))]);
+                    if slow > 0 {
+                        value.push_str(" · ");
+                        value.push_str(&texts.format("road-condition-slow", &[("percent", Arg::from(slow))]));
+                    }
+                    rows.push((texts.text("info-condition"), value));
+                }
+                Some((text::road_type(texts, seg.spec), rows))
             }
         },
     }
