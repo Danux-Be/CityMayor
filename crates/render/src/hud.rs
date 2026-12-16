@@ -841,6 +841,7 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::RoadMode(RoadMode::Continuous) => "continuous",
         Action::RoadMode(RoadMode::Grid) => "road_grid",
         Action::RoadMode(RoadMode::Parallel) => "parallel",
+        Action::RoadMode(RoadMode::Replace) => "replace",
         Action::Spacing(_) => "snap_length",
         Action::Snap(kind) => kind.icon(),
         Action::Roundabout(i) => {
@@ -1352,6 +1353,7 @@ fn setup_hud(
         for (i, (key, _)) in RoadSpec::CATALOGUE.iter().enumerate() {
             spawn_button(p, &hud_font, t(key), Action::Road(i), 0.0);
         }
+        spawn_button(p, &hud_font, t("terrain-undo"), Action::Undo, 0.0);
     });
     sub(&mut commands, Category::Roundabout, &|p| {
         for (i, key) in ["tool-roundabout-small", "tool-roundabout-medium", "tool-roundabout-large"].iter().enumerate() {
@@ -5232,6 +5234,15 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
             Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Continuous },
             vec![(true, true, p(100.0, 0.0)), (false, false, p(170.0, -60.0))],
         ),
+        // Remplacement : la rue passe à sens unique, puis Ctrl+Z la rend
+        // (une avenue mordrait sur le parc d'en face : refusée).
+        ("29-remplacement-fantome", Tool::Road { spec: RoadSpec::ONE_WAY, mode: RoadMode::Replace }, vec![(false, false, p(-40.0, 2.0))]),
+        (
+            "30-remplacement-pose",
+            Tool::Road { spec: RoadSpec::ONE_WAY, mode: RoadMode::Replace },
+            vec![(true, true, p(-40.0, 2.0)), (false, false, p(0.0, 170.0))],
+        ),
+        ("31-remplacement-annule", Tool::Road { spec: RoadSpec::ONE_WAY, mode: RoadMode::Replace }, vec![(false, false, p(0.0, 170.0))]),
     ]
 }
 
@@ -5260,6 +5271,9 @@ fn tool_test(
             if name == "25-route-accroches" || name == "28-continu-fantome" {
                 // De près : l'arc de l'angle et les tirets se lisent.
                 camera.look_at(Vec3::new(TEST_X + 100.0, 0.0, TEST_Z + 15.0), 0.35, 0.95, 130.0);
+            } else if name.contains("remplacement") {
+                // Presque d'aplomb : la rue se voit entre ses maisons.
+                camera.look_at(Vec3::new(TEST_X - 40.0, 0.0, TEST_Z + 10.0), 0.35, 1.3, 120.0);
             } else {
                 camera.look_at(Vec3::new(TEST_X, 0.0, TEST_Z + 30.0), 0.35, 0.85, 300.0);
             }
@@ -5272,7 +5286,7 @@ fn tool_test(
             Tool::Terrain { .. } => Some(Category::Terrain),
             Tool::Paint { .. } => Some(Category::Paint),
             Tool::Zone { .. } => Some(Category::Zoning),
-            Tool::Road { .. } if name.starts_with("25") || name.starts_with("26") || name.starts_with("27") || name.starts_with("28") => Some(Category::Roads),
+            Tool::Road { .. } if name.split('-').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 25) => Some(Category::Roads),
             Tool::Service(kind) => {
                 tools.service_group = kind.group();
                 Some(Category::Services)
@@ -5283,6 +5297,9 @@ fn tool_test(
             for _ in 0..8 {
                 sim.world.queue(Command::Undo);
             }
+        }
+        if name == "31-remplacement-annule" {
+            sim.world.queue(Command::Undo);
         }
         let panels = tool_test_panels(test.step);
         tools.budget_open = panels.budget;

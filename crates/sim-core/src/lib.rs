@@ -106,7 +106,7 @@ pub use demand::{Demand, DemandParams};
 pub use economy::{BudgetBreakdown, BudgetParams, BudgetReport, MAX_TAX_PERCENT, NEUTRAL_TAX_PERCENT, Treasury};
 pub use fixed::Fixed;
 pub use grid::Grid;
-pub use history::{Change, Edit, HeightChange, History};
+pub use history::{Change, Edit, HeightChange, History, RoadEdit};
 pub use ids::{BuildingId, NodeId, SegmentId, TileId};
 pub use journal::{SAVE_VERSION, SaveGame};
 pub use land_value::{LandValueLayer, LandValueParams};
@@ -119,7 +119,7 @@ pub use power::PowerGrid;
 pub use relief::{ErosionParams, Relief};
 pub use resources::{Resource, ResourceParams, Resources};
 pub use rng::Pcg32;
-pub use road::{EdgeRef, Point, RoadClass, RoadError, RoadNetwork, RoadSegment, RoadSpec, Roundabout};
+pub use road::{EdgeRef, NodeChange, Point, RoadChange, RoadClass, RoadError, RoadMark, RoadNetwork, RoadSegment, RoadSpec, Roundabout, SegmentChange};
 pub use service::{Plot, Service, ServiceError, ServiceGroup, ServiceKind, ServicePlan, ServiceRefusal};
 pub use spline::BezierCubic;
 pub use terraform::{BrushKind, TerraformError, TerrainPlan, TerrainStroke};
@@ -132,8 +132,8 @@ pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
 pub use world::{
     AIR_RULES, BRIDGE_RULES, DEVELOPMENT_RULES, EDUCATION_RULES, FERRY_RULES, FIRE_RULES, FREIGHT_RULES, GARBAGE_RULES, HEALTH_RULES, HIGHWAY_RULES,
-    INSTANT_ROADS_RULES, LEVEL_RULES, MAX_LEVEL, METRO_RULES, PARCEL_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, PROGRESSION_RULES, RAIL_RULES, RULES,
-    RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
+    INSTANT_ROADS_RULES, LEVEL_RULES, MAX_LEVEL, METRO_RULES, PARCEL_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, PROGRESSION_RULES, RAIL_RULES,
+    ROAD_UNDO_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zone_shape::{MAX_ZONE_CORNERS, ZONE_BRUSH_RADII_M, ZONE_ROAD_GAP_M, ZoneChange, ZoneError, ZoneShape};

@@ -21,6 +21,7 @@ road-opens-in = Opens in { $days ->
 }
 
 event-roundabout-built = Roundabout built
+event-road-replaced = Road changed to { $road }
 event-roads-removed = { $count ->
     [one] Road demolished
    *[other] { $count } road sections demolished

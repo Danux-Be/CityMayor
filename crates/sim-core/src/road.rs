@@ -260,6 +260,46 @@ impl RoadSegment {
     }
 }
 
+/// Relevé du réseau avant un geste (voir [`RoadNetwork::mark`]).
+#[derive(Clone, Debug)]
+pub struct RoadMark {
+    nodes: Vec<RoadNode>,
+    segments: Vec<Option<RoadSegment>>,
+    roundabouts: Vec<Roundabout>,
+}
+
+/// Un segment avant et après un geste (`None` : absent).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentChange {
+    pub index: u32,
+    pub before: Option<RoadSegment>,
+    pub after: Option<RoadSegment>,
+}
+
+/// Un nœud avant (`None` : créé par le geste) et après.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeChange {
+    pub index: u32,
+    pub before: Option<RoadNode>,
+    pub after: RoadNode,
+}
+
+/// Ce qu'un geste a changé au réseau routier (annulation, règles 28).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoadChange {
+    pub segments: Vec<SegmentChange>,
+    pub nodes: Vec<NodeChange>,
+    /// Ronds-points avant et après, s'ils ont changé.
+    pub roundabouts: Option<(Vec<Roundabout>, Vec<Roundabout>)>,
+}
+
+impl RoadChange {
+    /// Segments que le geste a créés (ils disparaissent à l'annulation).
+    pub fn created(&self) -> impl Iterator<Item = SegmentId> + '_ {
+        self.segments.iter().filter(|c| c.before.is_none() && c.after.is_some()).map(|c| SegmentId::new(c.index))
+    }
+}
+
 /// Rond-point : anneau de segments à sens unique autour d'un îlot central.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roundabout {
@@ -321,6 +361,10 @@ pub enum RoadError {
     NoLanes,
     ZeroSpeed,
     DegenerateLength,
+    /// Remplacement par le même type.
+    SameType,
+    /// Remplacement impossible (autoroute, anneau de rond-point).
+    NotReplaceable,
 }
 
 impl RoadError {
@@ -335,12 +379,14 @@ impl RoadError {
             RoadError::NoLanes => "error-road-no-lanes",
             RoadError::ZeroSpeed => "error-road-zero-speed",
             RoadError::DegenerateLength => "error-road-too-short",
+            RoadError::SameType => "error-road-same-type",
+            RoadError::NotReplaceable => "error-road-not-replaceable",
         }
     }
 
     /// Toutes les variantes (valeurs d'exemple pour les identifiants) : sert
     /// aux tests de complétude des fichiers de langue.
-    pub const ALL: [RoadError; 7] = [
+    pub const ALL: [RoadError; 9] = [
         RoadError::UnknownNode(NodeId::new(0)),
         RoadError::UnknownSegment(SegmentId::new(0)),
         RoadError::SelfLoop,
@@ -348,6 +394,8 @@ impl RoadError {
         RoadError::NoLanes,
         RoadError::ZeroSpeed,
         RoadError::DegenerateLength,
+        RoadError::SameType,
+        RoadError::NotReplaceable,
     ];
 }
 
@@ -361,6 +409,8 @@ impl core::fmt::Display for RoadError {
             RoadError::NoLanes => write!(f, "segment sans voie"),
             RoadError::ZeroSpeed => write!(f, "vitesse nulle"),
             RoadError::DegenerateLength => write!(f, "segment de longueur nulle"),
+            RoadError::SameType => write!(f, "la route est déjà de ce type"),
+            RoadError::NotReplaceable => write!(f, "cette route ne peut pas changer de type"),
         }
     }
 }
@@ -436,6 +486,102 @@ impl RoadNetwork {
         if let Some(Some(seg)) = self.segments.get_mut(id.index()) {
             seg.tram = tram;
         }
+    }
+
+    /// Change le type d'un segment sans toucher à son tracé ni à ses nœuds
+    /// (règles 28). Les rails de tram ne restent que sur une rue, une avenue
+    /// ou un boulevard.
+    ///
+    /// # Errors
+    /// Segment inconnu, anneau de rond-point, autoroute (avant ou après),
+    /// même type, spécification invalide.
+    pub fn replace_spec(&mut self, id: SegmentId, spec: RoadSpec) -> Result<(), RoadError> {
+        spec.validate()?;
+        let ring = self.is_ring_segment(id);
+        let Some(Some(seg)) = self.segments.get_mut(id.index()) else {
+            return Err(RoadError::UnknownSegment(id));
+        };
+        if ring || seg.spec.class == RoadClass::Highway || spec.class == RoadClass::Highway {
+            return Err(RoadError::NotReplaceable);
+        }
+        if seg.spec == spec {
+            return Err(RoadError::SameType);
+        }
+        seg.spec = spec;
+        if matches!(spec.class, RoadClass::Gravel) {
+            seg.tram = false;
+        }
+        self.adjacency_stale = true;
+        Ok(())
+    }
+
+    /// Relevé du réseau avant un geste, pour en tirer [`RoadChange`].
+    #[must_use]
+    pub fn mark(&self) -> RoadMark {
+        RoadMark { nodes: self.nodes.clone(), segments: self.segments.clone(), roundabouts: self.roundabouts.clone() }
+    }
+
+    /// Ce qui a changé depuis `mark` ; `None` si rien.
+    #[must_use]
+    pub fn changes_since(&self, mark: &RoadMark) -> Option<RoadChange> {
+        let segments: Vec<SegmentChange> = (0..self.segments.len().max(mark.segments.len()))
+            .filter_map(|i| {
+                let before = mark.segments.get(i).copied().flatten();
+                let after = self.segments.get(i).copied().flatten();
+                (before != after).then_some(SegmentChange { index: i as u32, before, after })
+            })
+            .collect();
+        let nodes: Vec<NodeChange> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, after)| {
+                let before = mark.nodes.get(i).copied();
+                (before != Some(*after)).then_some(NodeChange { index: i as u32, before, after: *after })
+            })
+            .collect();
+        let roundabouts = (mark.roundabouts != self.roundabouts).then(|| (mark.roundabouts.clone(), self.roundabouts.clone()));
+        (!segments.is_empty() || !nodes.is_empty() || roundabouts.is_some()).then_some(RoadChange { segments, nodes, roundabouts })
+    }
+
+    /// Le réseau est-il encore tel que `change` l'a laissé (sur ce que le
+    /// geste a touché) ?
+    #[must_use]
+    pub fn can_restore(&self, change: &RoadChange) -> bool {
+        change.segments.iter().all(|c| self.segments.get(c.index as usize).copied().flatten() == c.after)
+            && change.nodes.iter().all(|c| self.nodes.get(c.index as usize) == Some(&c.after))
+            && change.roundabouts.as_ref().is_none_or(|(_, after)| *after == self.roundabouts)
+    }
+
+    /// Défait `change`. Les segments neufs redeviennent des tombes (leurs
+    /// ids ne resservent pas) ; les nœuds neufs restent, isolés.
+    pub fn restore(&mut self, change: &RoadChange) {
+        for c in &change.segments {
+            if let Some(seg) = c.after {
+                self.pair_index.remove(&pair_key(seg.a, seg.b));
+                self.live_segments -= 1;
+            }
+        }
+        for c in &change.segments {
+            let index = c.index as usize;
+            if self.segments.len() <= index {
+                self.segments.resize(index + 1, None);
+            }
+            self.segments[index] = c.before;
+            if let Some(seg) = c.before {
+                self.pair_index.insert(pair_key(seg.a, seg.b), SegmentId::new(c.index));
+                self.live_segments += 1;
+            }
+        }
+        for c in &change.nodes {
+            if let Some(node) = c.before {
+                self.nodes[c.index as usize] = node;
+            }
+        }
+        if let Some((before, _)) = &change.roundabouts {
+            self.roundabouts.clone_from(before);
+        }
+        self.adjacency_stale = true;
     }
 
     /// Longueur totale des rails de tram (m).

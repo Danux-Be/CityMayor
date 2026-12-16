@@ -2905,6 +2905,7 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
                     | E::Undone { .. }
                     | E::BudgetSettled { .. }
                     | E::RoadsRemoved { .. }
+                    | E::RoadReplaced { .. }
                     | E::MilestoneReached { .. }
             );
             if let E::MilestoneReached { milestone, reward_cents } = event {

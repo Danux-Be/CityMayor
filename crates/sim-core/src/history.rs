@@ -6,10 +6,10 @@
 //! et rembourser. L'annulation est une commande comme une autre
 //! (`Command::Undo`) : elle est journalisée et rejouée à l'identique.
 //!
-//! # Extension (étape 2, routes)
-//! Ajouter une variante à [`Change`] (segments créés, démolis, remplacés) et
-//! ses deux bras dans `World::can_revert` / `World::revert`. Rien d'autre ne
-//! dépend du type d'outil.
+//! # Extension
+//! Ajouter une variante à [`Change`] et ses deux bras dans
+//! `World::can_revert` / `World::revert`. Rien d'autre ne dépend du type
+//! d'outil. Les routes (règles 28) en sont l'exemple : [`Change::Roads`].
 
 use std::collections::VecDeque;
 
@@ -35,6 +35,16 @@ pub enum Change {
     Paint(Vec<crate::paint::PaintChange>),
     /// Zonage en forme libre.
     Zones(Vec<crate::zone_shape::ZoneChange>),
+    /// Routes posées, démolies ou remplacées (règles 28).
+    Roads(Box<RoadEdit>),
+}
+
+/// Un geste sur les routes et le tick où il a eu lieu : un bâtiment commencé
+/// depuis au bord d'une route neuve empêche de l'annuler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoadEdit {
+    pub change: crate::road::RoadChange,
+    pub tick: crate::time::Tick,
 }
 
 /// Un geste du joueur.

@@ -180,6 +180,11 @@ pub fn encode(command: &Command) -> String {
             join("roundabout", &[&point_fields(*center)[..], &[radius_m.raw()], &spec_fields(*spec)[..]].concat())
         }
         Command::BulldozeRoad { segment } => join("bulldoze-road", &[i64::from(segment.raw())]),
+        Command::ReplaceRoad { segment, spec } => join("replace-road", &[&[i64::from(segment.raw())][..], &spec_fields(*spec)[..]].concat()),
+        Command::BuildRoadGrid { lines, spec } => {
+            let points = lines.iter().flat_map(|(a, b)| point_fields(*a).into_iter().chain(point_fields(*b)));
+            join("road-grid", &spec_fields(*spec).into_iter().chain(points).collect::<Vec<_>>())
+        }
         Command::SetTaxes { residential_percent, business_percent } => join("taxes", &[i64::from(*residential_percent), i64::from(*business_percent)]),
         Command::Terraform { stroke } => {
             let kind = BrushKind::ALL.iter().position(|k| *k == stroke.kind).unwrap_or(0) as i64;
@@ -303,6 +308,16 @@ pub fn decode(text: &str) -> Result<Command, String> {
         "bulldoze-road" => {
             need(1)?;
             Command::BulldozeRoad { segment: SegmentId::new(u32_of(f[0])?) }
+        }
+        "replace-road" => {
+            need(5)?;
+            Command::ReplaceRoad { segment: SegmentId::new(u32_of(f[0])?), spec: spec(&f[1..5])? }
+        }
+        "road-grid" => {
+            if f.len() < 8 || (f.len() - 4) % 4 != 0 {
+                return Err(format!("road-grid : {} champs", f.len()));
+            }
+            Command::BuildRoadGrid { lines: f[4..].chunks_exact(4).map(|c| (point(&c[0..2]), point(&c[2..4]))).collect(), spec: spec(&f[0..4])? }
         }
         "taxes" => {
             need(2)?;
@@ -501,6 +516,8 @@ mod tests {
             Command::BuildCurve { from: p(1, 2), to: p(3, 4), from_handle: p(-5, 6), to_handle: p(7, -8), spec: RoadSpec::HIGHWAY_RAMP },
             Command::BuildRoundabout { center: p(65_536 * 100, 65_536 * 200), radius_m: Fixed::from_int(20), spec: RoadSpec::ONE_WAY },
             Command::BulldozeRoad { segment: SegmentId::new(42) },
+            Command::ReplaceRoad { segment: SegmentId::new(7), spec: RoadSpec::AVENUE },
+            Command::BuildRoadGrid { lines: vec![(p(1, 2), p(3, 4)), (p(-5, 6), p(7, 65_536))], spec: RoadSpec::TWO_WAY },
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
             Command::SetProgression { enabled: true },

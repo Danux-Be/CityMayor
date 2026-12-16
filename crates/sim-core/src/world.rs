@@ -27,7 +27,7 @@ use crate::demand::{self, Demand, DemandParams};
 use crate::economy::{BudgetParams, BudgetReport, NatureBudget, Treasury};
 use crate::fixed::Fixed;
 use crate::grid::Grid;
-use crate::history::{Change, Edit, HeightChange, History};
+use crate::history::{Change, Edit, HeightChange, History, RoadEdit};
 use crate::ids::{BuildingId, NodeId, SegmentId, TileId};
 use crate::land_value::{LandValueLayer, LandValueParams};
 use crate::metrics::{Overlay, Snapshot};
@@ -270,6 +270,11 @@ pub enum SimEvent {
     /// Des segments de route ont été démolis.
     RoadsRemoved {
         count: u32,
+    },
+    /// Une route a changé de type (règles 28).
+    RoadReplaced {
+        segment: SegmentId,
+        spec: RoadSpec,
     },
     /// Relief modifié par le joueur.
     TerrainChanged {
@@ -645,7 +650,14 @@ pub struct World {
 ///     terrain qui a pris de la valeur, monte d'un niveau (trois au plus) ;
 ///     il se surélève sans changer de nature, ses occupants restent pendant
 ///     les travaux.
-pub const RULES: u32 = 27;
+/// 28. Routes annulables : poser, démolir ou remplacer une route est un geste
+///     que Ctrl+Z défait, sauf si un bâtiment s'est construit depuis au bord
+///     d'une route neuve. Une route peut changer de type sans être démolie ;
+///     un quadrillage est un seul geste.
+pub const RULES: u32 = 28;
+
+/// Premières règles où les routes s'annulent et se remplacent.
+pub const ROAD_UNDO_RULES: u32 = 28;
 
 /// Premières règles où les bâtiments montent de niveau.
 pub const LEVEL_RULES: u32 = 27;
@@ -1438,12 +1450,20 @@ impl World {
                     self.events.push(SimEvent::BuildingsBulldozed { rect, removed });
                 }
                 Command::BuildRoad { from, to, spec } => {
-                    self.build_road(from, to, Point::default(), Point::default(), spec);
+                    self.road_gesture(|w| w.build_road(from, to, Point::default(), Point::default(), spec));
                 }
-                Command::BuildCurve { from, to, from_handle, to_handle, spec } => self.build_road(from, to, from_handle, to_handle, spec),
+                Command::BuildCurve { from, to, from_handle, to_handle, spec } => {
+                    self.road_gesture(|w| w.build_road(from, to, from_handle, to_handle, spec));
+                }
                 Command::BuildRoundabout { center, radius_m, spec } => {
-                    self.build_roundabout(center, radius_m, spec);
+                    self.road_gesture(|w| w.build_roundabout(center, radius_m, spec));
                 }
+                Command::BuildRoadGrid { lines, spec } => self.road_gesture(|w| {
+                    for (from, to) in lines {
+                        w.build_road(from, to, Point::default(), Point::default(), spec);
+                    }
+                }),
+                Command::ReplaceRoad { segment, spec } => self.replace_road(segment, spec),
                 Command::SetRoadConstruction { enabled } => self.config.road_construction = enabled,
                 Command::DevelopService { kind } => {
                     // Sans arbre (démo, règles 13 et avant), tout est permis :
@@ -1584,15 +1604,15 @@ impl World {
                 Command::SetTaxes { residential_percent, business_percent } => {
                     self.treasury.set_tax_percent(residential_percent, business_percent);
                 }
-                Command::BulldozeRoad { segment } => match self.roads.bulldoze(segment) {
+                Command::BulldozeRoad { segment } => self.road_gesture(|w| match w.roads.bulldoze(segment) {
                     Ok(count) => {
-                        self.roads.ensure_topology();
-                        self.road_access_dirty = true;
-                        self.next_road_opening = self.roads.next_opening(self.tick);
-                        self.events.push(SimEvent::RoadsRemoved { count });
+                        w.roads.ensure_topology();
+                        w.road_access_dirty = true;
+                        w.next_road_opening = w.roads.next_opening(w.tick);
+                        w.events.push(SimEvent::RoadsRemoved { count });
                     }
-                    Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Road(error) }),
-                },
+                    Err(error) => w.events.push(SimEvent::CommandRejected { error: CommandError::Road(error) }),
+                }),
             }
         }
     }
@@ -1931,7 +1951,9 @@ impl World {
             return None;
         }
         let needed = match command {
-            Command::BuildRoad { spec, .. } | Command::BuildCurve { spec, .. } => road_milestone(*spec),
+            Command::BuildRoad { spec, .. } | Command::BuildCurve { spec, .. } | Command::ReplaceRoad { spec, .. } | Command::BuildRoadGrid { spec, .. } => {
+                road_milestone(*spec)
+            }
             Command::BuildRoundabout { spec, .. } => Feature::Roundabouts.milestone().max(road_milestone(*spec)),
             Command::BuildService { kind, .. } => kind.milestone(),
             Command::BuyLand { .. } => Feature::Land.milestone(),
@@ -3436,7 +3458,65 @@ impl World {
         match change {
             Change::Heights(list) => self.heights_unlocked(list),
             Change::Paint(_) | Change::Zones(_) => true,
+            Change::Roads(edit) => self.roads.can_restore(&edit.change) && !self.built_along(&edit.change, edit.tick),
         }
+    }
+
+    /// Un bâtiment commencé depuis `since` est-il servi par une route que
+    /// `change` a créée ?
+    fn built_along(&self, change: &crate::road::RoadChange, since: Tick) -> bool {
+        let created: Vec<SegmentId> = change.created().collect();
+        self.lots.iter().any(|lot| {
+            created.contains(&lot.segment) && self.buildings.at(lot.tile).and_then(|id| self.buildings.get(id)).is_some_and(|b| b.started_at >= since)
+        })
+    }
+
+    /// Les routes s'annulent-elles (règles 28) ?
+    #[must_use]
+    pub const fn road_undo_on(&self) -> bool {
+        self.rules >= ROAD_UNDO_RULES
+    }
+
+    /// Exécute un geste sur les routes ; à partir des règles 28, ce qu'il a
+    /// changé entre dans l'historique.
+    fn road_gesture(&mut self, gesture: impl FnOnce(&mut Self)) {
+        if !self.road_undo_on() {
+            gesture(self);
+            return;
+        }
+        let mark = self.roads.mark();
+        gesture(self);
+        if let Some(change) = self.roads.changes_since(&mark) {
+            self.history.push(Edit { changes: vec![Change::Roads(Box::new(RoadEdit { change, tick: self.tick }))], cost_cents: 0 });
+        }
+    }
+
+    /// Change le type d'une route sans la démolir (règles 28).
+    fn replace_road(&mut self, segment: SegmentId, spec: RoadSpec) {
+        if !self.road_undo_on() {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::Road(RoadError::NotReplaceable) });
+            return;
+        }
+        // Une route plus large ne doit pas mordre sur un service.
+        let mut samples = Vec::new();
+        if let Some(seg) = self.roads.segment(segment) {
+            if spec.reach_m() > seg.spec.reach_m() && !self.services.is_empty() {
+                seg.curve.sample_into(seg.curve.suggested_steps().max(64), &mut samples);
+            }
+        }
+        if self.service_in_the_way(&samples, spec.reach_m()) {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::Service(ServiceError::UnderRoad) });
+            return;
+        }
+        self.road_gesture(|w| match w.roads.replace_spec(segment, spec) {
+            Ok(()) => {
+                w.roads.ensure_topology();
+                w.road_access_dirty = true;
+                w.transit.mark_dirty();
+                w.events.push(SimEvent::RoadReplaced { segment, spec });
+            }
+            Err(error) => w.events.push(SimEvent::CommandRejected { error: CommandError::Road(error) }),
+        });
     }
 
     fn revert(&mut self, change: &Change) {
@@ -3461,6 +3541,13 @@ impl World {
                     self.terrain.set_altitude_cm(c.tile, c.before);
                 }
                 self.relief_changed(list);
+            }
+            Change::Roads(edit) => {
+                self.roads.restore(&edit.change);
+                self.roads.ensure_topology();
+                self.road_access_dirty = true;
+                self.next_road_opening = self.roads.next_opening(self.tick);
+                self.transit.mark_dirty();
             }
         }
     }
@@ -3934,7 +4021,7 @@ impl World {
                 let spawned_id = if self.config.building_construction {
                     self.buildings.spawn_construction(tile, kind, capacity, self.tick)
                 } else {
-                    self.buildings.spawn(tile, kind, capacity)
+                    self.buildings.spawn_now(tile, kind, capacity, self.tick)
                 };
                 if let Some(id) = spawned_id {
                     self.buildings.set_wealth(id, wealth_for(land_value));
@@ -6671,5 +6758,133 @@ mod tests {
             (w.buildings().live_count(), w.treasury().funds_cents, w.census().population, *w.demand())
         };
         assert_eq!(run(), run());
+    }
+
+    fn road_world() -> World {
+        World::new(config(), 1, Terrain::flat(64, 64))
+    }
+
+    fn undo_rejected(world: &mut World) -> Option<TerraformError> {
+        world.queue(Command::Undo);
+        world.tick().events.iter().find_map(|e| match e {
+            SimEvent::CommandRejected { error: CommandError::Terraform(error) } => Some(*error),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn roads_are_undone_with_their_junctions() {
+        let mut world = road_world();
+        let street = crate::road::RoadSpec::TWO_WAY;
+        world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(40, 20), spec: street });
+        world.tick();
+        let before = world.roads.mark();
+        // Une rue qui croise la première la coupe en deux : l'annuler la
+        // rend entière, avec son id.
+        world.queue(Command::BuildRoad { from: tile_point(20, 4), to: tile_point(20, 40), spec: street });
+        world.tick();
+        assert_eq!(world.roads.live_segments(), 4);
+        assert_eq!(undo_rejected(&mut world), None);
+        assert_eq!(world.roads.live_segments(), 1);
+        // Seuls restent les nœuds neufs, isolés.
+        let left = world.roads.changes_since(&before).unwrap();
+        assert!(left.segments.is_empty());
+        assert!(left.nodes.iter().all(|c| c.before.is_none()) && left.roundabouts.is_none());
+        assert!(world.roads.segment(SegmentId::new(0)).is_some());
+        assert_eq!(undo_rejected(&mut world), None);
+        assert_eq!(world.roads.live_segments(), 0);
+        assert_eq!(undo_rejected(&mut world), Some(TerraformError::NothingToUndo));
+    }
+
+    #[test]
+    fn bulldozed_and_replaced_roads_come_back() {
+        let mut world = road_world();
+        world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(40, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.tick();
+        let id = SegmentId::new(0);
+        world.queue(Command::ReplaceRoad { segment: id, spec: crate::road::RoadSpec::AVENUE });
+        let events = world.tick().events;
+        assert!(events.iter().any(|e| matches!(e, SimEvent::RoadReplaced { .. })));
+        let seg = *world.roads.segment(id).unwrap();
+        assert_eq!(seg.spec, crate::road::RoadSpec::AVENUE);
+        assert_eq!((seg.a, seg.b), (NodeId::new(0), NodeId::new(1)), "mêmes nœuds");
+        world.queue(Command::ReplaceRoad { segment: id, spec: crate::road::RoadSpec::AVENUE });
+        assert!(world.tick().events.contains(&SimEvent::CommandRejected { error: CommandError::Road(RoadError::SameType) }));
+        world.queue(Command::BulldozeRoad { segment: id });
+        world.tick();
+        assert_eq!(world.roads.live_segments(), 0);
+        assert_eq!(undo_rejected(&mut world), None);
+        assert_eq!(world.roads.segment(id).map(|s| s.spec), Some(crate::road::RoadSpec::AVENUE));
+        assert_eq!(undo_rejected(&mut world), None);
+        assert_eq!(world.roads.segment(id).map(|s| s.spec), Some(crate::road::RoadSpec::TWO_WAY));
+        // Autoroute : pas de remplacement.
+        world.queue(Command::ReplaceRoad { segment: id, spec: crate::road::RoadSpec::HIGHWAY });
+        assert!(world.tick().events.contains(&SimEvent::CommandRejected { error: CommandError::Road(RoadError::NotReplaceable) }));
+    }
+
+    #[test]
+    fn replacing_a_street_keeps_its_buildings() {
+        let mut world = populated_world();
+        let built = world.buildings.live_count();
+        assert!(built > 10, "{built} bâtiments");
+        let mut removed = 0;
+        for spec in [crate::road::RoadSpec::ONE_WAY, crate::road::RoadSpec::AVENUE] {
+            world.queue(Command::ReplaceRoad { segment: SegmentId::new(0), spec });
+            for event in world.tick().events {
+                if let SimEvent::BuildingsBulldozed { removed: n, .. } = event {
+                    removed += n;
+                }
+            }
+            world.queue(Command::Undo);
+            world.tick();
+        }
+        assert_eq!(removed, 0, "aucun riverain démoli");
+        assert!(world.buildings.live_count() >= built);
+        assert_eq!(world.roads.segment(SegmentId::new(0)).map(|s| s.spec), Some(crate::road::RoadSpec::TWO_WAY));
+    }
+
+    #[test]
+    fn a_grid_is_one_gesture() {
+        let mut world = road_world();
+        let street = crate::road::RoadSpec::TWO_WAY;
+        let lines = vec![
+            (tile_point(4, 4), tile_point(30, 4)),
+            (tile_point(4, 16), tile_point(30, 16)),
+            (tile_point(4, 4), tile_point(4, 16)),
+            (tile_point(17, 4), tile_point(17, 16)),
+            (tile_point(30, 4), tile_point(30, 16)),
+        ];
+        world.queue(Command::BuildRoadGrid { lines, spec: street });
+        world.tick();
+        assert_eq!(world.roads.live_segments(), 7);
+        assert_eq!(world.history.len(), 1);
+        assert_eq!(undo_rejected(&mut world), None);
+        assert_eq!(world.roads.live_segments(), 0);
+    }
+
+    #[test]
+    fn a_new_building_keeps_its_road() {
+        let mut world = road_world();
+        world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(40, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.queue(Command::ZoneRect { rect: Rect::new(2, 21, 40, 24), zone: ZoneType::Residential });
+        world.tick();
+        world.tick();
+        let lot = *world.lots.iter().find(|l| l.segment == SegmentId::new(0)).expect("parcelle au bord de la rue");
+        let now = world.tick;
+        world.buildings.spawn_construction(lot.tile, BuildingKind::Household, 4, now);
+        assert_eq!(undo_rejected(&mut world), Some(TerraformError::UndoBlocked));
+        assert_eq!(world.roads.live_segments(), 1);
+    }
+
+    #[test]
+    fn roads_are_not_undone_under_older_rules() {
+        let mut world = road_world();
+        world.set_rules(ROAD_UNDO_RULES - 1);
+        world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(40, 20), spec: crate::road::RoadSpec::TWO_WAY });
+        world.tick();
+        assert_eq!(undo_rejected(&mut world), Some(TerraformError::NothingToUndo));
+        world.queue(Command::ReplaceRoad { segment: SegmentId::new(0), spec: crate::road::RoadSpec::AVENUE });
+        assert!(world.tick().events.contains(&SimEvent::CommandRejected { error: CommandError::Road(RoadError::NotReplaceable) }));
+        assert_eq!(world.roads.live_segments(), 1);
     }
 }
