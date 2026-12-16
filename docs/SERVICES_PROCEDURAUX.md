@@ -1,0 +1,100 @@
+# Bâtiments de services procéduraux
+
+Étude du 2026-12-16. Les immeubles des zones sont procéduraux depuis le
+zonage libre (lots B1 à B4) : ils épousent leur parcelle et prennent le
+caractère de leur quartier. Les services, eux, restent des modèles Blender
+figés. Ce document dit ce que l'on change, ce que l'on garde, et dans quel
+ordre.
+
+## Ce que fait le jeu aujourd'hui
+
+| Étape | Code | Limite |
+|---|---|---|
+| Poser | `Command::BuildService` : une parcelle de `ServiceKind::size` tuiles, face à la route | Taille fixe par genre |
+| Dessiner | `urban::push_service`, `catalog::ServiceDesign` : un modèle de `services.glb` (`tools/blender/make_services.py`), près et loin | Le même bâtiment partout, quel que soit le quartier |
+| Fantôme, vignettes, démolition | `urban::service_model` | Même modèle |
+
+Une mairie de brique au milieu des pierres de taille, ou la même école dans
+chaque quartier, détonnent à côté des immeubles procéduraux.
+
+## Ce que l'on veut
+
+- Les bâtiments **civiques et les dépôts** se construisent comme les
+  immeubles : des volumes (`massing::Block`), une peau tirée du **quartier**
+  (brique, pierre, enduit, moderne), des toits et un habillage. Deux mairies
+  de deux quartiers diffèrent, mais restent reconnaissables.
+- Chaque **programme** garde sa signature : portique et horloge de la
+  mairie, cour et préau de l'école, portes rouges de la caserne, tour et
+  hélistation de l'hôpital, grandes halles des dépôts. Le pictogramme du
+  service (`Layer::ServiceSigns`) reste sur la façade.
+- Le dessin ne dépend que du **genre**, de la **parcelle** et de
+  l'**identifiant** du service : rien à sauvegarder, rien dans la
+  simulation, pas de version de règles. Une partie ancienne prend le nouveau
+  dessin.
+- Le fantôme, les vignettes du menu et la cible de démolition passent par
+  le même générateur (`service_model`).
+- Mêmes budgets que le catalogue : 5 000 sommets de près, 400 de loin.
+
+## Ce que l'on garde au catalogue
+
+Les ouvrages dont la forme fait le sens : centrales (charbon, gaz,
+nucléaire, géothermie, solaire), éolienne, transformateur, batteries,
+château d'eau, pompes, station d'épuration, sortie d'égout, décharge,
+incinérateur, tour de télécommunications, mât radio, tour de guet,
+aéroports, ports, fret, marina, gare, parcs, cimetière, crématorium. Le lot
+S5 leur ajoute seulement des clôtures et des annexes procédurales.
+
+## Les programmes
+
+| Programme | Services | Composition |
+|---|---|---|
+| Hall civique | Mairie, aide sociale, banque centrale, poste | Corps symétrique sur rue, avant-corps à portique (colonnes, fronton, marches), horloge ou campanile pour la mairie, mâts à drapeaux, parvis |
+| École | École, lycée, collège, université | Ailes en L ou en U autour d'une cour, préau, terrain de sport ; campus de plusieurs corps autour d'une pelouse pour l'université |
+| Soins | Cabinet médical, hôpital | Hôpital : socle et barre haute, auvent des urgences, hélistation sur le toit, croix ; cabinet : deux niveaux et auvent |
+| Secours | Petite et grande caserne, base d'hélicoptères, commissariat, hôtel de police, prison, abri d'urgence | Remise à grandes portes (rouges pour les pompiers), tour de séchage des tuyaux, cour de stationnement, enceinte et miradors pour la prison |
+| Dépôts et halles | Dépôts de bus, de taxis, de trams, entretien des routes et des parcs, tri postal, recyclage, parking, parking automatique, gare routière, station de métro | Halle à sheds ou à voûte, portes et quais, cour peinte, bureaux en tête ; édicule pour le métro |
+
+## Lots
+
+| Lot | Contenu | On valide sur |
+|---|---|---|
+| S1 | Générateur (`civic.rs`) et halls civiques : mairie, aide sociale, banque, poste | La carte « services » : les quatre dans deux quartiers |
+| S2 | Écoles : ailes, cour, préau, terrain ; campus universitaire | Les quatre écoles, de près et de loin |
+| S3 | Soins et secours | Hôpital, casernes, police, prison |
+| S4 | Dépôts et halles | Les onze dépôts et halles |
+| S5 | Annexes et clôtures autour des ouvrages gardés au catalogue | Centrales et stations, de près |
+
+## Points d'attention
+
+- **Quartier.** `District::at(centre de la parcelle)` choisit la peau ; la
+  graine est l'identifiant du service (le fantôme prend le quartier du
+  curseur, avec une graine fixe).
+- **Parcelle.** Les services ont un sol plat au niveau de la rue
+  (`service_floor`) : pas de terrassement à reprendre.
+- **Arbres.** Les arbres plantés par les modèles (`ServiceDesign::trees`)
+  sont remplacés par ceux du générateur, aux mêmes règles d'arbres
+  (`tree_allowed`).
+
+## Ce que fait S1
+
+- `crates/render/src/civic.rs` : `Program::of` dit quels services sont
+  procéduraux, `Civic::of(genre, parcelle)` compose le bâtiment, `push` le
+  dessine avec son sol, `push_building` sans le sol (fantôme), `trees` donne
+  ses arbres. `urban::push_service`, `service_model` et
+  `service_tree_spots` passent par lui avant le catalogue.
+- Halls : corps sur rue de deux ou trois niveaux en retrait d'un parvis,
+  avant-corps central en travées entières, fenêtres creusées sur rue.
+  Quartiers anciens : toit en croupe aux tuiles ou à l'ardoise du quartier,
+  corniche, fronton ; perron, portique à colonnes et estrade pour la mairie
+  et la banque. Moderne : toit plat, avant-corps vitré, marquise.
+- Mairie : ailes arrière en U, beffroi à quatre horloges, trois mâts.
+  Banque : aile arrière centrale. Poste : marquise jaune, cour de service.
+  Aide sociale : marquise orange.
+- Pictogramme du service sur un caisson au-dessus de l'entrée ; bancs et
+  jardinières du kit sur le parvis.
+- Vérification : `CITYMAYOR_TOUR=1 CITYMAYOR_SERVICES=civic` pose les quatre
+  halls dans chacun des quatre quartiers (`scene::civic_parade`) et prend
+  une vue de chacun. Vignettes du menu régénérées
+  (`tools/ui/make_thumbnails.sh`).
+- Test : `halls_fit_their_parcel_and_budget_in_every_district` (budgets de
+  près et de loin, rien hors de la parcelle, quatre quartiers vus).

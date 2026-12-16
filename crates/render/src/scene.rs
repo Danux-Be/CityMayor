@@ -1111,6 +1111,57 @@ pub fn service_parade() -> World {
     world
 }
 
+/// Les services procéduraux (`civic.rs`) dans chacun des quatre quartiers :
+/// une rangée par quartier, le long de rues est-ouest
+/// (`CITYMAYOR_SERVICES=civic`).
+#[must_use]
+pub fn civic_parade() -> World {
+    use crate::massing::District;
+    const TILES: u32 = 256;
+    let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
+    let config = SimConfig { road_construction: false, road_prices: false, budget, ..SimConfig::default() };
+    let mut world = World::new(config, 7, Terrain::at_altitude(TILES, TILES, 500));
+    let at = |x: i32, y: i32| Point::new(Fixed::from_int(x), Fixed::from_int(y));
+    let kinds: Vec<sim_core::ServiceKind> = sim_core::ServiceKind::ALL.iter().copied().filter(|k| crate::civic::Program::of(*k).is_some()).collect();
+    let (left, right) = (60, TILES as i32 * 8 - 60);
+    let mut streets: Vec<(i32, i32)> = Vec::new();
+    for district in District::ALL {
+        // Première rue (tous les 96 m) dont une longueur suffisante, côté
+        // nord, tombe dans ce quartier.
+        let need: i32 = kinds.iter().map(|k| k.cells().0 * 8 + 8).sum();
+        'search: for street in (120..TILES as i32 * 8 - 120).step_by(96) {
+            if streets.iter().any(|(s, _)| (s - street).abs() < 90) {
+                continue;
+            }
+            let mut x = left;
+            while x + need < right {
+                let mut cursor = x;
+                let fits = kinds.iter().all(|k| {
+                    let (w, d) = (k.cells().0 * 8, k.cells().1 * 8);
+                    let centre = [(cursor + w / 2) as f32, (street - 6 - d / 2) as f32];
+                    cursor += w + 8;
+                    District::at(centre).0 == district
+                });
+                if fits {
+                    streets.push((street, x));
+                    break 'search;
+                }
+                x += 16;
+            }
+        }
+    }
+    for (street, x0) in streets {
+        world.queue(Command::BuildRoad { from: at(x0 - 30, street), to: at(x0 + 400, street), spec: RoadSpec::TWO_WAY });
+        let mut x = x0;
+        for kind in &kinds {
+            let width = kind.cells().0 * 8;
+            world.queue(Command::BuildService { kind: *kind, at: at(x + width / 2, street - 20) });
+            x += width + 8;
+        }
+    }
+    world
+}
+
 /// Côté de la carte des échangeurs (tuiles).
 pub const INTERCHANGE_TEST_TILES: u32 = 200;
 /// Axe de l'autoroute de cette carte (m, d'ouest en est).

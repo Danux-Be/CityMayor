@@ -279,7 +279,9 @@ pub fn run() {
         )
     } else if std::env::var_os("CITYMAYOR_SERVICES").is_some() {
         // Tous les services le long de quelques rues (vérification visuelle).
-        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "services".into(), ticks: 4 }))
+        // `CITYMAYOR_SERVICES=civic` : les services procéduraux par quartier.
+        let scenario = if std::env::var("CITYMAYOR_SERVICES").as_deref() == Ok("civic") { "civic" } else { "services" };
+        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: scenario.into(), ticks: 4 }))
     } else if std::env::var_os("CITYMAYOR_CORNERS").is_some() {
         // Quartier en damier : les bâtiments d'angle (vérification visuelle).
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "corners".into(), ticks: 4_000 }))

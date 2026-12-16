@@ -1308,7 +1308,7 @@ fn design_footprint(lot: &Lot, design: &crate::catalog::Design) -> Footprint {
 }
 
 /// Pelouse des parcelles du catalogue, proche de l'herbe du terrain.
-const LAWN_TINT: [f32; 3] = [0.6, 0.76, 0.56];
+pub(crate) const LAWN_TINT: [f32; 3] = [0.6, 0.76, 0.56];
 
 /// Sol de la parcelle entre deux profondeurs : un carreau par case et par
 /// 8 m, pour épouser le terrain.
@@ -2036,7 +2036,7 @@ pub fn service_lot(plot: &sim_core::Plot, far: bool) -> Lot {
 }
 
 /// Plancher d'un service : sa parcelle est plate, au niveau de la rue.
-fn service_floor(world: &World, lot: &Lot) -> f32 {
+pub(crate) fn service_floor(world: &World, lot: &Lot) -> f32 {
     let c = lot.at(0.0, lot.ahead * 0.5);
     ground_altitude_m(world, c[0], c[1]) + 0.3
 }
@@ -2046,12 +2046,26 @@ fn service_floor(world: &World, lot: &Lot) -> f32 {
 pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core::Plot, lift: f32) -> UrbanMesh {
     let mut mesh = UrbanMesh::default();
     let lot = service_lot(plot, false);
+    if let Some(civic) = crate::civic::Civic::of(kind, &lot) {
+        civic.push_building(world, &mut mesh, &lot);
+        if lift != 0.0 {
+            for p in &mut mesh.positions {
+                p[1] += lift;
+            }
+        }
+        return mesh;
+    }
     crate::catalog::push_service(&mut mesh, &lot, crate::catalog::ServiceDesign::of(kind), service_floor(world, &lot) + lift);
     mesh
 }
 
 fn push_service(world: &World, mesh: &mut UrbanMesh, service: &sim_core::Service, far: bool) {
     let lot = service_lot(&service.plot, far);
+    // Bâtiments civiques procéduraux (`civic.rs`).
+    if let Some(civic) = crate::civic::Civic::of(service.kind, &lot) {
+        civic.push(world, mesh, &lot);
+        return;
+    }
     let design = crate::catalog::ServiceDesign::of(service.kind);
     let tint = match design.ground {
         Layer::Lawn => LAWN_TINT,
@@ -2155,7 +2169,11 @@ pub fn service_tree_spots(world: &World) -> Vec<TreeSpot> {
     for service in world.services() {
         let lot = service_lot(&service.plot, false);
         let mut dice = Dice(hash(0x5E7F ^ u64::from(service.id)));
-        for t in &crate::catalog::ServiceDesign::of(service.kind).trees {
+        let trees = match crate::civic::Civic::of(service.kind, &lot) {
+            Some(civic) => civic.trees(&lot),
+            None => crate::catalog::ServiceDesign::of(service.kind).trees.clone(),
+        };
+        for t in &trees {
             let [x, z] = lot.at(t[0], lot.ahead + t[1]);
             spots.push(TreeSpot {
                 base: [x, ground_altitude_m(world, x, z), z],

@@ -130,7 +130,7 @@ struct Dress {
     wealth: u8,
 }
 
-const STONE_TINT: [f32; 3] = [1.0, 0.95, 0.86];
+pub(crate) const STONE_TINT: [f32; 3] = [1.0, 0.95, 0.86];
 const TRIM_TINT: [f32; 3] = [0.98, 0.96, 0.9];
 const GARDEN: (Layer, [f32; 3]) = (Layer::Lawn, [0.6, 0.76, 0.56]);
 
@@ -264,7 +264,7 @@ impl District {
     }
 
     /// Tuiles ou ardoise, et teinte des toits du quartier.
-    fn roofing(self, h: u64) -> (Layer, [f32; 3]) {
+    pub(crate) fn roofing(self, h: u64) -> (Layer, [f32; 3]) {
         let tints = [WHITE, [0.88, 0.8, 0.78], [1.05, 0.95, 0.85], [0.92, 0.94, 0.98]];
         let tint = tints[(h >> 8) as usize % tints.len()];
         match self {
@@ -1169,7 +1169,7 @@ const REVEAL_M: f32 = 0.2;
 /// `REVEAL_M`, et les tableaux prennent la matière du mur plein (`reveal`).
 /// Seules les ouvertures entières entre `y0` et `y1` sont creusées.
 #[allow(clippy::too_many_arguments)]
-fn deep_wall(
+pub(crate) fn deep_wall(
     mesh: &mut UrbanMesh,
     a: [f32; 2],
     b: [f32; 2],
@@ -1300,7 +1300,7 @@ fn deep_wall(
 }
 
 /// Largeur d'une travée de la texture (m).
-fn bay_m(layer: Layer) -> f32 {
+pub(crate) fn bay_m(layer: Layer) -> f32 {
     match layer {
         Layer::Modern | Layer::Shopfront | Layer::ModernShopfront | Layer::WoodShopfront => 6.0,
         Layer::Office | Layer::CurtainWall | Layer::ConcreteGrid => 1.5,
@@ -1315,7 +1315,7 @@ fn bay_count(length: f32, layer: Layer) -> u32 {
 
 /// Mur dont la texture compte un nombre entier de travées.
 #[allow(clippy::too_many_arguments)]
-fn fitted_wall(mesh: &mut UrbanMesh, a: [f32; 2], b: [f32; 2], y0: f32, y1: f32, base: f32, layer: Layer, tint: [f32; 3], out: [f32; 2]) {
+pub(crate) fn fitted_wall(mesh: &mut UrbanMesh, a: [f32; 2], b: [f32; 2], y0: f32, y1: f32, base: f32, layer: Layer, tint: [f32; 3], out: [f32; 2]) {
     let [um, vm] = layer.size_m();
     let length = (a[0] - b[0]).hypot(a[1] - b[1]);
     let u1 = bay_count(length, layer) as f32 * bay_m(layer) / um;
