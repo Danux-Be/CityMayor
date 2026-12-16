@@ -5249,6 +5249,8 @@ fn interchange_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("e9-vue-ensemble", Tool::Select, vec![]),
         ("e10-voie-ouest", Tool::Select, vec![]),
         ("e11-voie-est", Tool::Select, vec![]),
+        ("e12-musoir-ouest", Tool::Select, vec![]),
+        ("e13-musoir-est", Tool::Select, vec![]),
     ]
 }
 
@@ -5377,7 +5379,11 @@ fn tool_test(
                 // Échangeurs : chacun de trois quarts, puis l'ensemble ;
                 // de près, les voies d'accélération du losange.
                 let z = crate::scene::INTERCHANGE_TEST_AXIS_M;
-                if i >= 10 {
+                if i >= 12 {
+                    // Musoirs du losange, à 180 m du centre : lignes de près.
+                    let x = INTERCHANGE_TEST_X[1] + if i == 12 { -180.0 } else { 180.0 };
+                    camera.look_at(Vec3::new(x, 0.0, z), 0.0, 1.45, 75.0);
+                } else if i >= 10 {
                     let x = INTERCHANGE_TEST_X[1] + if i == 10 { -180.0 } else { 180.0 };
                     camera.look_at(Vec3::new(x, 0.0, z), 0.0, 1.35, 240.0);
                 } else if i == 9 {

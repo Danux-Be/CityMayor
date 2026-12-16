@@ -259,7 +259,8 @@ R3 se livre en deux parties :
 - **Test d'outils** : `CITYMAYOR_TOOLTEST=echangeurs` ouvre une carte plate
   de 1,6 km avec une autoroute à chaussées séparées. Elle pose les trois
   échangeurs, montre un refus trop près, puis annule le dernier ; deux vues
-  d'aplomb montrent les voies d'accélération du losange (R3b).
+  d'aplomb montrent les voies d'accélération du losange (R3b), deux vues
+  rapprochées ses musoirs.
 
 ## Ce que fait R3b : voies d'accélération et de décélération (règles 31)
 
@@ -273,8 +274,10 @@ R3 se livre en deux parties :
   aval d'une entrée (accélération). 150 m dont 60 m de biseau, raccourcie
   si le tronçon est court ; la bande d'arrêt, la glissière et le talus
   suivent la voie. La ligne de rive devient discontinue le long de la voie,
-  et une nouvelle rive borde la voie. Côté bretelle, la voie continue
-  jusqu'à ce que la bretelle se détache de la chaussée.
+  et une nouvelle rive borde la voie. Côté bretelle, la voie s'évase
+  jusqu'au bord de la bretelle, qui s'en détache : rive, glissière et talus
+  rejoignent les siens, et sa ligne intérieure part de la rive de la
+  chaussée en V (musoir).
 - **Conduite** (rendu des véhicules) : une voiture qui va prendre une
   sortie se range d'avance dans la voie du côté de la bretelle. Au musoir,
   la courbe de raccord ne recule plus jusqu'à une bordure de carrefour qui

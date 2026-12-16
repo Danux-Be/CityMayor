@@ -599,6 +599,13 @@ pub(crate) struct EndCap {
     /// voulue (m). Plus courte que [`AUX_LANE_M`] : la voie se prolonge
     /// sous la bretelle jusqu'à ce qu'elle s'en détache, sans biseau.
     pub aux: Option<(f32, f32)>,
+    /// Côté bretelle d'un musoir : bord extérieur de la bretelle cachée
+    /// sous la voie, `(distance au nœud, décalage du bord, décalage de sa
+    /// ligne de rive intérieure)` depuis l'axe, en cinq points jusqu'à ce
+    /// qu'elle se détache. La voie s'élargit jusqu'au bord : rive, glissière
+    /// et talus rejoignent ceux de la bretelle ; sa ligne intérieure part de
+    /// la rive de la chaussée (musoir en V).
+    pub flare: Option<[[f32; 3]; 5]>,
 }
 
 /// Longueur d'une voie d'accélération ou de décélération, biseau compris.
@@ -608,7 +615,7 @@ const AUX_TAPER_M: f32 = 60.0;
 
 /// Largeur de la voie d'accélération ou de décélération du côté `side`,
 /// à l'abscisse `s` d'un ruban de chaussée propre `s0..s1`.
-fn aux_width(caps: &[EndCap; 2], lane: f32, side: f32, s: f32, s0: f32, s1: f32) -> f32 {
+fn aux_width(caps: &[EndCap; 2], lane: f32, half: f32, side: f32, s: f32, s0: f32, s1: f32) -> f32 {
     let mut w = 0.0f32;
     for (k, cap) in caps.iter().enumerate() {
         let Some((reach, taper)) = aux_reach(cap, side, s1 - s0) else { continue };
@@ -616,13 +623,62 @@ fn aux_width(caps: &[EndCap; 2], lane: f32, side: f32, s: f32, s0: f32, s1: f32)
         let here = if d < 0.0 || d > reach {
             0.0
         } else if d <= reach - taper {
-            lane
+            lane.max(cap.flare.map_or(0.0, |f| flare_at(&f, d, 1) - half))
         } else {
             lane * (reach - d) / taper
         };
         w = w.max(here);
     }
     w
+}
+
+/// Décalage `j` (1 : bord, 2 : ligne intérieure) de la bretelle à `d`
+/// mètres du nœud (linéaire entre les cinq points).
+fn flare_at(f: &[[f32; 3]; 5], d: f32, j: usize) -> f32 {
+    if d <= f[0][0] {
+        return f[0][j];
+    }
+    for w in f.windows(2) {
+        if d <= w[1][0] {
+            let k = (d - w[0][0]) / (w[1][0] - w[0][0]).max(1e-4);
+            return w[0][j] + (w[1][j] - w[0][j]) * k;
+        }
+    }
+    f[4][j]
+}
+
+/// Musoirs du côté `side` : tronçons du ruban où la ligne intérieure de la
+/// bretelle s'écarte de la rive de la chaussée (décalage `edge`), avec le
+/// bout et la table de la bretelle.
+fn gore_spans(caps: &[EndCap; 2], side: f32, edge: f32, s0: f32, s1: f32) -> Vec<(f32, f32, usize)> {
+    let mut spans = Vec::new();
+    for (k, cap) in caps.iter().enumerate() {
+        let (Some(flare), Some((s, _))) = (cap.flare, cap.aux) else { continue };
+        if s != side {
+            continue;
+        }
+        let reach = flare[4][0].min(s1 - s0);
+        let mut d = 0.0;
+        while d < reach && flare_at(&flare, d, 2) < edge {
+            d += 0.25;
+        }
+        if d < reach {
+            spans.push(if k == 0 { (s0 + d, s0 + reach, k) } else { (s1 - reach, s1 - d, k) });
+        }
+    }
+    spans
+}
+
+/// Morceaux de `a..b` : 2 m, ou 0,5 m là où `width` varie (glissières et
+/// talus d'une voie qui s'évase, sans marches).
+fn pieces_along(a: f32, b: f32, width: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
+    pieces_of(a, b)
+        .flat_map(|(x, y)| {
+            let n = if (width(y) - width(x)).abs() > 0.05 { 4 } else { 1 };
+            let step = (y - x) / n as f32;
+            (0..n).map(move |i| (x + step * i as f32, x + step * (i + 1) as f32))
+        })
+        .collect()
 }
 
 /// Longueur et biseau de la voie d'un bout, du côté `side`, sur un ruban
@@ -783,7 +839,7 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
 
     // --- voies d'accélération et de décélération : revêtement en plus, au
     // bord de la chaussée, côté bretelle.
-    let aux_w = |side: f32, s: f32| aux_width(&caps, profile.lane, side, s, s0, s1);
+    let aux_w = |side: f32, s: f32| aux_width(&caps, profile.lane, half, side, s, s0, s1);
     let aux_of = |side: f32| aux_spans(&caps, side, s0, s1);
     for side in [-1.0f32, 1.0] {
         for (a, b) in aux_of(side) {
@@ -897,10 +953,25 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
                     }
                     // Le long d'une voie d'accélération : ligne discontinue
                     // courte, et la rive suit le bord de la voie.
+                    // Au musoir, la rive redevient continue et la ligne
+                    // intérieure de la bretelle s'en écarte en V.
+                    let gores = gore_spans(&caps, side, o.abs(), s0, s1);
+                    let gore_cuts: Vec<(f32, f32)> = gores.iter().map(|g| (g.0, g.1)).collect();
                     for (a, b) in inside {
-                        line(mesh, &path, o, a, b, 3.0, 3.5, 0.0);
                         let edge = |s: f32| o + side * aux_w(side, s);
                         band_with(mesh, &path, |s| edge(s) - LINE_M * 0.5, |s| edge(s) + LINE_M * 0.5, a, b, PAINT_LIFT_M, Layer::Marking, WHITE);
+                        let (dashed, solid) = split_spans(a, b, &gore_cuts);
+                        for (x, y) in dashed {
+                            line(mesh, &path, o, x, y, 3.0, 3.5, 0.0);
+                        }
+                        for (x, y) in solid {
+                            line(mesh, &path, o, x, y, 0.0, 0.0, 0.0);
+                        }
+                    }
+                    for &(a, b, k) in &gores {
+                        let Some(flare) = caps[k].flare else { continue };
+                        let inner = |s: f32| side * flare_at(&flare, if k == 0 { s - s0 } else { s1 - s }, 2);
+                        band_with(mesh, &path, |s| inner(s) - LINE_M * 0.5, |s| inner(s) + LINE_M * 0.5, a, b, PAINT_LIFT_M, Layer::Marking, WHITE);
                     }
                 }
             }
@@ -983,10 +1054,12 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
             let spans = aux_of(side);
             for (a, b) in on_ground(w0, w1) {
                 let (outside, inside) = split_spans(a, b, &spans);
-                let pieces = outside
-                    .into_iter()
-                    .map(|(x, y)| (x, y, edge))
-                    .chain(inside.into_iter().flat_map(|(x, y)| pieces_of(x, y)).map(|(x, y)| (x, y, (half + aux_w(side, (x + y) * 0.5)) * side)));
+                let pieces = outside.into_iter().map(|(x, y)| (x, y, edge)).chain(
+                    inside
+                        .into_iter()
+                        .flat_map(|(x, y)| pieces_along(x, y, |s| aux_w(side, s)))
+                        .map(|(x, y)| (x, y, (half + aux_w(side, (x + y) * 0.5)) * side)),
+                );
                 for (x, y, o) in pieces {
                     if strip.walled {
                         retaining(world, mesh, &path, o, x, y, 0.0, side);
@@ -1000,7 +1073,7 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         if profile.guardrails {
             let rail = |s: f32| (half + aux_w(side, s) - 0.4) * side;
             let (outside, inside) = split_spans(s0, s1, &aux_of(side));
-            let pieces = outside.into_iter().chain(inside.into_iter().flat_map(|(x, y)| pieces_of(x, y)));
+            let pieces = outside.into_iter().chain(inside.into_iter().flat_map(|(x, y)| pieces_along(x, y, |s| aux_w(side, s))));
             for (a, b) in pieces {
                 let o = rail((a + b) * 0.5);
                 wall(mesh, &path, o, a, b, 0.45, 0.77, side, Layer::Guardrail, WHITE);
@@ -1423,24 +1496,27 @@ pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Op
             // Et sur la chaussée qui suit la bretelle, jusqu'à ce qu'elle
             // s'en détache (pas d'encoche au musoir).
             {
-                let (r, opposite) = (&arms[ramp], if along == main_a { main_b } else { main_a });
+                let (r, main, opposite) = (&arms[ramp], &arms[along], if along == main_a { main_b } else { main_a });
                 let (p, _) = r.track_at(core.max(4.0));
-                for (k, length) in [(list[opposite], AUX_LANE_M), (list[along], core)] {
+                // Bord extérieur de la bretelle, du nœud au détachement.
+                let ramp_lanes = Profile::of(r.spec).lanes();
+                let lanes_half = ramp_lanes.last().map_or(0.0, |l| l.1).max(-ramp_lanes.first().map_or(0.0, |l| l.0));
+                let flare: [[f32; 3]; 5] = std::array::from_fn(|i| {
+                    let (q, _) = r.track_at(core * i as f32 / 4.0);
+                    let (dx, dz) = (q[0] - r.node[0], q[1] - r.node[2]);
+                    let center = (dx * main.dir[1] - dz * main.dir[0]).abs();
+                    [(dx * main.dir[0] + dz * main.dir[1]).max(0.0), center + r.half, center - lanes_half + LINE_M]
+                });
+                for (k, length, flare) in [(list[opposite], AUX_LANE_M, None), (list[along], flare[4][0], Some(flare))] {
                     let n = end_normal(k.0, k.1);
                     let lateral = (p[0] - r.node[0]) * n[0] + (p[1] - r.node[2]) * n[1];
                     if lateral.abs() > 0.5 && length > 1.0 {
-                        caps[k.0][usize::from(!k.1)].aux = Some((lateral.signum(), length));
+                        let cap = &mut caps[k.0][usize::from(!k.1)];
+                        cap.aux = Some((lateral.signum(), length));
+                        cap.flare = flare;
                     }
                 }
             }
-            // Coin d'asphalte entre le bord de la chaussée et le début de
-            // la bretelle.
-            let (r, main) = (&arms[ramp], &arms[along]);
-            let (p, _) = r.track_at(core);
-            let n = main.normal();
-            let side = if (p[0] - r.node[0]) * n[0] + (p[1] - r.node[2]) * n[1] >= 0.0 { 1.0 } else { -1.0 };
-            let wedge = [main.at(core * 0.25, side * main.half, 0.0), r.at(core, r.half, 0.0), r.at(core, -r.half, 0.0)];
-            mesh.surface(&wedge, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Asphalt, WHITE, UP);
             continue;
         }
         if !junction_needed(&arms) {
