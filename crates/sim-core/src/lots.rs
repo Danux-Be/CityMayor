@@ -223,6 +223,10 @@ impl Corridors {
         let mut all = Self { sampled: HashMap::new(), degree, chords: Vec::new(), buckets: HashMap::new() };
         for id in ids {
             let (Some(seg), Some(s)) = (network.segment(*id), sampled.get(&id.raw())) else { continue };
+            // Un tunnel ne prend pas de place en surface.
+            if network.underground(seg) {
+                continue;
+            }
             for w in s.points.windows(2) {
                 all.add(w[0], w[1], seg.spec.reach_m(), Some(*id));
             }
@@ -271,7 +275,7 @@ impl Corridors {
         let list = self.buckets.get(&bucket(p))?;
         let near = list.iter().filter_map(|&i| {
             let (a, b, reach, id) = self.chords[i as usize];
-            let id = id.filter(|id| network.segment(*id).is_some_and(|s| s.spec.class.serves_lots()))?;
+            let id = id.filter(|id| network.segment(*id).is_some_and(|s| network.serves_lots(s)))?;
             let gap = (distance_to_chord(p, a, b) - reach).abs();
             (gap <= slack).then_some((gap, id.raw()))
         });
@@ -444,7 +448,7 @@ impl LotLayer {
         };
         for id in &ids {
             let (Some(seg), Some(sampled)) = (network.segment(*id), corridors.sampled.get(&id.raw())) else { continue };
-            if !seg.spec.class.serves_lots() || network.is_ring_segment(*id) {
+            if !network.serves_lots(seg) || network.is_ring_segment(*id) {
                 continue;
             }
             let junction = |node: crate::ids::NodeId| corridors.degree.get(&node.raw()).copied().unwrap_or(0) >= 2;

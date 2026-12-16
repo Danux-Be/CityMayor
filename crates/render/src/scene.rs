@@ -1478,7 +1478,8 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
             let _ = yb;
             (plan.iter().map(|p| [p[0], ya, p[1]]).collect(), vec![crate::profile::Structure::Ground; plan.len()])
         } else {
-            crate::profile::profile_pinned(world, plan, segment.spec, ROAD_LIFT_M, &above, ends)
+            let height = |n: sim_core::NodeId| world.roads().node(n).map_or(0.0, |n| n.elevation.to_f32());
+            crate::profile::profile_pinned(world, plan, segment.spec, ROAD_LIFT_M, &above, ends, [height(segment.a), height(segment.b)])
         };
         let ring_center = world
             .roads()

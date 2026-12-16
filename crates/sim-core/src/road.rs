@@ -218,7 +218,25 @@ pub struct RoadNode {
     /// `Point::default()` = nœud anguleux. Non nulle = virage lissé, et la
     /// continuité G1 est automatique avec les segments voisins.
     pub handle: Point,
+    /// Hauteur voulue de la chaussée au-dessus du sol (m, négative sous le
+    /// sol), règles 29. Zéro : au sol, le rendu choisit pont ou tunnel.
+    pub elevation: Fixed,
 }
+
+/// Hauteur voulue la plus forte (m), au-dessus ou au-dessous du sol.
+pub const MAX_ELEVATION_M: i32 = 20;
+
+/// Écart de hauteur (m) au-delà duquel deux routes se croisent sans
+/// carrefour (l'une passe au-dessus de l'autre).
+pub const GRADE_SEPARATION_M: i32 = 5;
+
+/// Au-delà de cette hauteur (m), au-dessus ou au-dessous du sol, une route
+/// ne dessert plus les parcelles (viaduc, tranchée profonde, tunnel).
+pub const AT_GRADE_M: i32 = 4;
+
+/// Sous cette profondeur (m), une route est en tunnel : elle ne prend pas
+/// de place en surface.
+pub const TUNNEL_DEPTH_M: i32 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoadSegment {
@@ -692,14 +710,57 @@ impl RoadNetwork {
         if left.is_degenerate() || right.is_degenerate() {
             return Err(RoadError::DegenerateLength);
         }
+        let elevation = self.elevation_at(id, t);
         self.disconnect(id)?;
         let node = self.add_node(left.p1);
+        self.nodes[node.index()].elevation = elevation;
         for (a, b, curve) in [(seg.a, node, left), (node, seg.b, right)] {
             let piece = self.connect_curve(a, b, seg.spec, curve)?;
             self.set_opens_at(piece, seg.opens_at);
             self.set_tram(piece, seg.tram);
         }
         Ok(node)
+    }
+
+    /// Fixe la hauteur voulue d'un nœud (bornée à [`MAX_ELEVATION_M`]).
+    pub fn set_node_elevation(&mut self, node: NodeId, elevation: Fixed) {
+        let max = Fixed::from_int(MAX_ELEVATION_M);
+        if let Some(n) = self.nodes.get_mut(node.index()) {
+            n.elevation = elevation.clamp(-max, max);
+            self.adjacency_stale = true;
+        }
+    }
+
+    /// Hauteur voulue le long d'un segment, au paramètre `t` (interpolée
+    /// entre ses deux nœuds).
+    #[must_use]
+    pub fn elevation_at(&self, id: SegmentId, t: Fixed) -> Fixed {
+        let Some(seg) = self.segment(id) else { return Fixed::ZERO };
+        let at = |n: NodeId| self.node(n).map_or(Fixed::ZERO, |n| n.elevation);
+        let (a, b) = (at(seg.a), at(seg.b));
+        a + (b - a).mul(t.clamp(Fixed::ZERO, Fixed::ONE))
+    }
+
+    /// La route est-elle au niveau du sol à ses deux bouts (à
+    /// [`AT_GRADE_M`] près) ?
+    #[must_use]
+    pub fn at_grade(&self, seg: &RoadSegment) -> bool {
+        let limit = Fixed::from_int(AT_GRADE_M);
+        [seg.a, seg.b].iter().all(|n| self.node(*n).is_none_or(|n| n.elevation.abs() < limit))
+    }
+
+    /// La route est-elle en tunnel d'un bout à l'autre ?
+    #[must_use]
+    pub fn underground(&self, seg: &RoadSegment) -> bool {
+        let depth = Fixed::from_int(-TUNNEL_DEPTH_M);
+        [seg.a, seg.b].iter().all(|n| self.node(*n).is_some_and(|n| n.elevation <= depth))
+    }
+
+    /// La route dessert-elle ses riverains ? Pas une voie rapide, pas un
+    /// viaduc ni un tunnel.
+    #[must_use]
+    pub fn serves_lots(&self, seg: &RoadSegment) -> bool {
+        seg.spec.class.serves_lots() && self.at_grade(seg)
     }
 
     /// Point de route le plus proche de `p` à moins de `max` mètres, hors
@@ -806,7 +867,7 @@ impl RoadNetwork {
 
     pub fn add_node(&mut self, pos: Point) -> NodeId {
         let id = NodeId::new(self.nodes.len() as u32);
-        self.nodes.push(RoadNode { pos, handle: Point::default() });
+        self.nodes.push(RoadNode { pos, handle: Point::default(), elevation: Fixed::ZERO });
         self.adjacency_stale = true;
         id
     }
@@ -999,7 +1060,7 @@ impl RoadNetwork {
         let mut scratch: Vec<Point> = Vec::new();
 
         // Chantiers et voies rapides ne desservent pas les parcelles.
-        for (_, seg) in self.segments().filter(|(_, s)| s.is_open(now) && s.spec.class.serves_lots()) {
+        for (_, seg) in self.segments().filter(|(_, s)| s.is_open(now) && self.serves_lots(s)) {
             seg.curve.sample_into(seg.curve.suggested_steps(), &mut scratch);
             let mut prev = scratch.first().map(|p| to_tile(*p, tile_size_m));
             for point in &scratch {

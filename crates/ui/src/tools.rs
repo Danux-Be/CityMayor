@@ -231,6 +231,9 @@ pub enum Ghost {
         angle_deg: Option<f32>,
         /// Pente du terrain d'un bout à l'autre (%).
         slope_pct: f32,
+        /// Hauteur voulue de la chaussée au-dessus du sol à chaque bout (m,
+        /// règles 29) ; un bout sur un nœud existant garde la sienne.
+        elevation: [f32; 2],
     },
     /// Quadrillage : rues à poser (une commande par ligne ; la simulation
     /// fait les carrefours aux croisements).
@@ -397,7 +400,13 @@ pub struct ToolController {
     /// Écart (m) entre les rues d'un quadrillage, ou entre une route et sa
     /// parallèle (d'axe à axe).
     pub spacing_m: f32,
+    /// Hauteur voulue des routes posées (m au-dessus du sol, négative
+    /// dessous), par pas de [`ELEVATION_STEP_M`].
+    pub elevation_m: f32,
 }
+
+/// Pas de la hauteur voulue (m), Page précédente / suivante.
+pub const ELEVATION_STEP_M: f32 = 2.5;
 
 /// Un passage du pinceau tous les… (s), bouton maintenu sur place.
 const DAB_S: f32 = 0.1;
@@ -415,6 +424,7 @@ impl Default for ToolController {
             snaps: Snaps::default(),
             free: false,
             spacing_m: SPACINGS_M[1],
+            elevation_m: 0.0,
         }
     }
 }
@@ -495,6 +505,28 @@ impl ToolController {
     /// Fantôme pour le curseur au sol `cursor` (`None` : curseur hors sol).
     #[must_use]
     pub fn ghost(&self, world: &World, cursor: Option<[f32; 2]>) -> Ghost {
+        let ghost = self.ghost_at_ground(world, cursor);
+        match (self.tool, ghost) {
+            (Tool::Road { mode, .. }, Ghost::Road { from, to, from_handle, to_handle, spec, length_m, validity, guides, angle_deg, slope_pct, .. })
+                if !matches!(mode, RoadMode::Replace | RoadMode::Grid) =>
+            {
+                let elevation = [end_elevation(world, from, self.elevation_m), end_elevation(world, to, self.elevation_m)];
+                // Rampe trop raide entre deux hauteurs.
+                let validity =
+                    if validity.is_ok() && (elevation[1] - elevation[0]).abs() > max_grade(spec) * length_m { Err("tool-error-too-steep") } else { validity };
+                Ghost::Road { from, to, from_handle, to_handle, spec, length_m, validity, guides, angle_deg, slope_pct, elevation }
+            }
+            (_, ghost) => ghost,
+        }
+    }
+
+    /// Change la hauteur voulue d'un pas (`+1` : plus haut).
+    pub fn raise(&mut self, steps: i32) {
+        let max = sim_core::road::MAX_ELEVATION_M as f32;
+        self.elevation_m = (self.elevation_m + steps as f32 * ELEVATION_STEP_M).clamp(-max, max);
+    }
+
+    fn ghost_at_ground(&self, world: &World, cursor: Option<[f32; 2]>) -> Ghost {
         let Some(cursor) = cursor else {
             return if self.tool == Tool::BusLine { Ghost::BusLine { stops: self.stops.clone(), hover: None, closes: false } } else { Ghost::None };
         };
@@ -841,8 +873,8 @@ impl ToolController {
                 }
             }
             Tool::Road { mode: RoadMode::Parallel, .. } => {
-                if let Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), .. } = ghost {
-                    commands.push(Command::BuildCurve { from: point(from), to: point(to), from_handle: point(from_handle), to_handle: point(to_handle), spec });
+                if let Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), elevation, .. } = ghost {
+                    commands.push(road_command(from, to, from_handle, to_handle, spec, elevation));
                 }
             }
             Tool::Road { mode, .. } => {
@@ -853,18 +885,12 @@ impl ToolController {
                     snap_start(world, cursor, if self.free { Snaps::NONE } else { self.snaps })
                 };
                 match ghost {
-                    Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), .. } => {
+                    Ghost::Road { from, to, from_handle, to_handle, spec, validity: Ok(()), elevation, .. } => {
                         // Direction d'arrivée, pour prolonger sans cassure.
                         let control = if curved { self.points.get(1).copied().or_else(|| self.tangent.map(|t| smooth_control(from, t, to))) } else { None };
                         self.tangent = control.and_then(|c| unit(c, to)).or_else(|| curved.then(|| unit(from, to)).flatten());
                         self.heading = if curved { None } else { unit(from, to) };
-                        commands.push(Command::BuildCurve {
-                            from: point(from),
-                            to: point(to),
-                            from_handle: point(from_handle),
-                            to_handle: point(to_handle),
-                            spec,
-                        });
+                        commands.push(road_command(from, to, from_handle, to_handle, spec, elevation));
                         // Le tracé continue depuis l'arrivée.
                         self.points = vec![to];
                     }
@@ -1088,7 +1114,7 @@ fn road_ghost_handles(world: &World, from: [f32; 2], to: [f32; 2], from_handle: 
     };
     let rise = (world.altitude_at(point(to)) - world.altitude_at(point(from))).to_f32();
     let slope_pct = if length_m > 0.5 { rise / length_m * 100.0 } else { 0.0 };
-    Ghost::Road { from, to, from_handle, to_handle, spec, length_m, validity, guides: Vec::new(), angle_deg: None, slope_pct }
+    Ghost::Road { from, to, from_handle, to_handle, spec, length_m, validity, guides: Vec::new(), angle_deg: None, slope_pct, elevation: [0.0; 2] }
 }
 
 /// Accroches du tracé de route, activables une à une.
@@ -1406,6 +1432,38 @@ fn parallel_ghost(world: &World, cursor: [f32; 2], spec: RoadSpec, spacing: f32)
         guides.push(Guide::Line { a: foot, b: shift(foot, dt) });
     }
     ghost
+}
+
+/// Commande de pose : à la hauteur voulue s'il y en a une, sinon la même
+/// qu'avant les règles 29.
+fn road_command(from: [f32; 2], to: [f32; 2], from_handle: [f32; 2], to_handle: [f32; 2], spec: RoadSpec, elevation: [f32; 2]) -> Command {
+    let (from, to, from_handle, to_handle) = (point(from), point(to), point(from_handle), point(to_handle));
+    if elevation == [0.0; 2] {
+        Command::BuildCurve { from, to, from_handle, to_handle, spec }
+    } else {
+        Command::BuildRoadAt { from, to, from_handle, to_handle, spec, elevation: elevation.map(|e| Fixed::from_ratio((e * 10.0).round() as i32, 10)) }
+    }
+}
+
+/// Hauteur d'un bout de route : celle du nœud existant qu'il touche, sinon
+/// la hauteur voulue.
+fn end_elevation(world: &World, p: [f32; 2], wanted: f32) -> f32 {
+    let roads = world.roads();
+    roads
+        .segments()
+        .flat_map(|(_, s)| [s.a, s.b])
+        .filter_map(|n| roads.node(n))
+        .find(|n| dist([n.pos.x.to_f32(), n.pos.y.to_f32()], p) < 0.5)
+        .map_or(wanted, |n| n.elevation.to_f32())
+}
+
+/// Pente la plus forte d'une rampe (m/m), comme le profil en long du rendu.
+fn max_grade(spec: RoadSpec) -> f32 {
+    match spec.class {
+        RoadClass::Highway => 0.045,
+        RoadClass::Gravel => 0.09,
+        _ => 0.06,
+    }
 }
 
 /// Portée de l'outil de remplacement autour de l'axe d'une route (m).
@@ -1795,6 +1853,38 @@ mod tests {
         tool.release(&w, Some([20.0, 20.0]));
         tool.release(&w, Some([500.0, 20.0]));
         assert!(matches!(tool.ghost(&w, Some([20.0, 500.0])), Ghost::RoadGrid { validity: Err("tool-error-grid-too-large"), .. }));
+    }
+
+    #[test]
+    fn roads_are_raised_at_the_chosen_height() {
+        let mut w = world();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
+        tool.raise(3);
+        tool.raise(100);
+        assert_eq!(tool.elevation_m, 20.0, "borné");
+        tool.raise(-5);
+        assert_eq!(tool.elevation_m, 7.5);
+        tool.release(&w, Some([40.0, 100.0]));
+        let commands = tool.release(&w, Some([300.0, 100.0]));
+        let [Command::BuildRoadAt { elevation, .. }] = commands.as_slice() else { panic!("pose en hauteur attendue : {commands:?}") };
+        assert_eq!(*elevation, [Fixed::from_ratio(15, 2); 2]);
+        for c in commands {
+            w.queue(c);
+        }
+        w.tick();
+        // Depuis le bout du viaduc, au sol : la rampe de 7,5 m doit faire
+        // 125 m au moins.
+        tool.elevation_m = 0.0;
+        let Ghost::Road { elevation, validity, .. } = tool.ghost(&w, Some([360.0, 100.0])) else { panic!("route attendue") };
+        assert_eq!(elevation, [7.5, 0.0], "le bout posé garde la hauteur du viaduc");
+        assert_eq!(validity, Err("tool-error-too-steep"));
+        let Ghost::Road { validity, .. } = tool.ghost(&w, Some([440.0, 100.0])) else { panic!("route attendue") };
+        assert_eq!(validity, Ok(()));
+        // Au sol partout : la commande d'avant.
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
+        tool.release(&w, Some([40.0, 300.0]));
+        assert!(matches!(tool.release(&w, Some([300.0, 300.0])).as_slice(), [Command::BuildCurve { .. }]));
     }
 
     #[test]

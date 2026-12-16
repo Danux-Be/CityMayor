@@ -76,7 +76,7 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 | Lot | Contenu | Règles | On valide sur |
 |---|---|---|---|
 | R1 (fait) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
-| R2 | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
+| R2 (R2a fait) | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
 | R3 | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
 | R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 31 | Une rue de chaque type, vue de près |
 | R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 32 | Un carrefour encombré dégagé par des feux et une voie de tourne |
@@ -169,6 +169,35 @@ R1 se livre en trois parties :
   règle d'annulation.
 - Avant les règles 28 : pas d'annulation des routes, pas de remplacement,
   un quadrillage reste une commande par rue.
+
+## Lot R2 en détail
+
+R2 se livre en deux parties :
+- **R2a** : hauteur voulue (simulation, outil, profil en long), règles 29 ;
+- **R2b** : murs de soutènement, quais, piles et portails de tunnel (rendu).
+
+## Ce que fait R2a : hauteur voulue (règles 29)
+
+- Chaque nœud porte une hauteur voulue au-dessus du sol (`RoadNode::elevation`,
+  de −20 à +20 m). Une route est interpolée entre ses deux nœuds ; une
+  coupe (croisement, raccord en T) prend la hauteur du point coupé.
+- **Outil** : Page précédente / suivante, ou les boutons « Raise » et
+  « Lower » du sous-menu des routes, par pas de 2,5 m. Un bout posé sur un
+  nœud existant garde sa hauteur : partir du bout d'une rue au sol avec une
+  hauteur choisie fait une rampe. Une rampe trop raide (6 % pour une rue,
+  4,5 % pour une autoroute, 9 % pour un chemin) est refusée. L'infobulle
+  donne la hauteur.
+- **Croisements** : à 5 m d'écart de hauteur ou plus, deux routes se
+  croisent sans carrefour (saut-de-mouton), et un bout ne se raccorde pas
+  en T au milieu d'une route d'une autre hauteur.
+- **Riverains** : au-delà de 4 m au-dessus ou au-dessous du sol, une route
+  ne dessert pas les parcelles. Sous 6 m, en tunnel, elle ne prend pas de
+  place en surface et passe sous les services.
+- **Rendu** : le profil en long vise le sol plus la hauteur voulue ; pont,
+  tranchée et tunnel en découlent comme avant.
+- La commande `BuildRoadAt` porte les deux hauteurs ; à hauteur nulle,
+  l'outil envoie toujours `BuildCurve`. Avant les règles 29, la hauteur
+  est ignorée.
 
 ## Points d'attention
 

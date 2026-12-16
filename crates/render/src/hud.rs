@@ -519,6 +519,8 @@ enum Action {
     Spacing(usize),
     /// Accroche du tracé de route, activée ou coupée au clic.
     Snap(SnapKind),
+    /// Hauteur voulue des routes : un pas plus haut (`+1`) ou plus bas.
+    Raise(i32),
     Roundabout(usize),
     Zone(ZoneType),
     ServiceGroup(ServiceGroup),
@@ -843,6 +845,8 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::RoadMode(RoadMode::Parallel) => "parallel",
         Action::RoadMode(RoadMode::Replace) => "replace",
         Action::Spacing(_) => "snap_length",
+        Action::Raise(1) => "raise",
+        Action::Raise(_) => "lower",
         Action::Snap(kind) => kind.icon(),
         Action::Roundabout(i) => {
             if i >= 2 {
@@ -1350,6 +1354,8 @@ fn setup_hud(
         for kind in SnapKind::ALL {
             spawn_button(p, &hud_font, t(kind.message_key()), Action::Snap(kind), 0.0);
         }
+        spawn_button(p, &hud_font, t("tool-raise"), Action::Raise(1), 0.0);
+        spawn_button(p, &hud_font, t("tool-lower"), Action::Raise(-1), 0.0);
         for (i, (key, _)) in RoadSpec::CATALOGUE.iter().enumerate() {
             spawn_button(p, &hud_font, t(key), Action::Road(i), 0.0);
         }
@@ -2102,7 +2108,9 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::MetroTool(level) => tools.controller.tool == Tool::Metro { level },
         Action::ToggleLines => tools.lines_open,
         Action::Line(LineChange::Articulated) => transit::articulated(tools, &sim.world),
-        Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::NextAlert | Action::LineStep(_) | Action::Line(_) | Action::Taxi(_) => false,
+        Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::Raise(_) | Action::NextAlert | Action::LineStep(_) | Action::Line(_) | Action::Taxi(_) => {
+            false
+        }
     }
 }
 
@@ -2149,6 +2157,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             *flag = !*flag;
         }
         Action::Spacing(i) => tools.controller.spacing_m = SPACINGS_M[i],
+        Action::Raise(steps) => tools.controller.raise(steps),
         Action::RoadMode(m) => {
             tools.road_mode = m;
             let tool = road_tool(tools);
@@ -2566,6 +2575,12 @@ fn tool_input(
     let free = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if tools.controller.free != free {
         tools.controller.free = free;
+    }
+    // Page précédente / suivante : hauteur voulue des routes.
+    for (key, steps) in [(KeyCode::PageUp, 1), (KeyCode::PageDown, -1)] {
+        if keys.just_pressed(key) {
+            tools.controller.raise(steps);
+        }
     }
     let cursor = windows.iter().next().and_then(Window::cursor_position);
     if tools.controller.tool == Tool::Select {
@@ -4184,7 +4199,7 @@ fn guide_mesh(world: &World, guides: &[city_ui::tools::Guide], data: &mut urban:
 }
 
 /// Ruban de route fantôme le long d'une courbe (m), au-dessus du sol.
-fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f32; 2], spec: RoadSpec) -> RoadStrip {
+fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f32; 2], spec: RoadSpec, elevation: [f32; 2]) -> RoadStrip {
     let c0 = [from[0] + fh[0], from[1] + fh[1]];
     let c1 = [to[0] - th[0], to[1] - th[1]];
     let plan: Vec<[f32; 2]> = (0..=24)
@@ -4196,7 +4211,7 @@ fn ghost_strip(world: &World, from: [f32; 2], to: [f32; 2], fh: [f32; 2], th: [f
         })
         .collect();
     // Même profil que la route construite : le fantôme montre le pont.
-    let (points, structure) = crate::profile::profile(world, &crate::profile::densify(&plan), spec, 0.9, &[]);
+    let (points, structure) = crate::profile::profile_pinned(world, &crate::profile::densify(&plan), spec, 0.9, &[], [None, None], elevation);
     RoadStrip {
         points,
         half_width_m: roads::Profile::of(spec).half_width(),
@@ -4224,8 +4239,8 @@ fn update_ghost(
     last.clone_from(&tools.ghost);
     let world = &sim.world;
     let (data, handle) = match &tools.ghost {
-        Some(Ghost::Road { from, to, from_handle, to_handle, spec, validity, .. }) => {
-            let strip = ghost_strip(world, *from, *to, *from_handle, *to_handle, *spec);
+        Some(Ghost::Road { from, to, from_handle, to_handle, spec, validity, elevation, .. }) => {
+            let strip = ghost_strip(world, *from, *to, *from_handle, *to_handle, *spec, *elevation);
             let handle = if validity.is_ok() { &materials.valid } else { &materials.invalid };
             (roads::road_mesh(world, &[strip]), handle.clone())
         }
@@ -4236,7 +4251,7 @@ fn update_ghost(
                 .iter()
                 .enumerate()
                 .map(|(i, (a, b))| {
-                    let mut strip = ghost_strip(world, *a, *b, [0.0, 0.0], [0.0, 0.0], *spec);
+                    let mut strip = ghost_strip(world, *a, *b, [0.0, 0.0], [0.0, 0.0], *spec, [0.0; 2]);
                     strip.nodes = [u32::MAX - 1 - 2 * i as u32, u32::MAX - 2 - 2 * i as u32];
                     strip
                 })
@@ -4245,7 +4260,7 @@ fn update_ghost(
             (roads::road_mesh(world, &strips), handle.clone())
         }
         Some(Ghost::Control { from, control }) => {
-            let strip = ghost_strip(world, *from, *control, [0.0, 0.0], [0.0, 0.0], RoadSpec::GRAVEL);
+            let strip = ghost_strip(world, *from, *control, [0.0, 0.0], [0.0, 0.0], RoadSpec::GRAVEL, [0.0; 2]);
             (roads::road_mesh(world, &[strip]), materials.valid.clone())
         }
         Some(Ghost::Roundabout { center, radius_m, spec, validity }) => {
@@ -4630,9 +4645,16 @@ fn update_tooltip(
     };
     let hint = texts.text(tools.controller.tool.hint_key(tools.controller.step()));
     let (message, error) = match &tools.ghost {
-        Some(Ghost::Road { spec, length_m, validity, angle_deg, slope_pct, .. }) => {
+        Some(Ghost::Road { spec, length_m, validity, angle_deg, slope_pct, elevation, .. }) => {
             let mut details =
                 texts.format("tool-road-details", &[("name", Arg::from(text::road_type(&texts, *spec))), ("length", Arg::from(length_m.round()))]);
+            if *elevation != [0.0; 2] {
+                let meters = |e: f32| format!("{e:+}");
+                let heights =
+                    if elevation[0] == elevation[1] { meters(elevation[0]) } else { format!("{} → {}", meters(elevation[0]), meters(elevation[1])) };
+                details.push_str(" · ");
+                details.push_str(&texts.format("tool-road-height", &[("meters", Arg::from(heights))]));
+            }
             if let Some(angle) = angle_deg {
                 details.push_str(" · ");
                 details.push_str(&texts.format("tool-road-angle", &[("angle", Arg::from(angle.round()))]));
@@ -5243,6 +5265,13 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
             vec![(true, true, p(-40.0, 2.0)), (false, false, p(0.0, 170.0))],
         ),
         ("31-remplacement-annule", Tool::Road { spec: RoadSpec::ONE_WAY, mode: RoadMode::Replace }, vec![(false, false, p(0.0, 170.0))]),
+        // Hauteur : une rue au sol, une rampe jusqu'à 5 m, un viaduc qui
+        // passe au-dessus de la rue de test sans carrefour, puis la
+        // descente.
+        ("32-hauteur-rampe", road, vec![(true, true, p(-60.0, -220.0)), (true, true, p(-60.0, -124.0)), (false, false, p(-60.0, -30.0))]),
+        ("33-hauteur-viaduc-fantome", road, vec![(true, true, p(-60.0, -30.0)), (false, false, p(-60.0, 34.0))]),
+        ("34-hauteur-viaduc", road, vec![(true, true, p(-60.0, 34.0)), (false, false, p(-60.0, 130.0))]),
+        ("35-hauteur-descente", road, vec![(true, true, p(-60.0, 130.0)), (false, false, p(-60.0, 130.0))]),
     ]
 }
 
@@ -5271,6 +5300,9 @@ fn tool_test(
             if name == "25-route-accroches" || name == "28-continu-fantome" {
                 // De près : l'arc de l'angle et les tirets se lisent.
                 camera.look_at(Vec3::new(TEST_X + 100.0, 0.0, TEST_Z + 15.0), 0.35, 0.95, 130.0);
+            } else if name.contains("hauteur") {
+                // De côté : la hauteur du viaduc se lit.
+                camera.look_at(Vec3::new(TEST_X - 60.0, 0.0, TEST_Z), 1.9, 0.3, 110.0);
             } else if name.contains("remplacement") {
                 // Presque d'aplomb : la rue se voit entre ses maisons.
                 camera.look_at(Vec3::new(TEST_X - 40.0, 0.0, TEST_Z + 10.0), 0.35, 1.3, 120.0);
@@ -5281,6 +5313,7 @@ fn tool_test(
         if tools.controller.tool != tool {
             tools.controller.set_tool(tool);
         }
+        tools.controller.elevation_m = if name.starts_with("33") || name.starts_with("34") { 5.0 } else { 0.0 };
         // Terrain et peinture : sous-menu ouvert ; étape 19 : annuler.
         tools.open = match tool {
             Tool::Terrain { .. } => Some(Category::Terrain),

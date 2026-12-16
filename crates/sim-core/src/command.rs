@@ -85,6 +85,10 @@ pub enum Command {
     /// construction). Des poignées nulles produisent une droite, donc l'UI n'a
     /// qu'un seul chemin de code pour les deux cas.
     BuildCurve { from: Point, to: Point, from_handle: Point, to_handle: Point, spec: RoadSpec },
+    /// Comme `BuildCurve`, à la hauteur voulue aux deux bouts (m au-dessus
+    /// du sol, négative dessous ; règles 29). Un bout posé sur un nœud
+    /// existant garde la hauteur de ce nœud.
+    BuildRoadAt { from: Point, to: Point, from_handle: Point, to_handle: Point, spec: RoadSpec, elevation: [Fixed; 2] },
     /// Pose un rond-point de rayon `radius_m` (axe de l'anneau) centré sur
     /// `center`. Les rues qui y aboutissent se raccordent à ses 8 nœuds
     /// (aux points cardinaux et diagonaux) par l'accroche habituelle.

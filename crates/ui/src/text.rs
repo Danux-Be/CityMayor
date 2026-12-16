@@ -311,7 +311,17 @@ mod tests {
         ] {
             keys.extend((0..4).map(|step| tool.hint_key(step)));
         }
-        keys.extend(["tool-error-too-short", "tool-error-water", "error-out-of-bounds", "tool-error-grid-too-large", "tool-error-parallel-too-close"]);
+        keys.extend([
+            "tool-error-too-short",
+            "tool-error-water",
+            "error-out-of-bounds",
+            "tool-error-grid-too-large",
+            "tool-error-parallel-too-close",
+            "tool-error-too-steep",
+            "tool-raise",
+            "tool-lower",
+            "tool-road-height",
+        ]);
         keys.extend(crate::tools::RoadMode::ALL.iter().map(|m| m.message_key()));
         let missing: Vec<_> = keys.into_iter().filter(|k| !en.has(k)).collect();
         assert!(missing.is_empty(), "clés absentes de locales/en : {missing:?}");

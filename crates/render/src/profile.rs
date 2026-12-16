@@ -81,11 +81,13 @@ pub fn densify(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
 /// passage supérieur `(abscisse, hauteur minimale de chaussée)`.
 #[must_use]
 pub fn profile(world: &World, plan: &[[f32; 2]], spec: RoadSpec, lift: f32, above: &[(f32, f32)]) -> (Vec<[f32; 3]>, Vec<Structure>) {
-    profile_pinned(world, plan, spec, lift, above, [None, None])
+    profile_pinned(world, plan, spec, lift, above, [None, None], [0.0, 0.0])
 }
 
 /// Comme [`profile`], avec la hauteur imposée aux bouts (`Some`) : une
-/// route qui entre dans un rond-point arrive à son niveau.
+/// route qui entre dans un rond-point arrive à son niveau. `elevation` :
+/// hauteur voulue au-dessus du sol à chaque bout (règles 29), interpolée
+/// le long de la route ; zéro, le profil suit le sol.
 #[must_use]
 pub fn profile_pinned(
     world: &World,
@@ -94,6 +96,7 @@ pub fn profile_pinned(
     lift: f32,
     above: &[(f32, f32)],
     ends: [Option<f32>; 2],
+    elevation: [f32; 2],
 ) -> (Vec<[f32; 3]>, Vec<Structure>) {
     let n = plan.len();
     let mut s = Vec::with_capacity(n);
@@ -110,7 +113,9 @@ pub fn profile_pinned(
     let raised: Vec<Option<f32>> = plan.iter().map(|p| crate::nature::water_level_m(world, p[0], p[1]).filter(|l| *l > water_level)).collect();
     let wet: Vec<bool> = ground.iter().zip(&raised).map(|(g, r)| r.is_some() || *g < water_level + 0.3).collect();
     let level = |i: usize| raised[i].unwrap_or(water_level);
-    let mut h: Vec<f32> = ground.iter().enumerate().map(|(i, g)| g.max(level(i)) + lift).collect();
+    let along = |i: usize| if acc > 0.0 { s[i] / acc } else { 0.0 };
+    let wanted = |i: usize| elevation[0] + (elevation[1] - elevation[0]) * along(i);
+    let mut h: Vec<f32> = ground.iter().enumerate().map(|(i, g)| g.max(level(i)) + lift + wanted(i)).collect();
     if let Some(y) = ends[0] {
         h[0] = y;
     }
