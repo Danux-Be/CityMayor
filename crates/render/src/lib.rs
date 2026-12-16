@@ -31,6 +31,7 @@
 pub mod boats;
 pub mod camera;
 pub mod catalog;
+pub mod civic;
 pub mod contours;
 pub mod corners;
 pub mod daylight;

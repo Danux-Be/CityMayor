@@ -1180,12 +1180,8 @@ impl World {
         if !self.roads.wear_rules() {
             return;
         }
-        let removed: Vec<(crate::road::RoadSegment, u32)> = change
-            .segments
-            .iter()
-            .filter(|c| c.after.is_none())
-            .filter_map(|c| c.before.map(|s| (s, self.roads.wear_ppm(SegmentId::new(c.index)))))
-            .collect();
+        let removed: Vec<(crate::road::RoadSegment, u32)> =
+            change.segments.iter().filter(|c| c.after.is_none()).filter_map(|c| c.before.map(|s| (s, self.roads.wear_ppm(SegmentId::new(c.index))))).collect();
         for c in &change.segments {
             let Some(after) = &c.after else { continue };
             let wear = match &c.before {

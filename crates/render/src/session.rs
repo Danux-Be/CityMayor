@@ -34,6 +34,7 @@ pub fn scenario_with_rules(name: &str, rules: u32) -> Option<World> {
         "valley" => Some(scene::valley_map()),
         "block" => Some(scene::small_block()),
         "services" => Some(scene::service_parade()),
+        "civic" => Some(scene::civic_parade()),
         "corners" => Some(scene::corner_district()),
         "interchanges" => Some(scene::interchange_test()),
         "streets" => Some(scene::streets_test()),
