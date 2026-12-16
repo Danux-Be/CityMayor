@@ -5287,6 +5287,9 @@ fn streets_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         .enumerate()
         .map(|(i, (key, _))| (&*Box::leak(format!("r{:02}-{key}", i + 1).into_boxed_str()), Tool::Select, vec![]))
         .collect();
+    // Raquettes au bout des rues (R4c) : une de près, puis la rangée.
+    steps.push(("r97-raquette", Tool::Select, vec![]));
+    steps.push(("r98-raquettes", Tool::Select, vec![]));
     steps.push(("r99-carrefours", Tool::Select, vec![]));
     steps
 }
@@ -5443,6 +5446,10 @@ fn tool_test(
                 let i = name.get(1..3).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
                 if i == 99 {
                     camera.look_at(Vec3::new(450.0, 0.0, crate::scene::streets_test_row(4)), 0.6, 0.8, 120.0);
+                } else if i == 97 {
+                    camera.look_at(Vec3::new(crate::scene::STREETS_TEST_END_X, 0.0, crate::scene::streets_test_row(2)), 2.3, 0.75, 45.0);
+                } else if i == 98 {
+                    camera.look_at(Vec3::new(crate::scene::STREETS_TEST_END_X - 20.0, 0.0, crate::scene::streets_test_row(5)), 2.0, 0.9, 190.0);
                 } else {
                     camera.look_at(Vec3::new(crate::scene::STREETS_TEST_X, 0.0, crate::scene::streets_test_row(i - 1)), 0.45, 0.62, 38.0);
                 }

@@ -1158,6 +1158,8 @@ pub fn interchange_test() -> World {
 
 /// Carte « rues » (`CITYMAYOR_TOOLTEST=rues`) : abscisse du milieu des rues.
 pub const STREETS_TEST_X: f32 = 300.0;
+/// Bout est des rues du test : une impasse, donc une raquette (R4c).
+pub const STREETS_TEST_END_X: f32 = 700.0;
 
 /// Ordonnée de la rue du type `i` du catalogue sur la carte « rues ».
 #[must_use]
@@ -1176,7 +1178,7 @@ pub fn streets_test() -> World {
     let mut last_street = 0.0f32;
     for (i, (_, spec)) in RoadSpec::CATALOGUE.iter().enumerate() {
         let z = streets_test_row(i);
-        world.queue(Command::BuildRoad { from: at(60.0, z), to: at(700.0, z), spec: *spec });
+        world.queue(Command::BuildRoad { from: at(60.0, z), to: at(STREETS_TEST_END_X, z), spec: *spec });
         if spec.class != sim_core::RoadClass::Highway {
             last_street = z;
             let row = (z / 8.0) as u32;
