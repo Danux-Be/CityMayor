@@ -617,6 +617,91 @@ pub(crate) fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
     millimeters * 36 / (10 * u64::from(car_kph(network, seg.spec))) + penalty
 }
 
+/// [`route_between`] à partir des règles 35 : la recherche suit les
+/// tronçons parcourus (état : segment et sens), pour compter le mouvement à
+/// chaque nœud ([`RoadNetwork::movement_ms`]) : tourner à gauche attend,
+/// et peut être interdit ; pas de demi-tour hors des impasses.
+fn route_by_legs(network: &RoadNetwork, from: SegmentId, to: (SegmentId, Point), now: Tick) -> Option<Vec<(SegmentId, bool)>> {
+    let (to, target) = to;
+    let to_seg = network.segment(to)?;
+    let from_seg = network.segment(from)?;
+    let key = |segment: SegmentId, forward: bool| u64::from(segment.raw()) * 2 + u64::from(forward);
+    let unkey = |k: u64| (SegmentId::new((k / 2) as u32), k % 2 == 1);
+    // Heuristique : du nœud d'arrivée du tronçon à la cible, à 120 km/h.
+    let heuristic = |segment: SegmentId, forward: bool| -> u64 {
+        network.segment(segment).and_then(|s| network.node(if forward { s.b } else { s.a })).map_or(0, |node| {
+            let d = node.pos.distance(target);
+            (d.raw().max(0) as u64 * 30) >> crate::fixed::FRAC_BITS
+        })
+    };
+    let mut best: HashMap<u64, u64> = HashMap::new();
+    let mut came: HashMap<u64, u64> = HashMap::new();
+    let mut open: BinaryHeap<Reverse<(u64, u64)>> = BinaryHeap::new();
+    for forward in [true, false] {
+        let lanes = if forward { from_seg.spec.forward_lanes } else { from_seg.spec.backward_lanes };
+        if lanes > 0 {
+            let g = leg_ms(network, from, forward) / 2;
+            best.insert(key(from, forward), g);
+            open.push(Reverse((g + heuristic(from, forward), key(from, forward))));
+        }
+    }
+    // Arrivée : entrer sur le segment visé dans un sens permis.
+    let goal = |segment: SegmentId, forward: bool| segment == to && if forward { to_seg.spec.forward_lanes > 0 } else { to_seg.spec.backward_lanes > 0 };
+    let mut reached = None;
+    let mut expanded = 0u32;
+    while let Some(Reverse((f, k))) = open.pop() {
+        let (segment, forward) = unkey(k);
+        let g = best.get(&k).copied().unwrap_or(u64::MAX);
+        let is_goal = goal(segment, forward) && came.contains_key(&k);
+        if f > g + if is_goal { 0 } else { heuristic(segment, forward) } {
+            continue; // entrée périmée
+        }
+        if is_goal {
+            reached = Some(k);
+            break;
+        }
+        expanded += 1;
+        if expanded > 100_000 {
+            return None;
+        }
+        let Some(seg) = network.segment(segment) else { continue };
+        let node = if forward { seg.b } else { seg.a };
+        for edge in network.neighbors(node) {
+            let Some(next) = network.segment(edge.segment) else { continue };
+            if !next.is_open(now) {
+                continue;
+            }
+            let next_forward = edge.from == next.a;
+            let Some(turn) = network.movement_ms((segment, forward), (edge.segment, next_forward)) else { continue };
+            let nk = key(edge.segment, next_forward);
+            // Le segment visé : on y entre, sans le parcourir.
+            let (cost, h) = if goal(edge.segment, next_forward) {
+                (g + turn, 0)
+            } else if edge.segment == to {
+                continue;
+            } else {
+                (g + turn + leg_ms(network, edge.segment, next_forward), heuristic(edge.segment, next_forward))
+            };
+            if best.get(&nk).is_none_or(|b| cost < *b) {
+                best.insert(nk, cost);
+                came.insert(nk, k);
+                open.push(Reverse((cost + h, nk)));
+            }
+        }
+    }
+    let mut cur = reached?;
+    let mut path = vec![unkey(cur)];
+    while let Some(&prev) = came.get(&cur) {
+        path.push(unkey(prev));
+        cur = prev;
+        if path.len() > 100_000 {
+            return None;
+        }
+    }
+    path.reverse();
+    Some(path)
+}
+
 /// Temps pour parcourir un segment dans un sens (ms), attente au
 /// carrefour d'arrivée comprise : selon son régime et sa charge à partir des
 /// règles 34, sinon comme [`travel_ms`].
@@ -656,6 +741,9 @@ pub fn route_between(network: &RoadNetwork, from: SegmentId, to: (SegmentId, Poi
     }
     if from == to {
         return Some(vec![(from, from_seg.spec.forward_lanes > 0)]);
+    }
+    if network.turn_rules() {
+        return route_by_legs(network, from, (to, target), now);
     }
     // Départs : les bouts du segment de départ atteignables depuis la parcelle.
     let half = travel_ms(network, from) / 2;

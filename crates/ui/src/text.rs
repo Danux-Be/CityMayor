@@ -293,7 +293,7 @@ mod tests {
             Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Parallel },
             Tool::Roundabout { radius_m: 20 },
             Tool::Interchange { kind: sim_core::interchange::InterchangeKind::Diamond },
-            Tool::Junction { mode: None },
+            Tool::Junction { edit: crate::tools::JunctionEdit::Crossings },
             Tool::Zone { zone: ZoneType::Residential, brush_m: None },
             Tool::Zone { zone: ZoneType::Residential, brush_m: Some(12) },
             Tool::Bulldoze,
@@ -332,11 +332,13 @@ mod tests {
             "tool-error-junction-rules",
             "tool-error-junction-none",
             "tool-error-junction-same",
+            "tool-error-junction-turn-rules",
             "tool-junction-details",
             "tool-junction-crossings-on",
             "tool-junction-crossings-off",
         ]);
-        keys.extend(sim_core::JunctionMode::ALL.iter().map(|m| m.message_key()));
+        keys.extend(crate::tools::JunctionEdit::ALL.iter().map(|e| e.message_key()));
+        keys.extend(["tool-junction-turns", "tool-junction-left-allowed", "tool-junction-left-banned"]);
         keys.extend(crate::tools::RoadMode::ALL.iter().map(|m| m.message_key()));
         keys.extend(sim_core::interchange::InterchangeKind::ALL.iter().map(|k| k.key()));
         let missing: Vec<_> = keys.into_iter().filter(|k| !en.has(k)).collect();

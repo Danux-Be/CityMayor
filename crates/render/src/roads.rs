@@ -538,8 +538,31 @@ fn cross_section(
     // Zone hachurée d'un double sens asymétrique : deux lignes continues et
     // des bandes à 45° tous les 6 m.
     if let Some((h0, h1)) = profile.hatched().filter(|_| paint) {
-        line(mesh, path, h0 + LINE_M * 0.5, m0, m1, 0.0, 0.0, 0.0);
-        line(mesh, path, h1 - LINE_M * 0.5, m0, m1, 0.0, 0.0, 0.0);
+        // Voie de tourne (règles 35) : au bout où arrive le sens léger, la
+        // zone devient une poche de 35 m, ouverte côté voies, flèche à gauche.
+        let light_forward = h0 > 0.0;
+        let pocket = if light_forward { caps[1].turn_lane } else { caps[0].turn_lane };
+        let room = (m1 - m0 - 10.0).clamp(0.0, POCKET_M);
+        let (a, b) = if pocket && room > 12.0 { if light_forward { (m0, m1 - room) } else { (m0 + room, m1) } } else { (m0, m1) };
+        let lane_side = if light_forward { h1 - LINE_M * 0.5 } else { h0 + LINE_M * 0.5 };
+        let (p0, p1) = if light_forward { (b, m1) } else { (m0, a) };
+        // Côté voies : la ligne s'ouvre (tirets) le long de la poche.
+        for (o, solid) in [(h0 + LINE_M * 0.5, h0 + LINE_M * 0.5 != lane_side), (h1 - LINE_M * 0.5, h1 - LINE_M * 0.5 != lane_side)] {
+            if solid || p1 - p0 < 1.0 {
+                line(mesh, path, o, m0, m1, 0.0, 0.0, 0.0);
+            } else if light_forward {
+                line(mesh, path, o, m0, p0, 0.0, 0.0, 0.0);
+                line(mesh, path, o, p0, p1, 2.0, 2.0, 0.0);
+            } else {
+                line(mesh, path, o, p0, p1, 2.0, 2.0, 0.0);
+                line(mesh, path, o, p1, m1, 0.0, 0.0, 0.0);
+            }
+        }
+        if p1 - p0 >= 1.0 {
+            let tip = if light_forward { m1 - 6.0 } else { m0 + 6.0 };
+            left_arrow(mesh, path, (h0 + h1) * 0.5, tip, light_forward);
+        }
+        let (m0, m1) = (a, b);
         let w = h1 - h0;
         let mut s = m0 + 2.0;
         while s + w + 0.5 < m1 {
@@ -673,6 +696,34 @@ fn arrow(mesh: &mut UrbanMesh, path: &Path, o0: f32, o1: f32, s: f32, forward: b
     mesh.polygon(&quad, &uv, Layer::Arrow, WHITE, UP);
 }
 
+/// Longueur d'une poche de tourne à gauche (m).
+const POCKET_M: f32 = 35.0;
+
+/// Flèche de tourne-à-gauche peinte, pointe à l'abscisse `s`, au milieu
+/// de la voie (décalage `o`), pour un sens de marche (`forward` : `s`
+/// croissant). La gauche du sens de marche est du côté des décalages
+/// négatifs.
+fn left_arrow(mesh: &mut UrbanMesh, path: &Path, o: f32, s: f32, forward: bool) {
+    let (dir, lat) = if forward { (1.0, -1.0) } else { (-1.0, 1.0) };
+    if s - 4.0 < 0.0 || s + 4.0 > path.length() {
+        return;
+    }
+    let lift = |p: [f32; 3]| [p[0], p[1] + PAINT_LIFT_M, p[2]];
+    let at = |ds: f32, dl: f32| lift(offset_point(path, s + dir * ds, o + lat * dl));
+    // Hampe (3 m), coude, pointe vers la gauche.
+    let parts: [Vec<[f32; 3]>; 3] = [
+        vec![at(-3.2, -0.09), at(-0.3, -0.09), at(-0.3, 0.09), at(-3.2, 0.09)],
+        vec![at(-0.48, -0.09), at(-0.3, -0.09), at(-0.3, 0.9), at(-0.48, 0.9)],
+        vec![at(-0.95, 0.9), at(0.15, 0.9), at(-0.4, 1.55)],
+    ];
+    for mut part in parts {
+        // Même sens de tour que les bandes hachurées, vues d'en haut (le
+        // repère (avancée, gauche) est l'inverse de (s, décalage)).
+        part.reverse();
+        mesh.surface(&part, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Marking, WHITE, UP);
+    }
+}
+
 /// Balises de chantier en travers de la chaussée à l'abscisse `s`.
 fn beacons(mesh: &mut UrbanMesh, path: &Path, s: f32, half: f32) {
     let (p, n) = path.at(s.clamp(0.0, path.length()));
@@ -803,6 +854,10 @@ pub(crate) struct EndCap {
     /// et talus rejoignent ceux de la bretelle ; sa ligne intérieure part de
     /// la rive de la chaussée (musoir en V).
     pub flare: Option<[[f32; 3]; 5]>,
+    /// Voie de tourne à gauche à l'entrée du carrefour (règles 35).
+    pub turn_lane: bool,
+    /// Tourner à gauche interdit à l'entrée (règles 35).
+    pub no_left: bool,
 }
 
 /// Longueur d'une voie d'accélération ou de décélération, biseau compris.
@@ -1098,12 +1153,24 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
         let lanes = profile.lanes();
         // Passages piétons et lignes d'arrêt (ou de cédez-le-passage).
         for (k, cap) in caps.iter().enumerate() {
-            if !cap.crossing && cap.control == Control::Priority {
-                continue;
-            }
             let at_start = k == 0;
             let edge = if at_start { s0 } else { s1 };
             let dir = if at_start { 1.0 } else { -1.0 };
+            // Voie de tourne (règles 35) : la voie entrante la plus au centre,
+            // deux flèches à gauche avant la ligne d'arrêt.
+            let incoming: Vec<&(f32, f32, bool)> = lanes.iter().filter(|l| l.2 != at_start).collect();
+            if cap.turn_lane && incoming.len() >= 2 {
+                let inner = if at_start { incoming.iter().max_by(|a, b| a.1.total_cmp(&b.1)) } else { incoming.iter().min_by(|a, b| a.0.total_cmp(&b.0)) };
+                if let Some(lane) = inner {
+                    let first = edge + dir * (CROSSING_GAP_M + CROSSING_WIDTH_M + STOP_LINE_GAP_M + 6.0);
+                    for step in [0.0, 14.0] {
+                        left_arrow(mesh, &path, (lane.0 + lane.1) * 0.5, first + dir * step, !at_start);
+                    }
+                }
+            }
+            if !cap.crossing && cap.control == Control::Priority {
+                continue;
+            }
             let mut line_at = edge + dir * 0.6;
             if cap.crossing {
                 zebra(mesh, &path, -half + 0.4, half - 0.4, edge + dir * CROSSING_GAP_M, edge + dir * (CROSSING_GAP_M + CROSSING_WIDTH_M));
@@ -2350,6 +2417,9 @@ fn junction(
         // Gauche en s'éloignant = gauche du ruban s'il part d'ici.
         cap.side = if arm.start { [tl, tr] } else { [tr, tl] };
         cap.crossing = setting.crossings && n >= 3 && !arm.ring && arm.open && arm.walk.iter().any(|w| *w > 0.0) && arm.class != RoadClass::Highway;
+        let turns = world.roads().turn_rules() && n >= 3 && !ring_node && arm.open && arm.class != RoadClass::Highway;
+        cap.turn_lane = turns && setting.turn_lanes;
+        cap.no_left = turns && setting.no_left;
     }
     let controls = controls(&arms, ring_node, setting.mode);
     for (arm, control) in arms.iter().zip(&controls) {
@@ -2494,18 +2564,27 @@ fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Contro
     for (k, arm) in arms.iter().enumerate() {
         let control = controls[k];
         let lanes = incoming_lanes(arm);
-        if control == Control::Priority || lanes.is_empty() {
+        let cap = caps[arm.strip][usize::from(!arm.start)];
+        if (control == Control::Priority && !cap.no_left) || lanes.is_empty() {
             continue;
         }
-        let cap = caps[arm.strip][usize::from(!arm.start)];
         let t = cores[k] + if cap.crossing { CROSSING_GAP_M + CROSSING_WIDTH_M + STOP_LINE_GAP_M } else { 0.8 } + 0.4;
         let o = lanes.iter().map(|l| l.0).fold(f32::INFINITY, f32::min).min(-arm.half) - 0.7;
         let foot = arm.at(t, o, if arm.walk[0] > 0.0 { CURB_M } else { 0.0 });
+        // Interdit de tourner à gauche (règles 35) : sous le panneau du
+        // régime, ou sur son propre poteau (feux, axe prioritaire).
+        let no_left: &[(SignFace, f32)] = if cap.no_left { &[(SignFace::NoLeft, 2.2)] } else { &[] };
         match control {
+            Control::Stop if cap.no_left => sign_post(mesh, arm, foot, &[(SignFace::NoLeft, 2.0), (SignFace::Stop, 2.85)]),
             Control::Stop => sign_post(mesh, arm, foot, &[(SignFace::Stop, 2.2)]),
             Control::GiveWay if arm_ring_entry(arms) => sign_post(mesh, arm, foot, &[(SignFace::GiveWay, 2.0), (SignFace::Roundabout, 2.85)]),
+            Control::GiveWay if cap.no_left => sign_post(mesh, arm, foot, &[(SignFace::NoLeft, 2.0), (SignFace::GiveWay, 2.85)]),
             Control::GiveWay => sign_post(mesh, arm, foot, &[(SignFace::GiveWay, 2.2)]),
+            Control::Priority => sign_post(mesh, arm, foot, no_left),
             Control::Lights => {
+                if cap.no_left {
+                    sign_post(mesh, arm, arm.at(t + 2.5, o, if arm.walk[0] > 0.0 { CURB_M } else { 0.0 }), no_left);
+                }
                 let (group, seed) = light_of(arms, arm);
                 let group = f32::from(group);
                 let mast = lanes.len() >= 2;
@@ -2515,7 +2594,6 @@ fn signals(mesh: &mut UrbanMesh, arms: &[Arm], cores: &[f32], controls: &[Contro
                     walk_lights(mesh, arm, t, o, group, seed);
                 }
             }
-            Control::Priority => {}
         }
     }
 }
@@ -2572,6 +2650,8 @@ enum SignFace {
     Stop,
     GiveWay,
     Roundabout,
+    /// Interdit de tourner à gauche (règles 35).
+    NoLeft,
 }
 
 /// Poteau et panneaux (forme découpée, face vers les conducteurs qui
@@ -2587,12 +2667,13 @@ fn sign_post(mesh: &mut UrbanMesh, arm: &Arm, foot: [f32; 3], faces: &[(SignFace
             SignFace::Stop => ([0.0, 0.0], regular(8, 0.4, std::f32::consts::PI / 8.0)),
             SignFace::GiveWay => ([0.5, 0.0], regular(3, 0.5, -std::f32::consts::FRAC_PI_2)),
             SignFace::Roundabout => ([0.0, 0.5], regular(24, 0.33, 0.0)),
+            SignFace::NoLeft => ([0.5, 0.5], regular(24, 0.33, 0.0)),
         };
         // Rayon de la forme dans sa case de 1 m (texture : rayon 0,5).
         let extent = match face {
             SignFace::Stop => 0.4 / 0.5,
             SignFace::GiveWay => 0.5 / 0.56,
-            SignFace::Roundabout => 0.33 / 0.48,
+            SignFace::Roundabout | SignFace::NoLeft => 0.33 / 0.48,
         };
         let ty = if *face == SignFace::GiveWay { 0.1 } else { 0.0 };
         let c = [foot[0] + arm.dir[0] * 0.06, foot[1] + height, foot[2] + arm.dir[1] * 0.06];
@@ -2607,7 +2688,8 @@ fn sign_post(mesh: &mut UrbanMesh, arm: &Arm, foot: [f32; 3], faces: &[(SignFace
             .collect();
         mesh.polygon(&pts, &uvs, Layer::Signs, WHITE, [arm.dir[0], 0.0, arm.dir[1]]);
         let back: Vec<[f32; 3]> = pts.iter().rev().map(|p| [p[0] - arm.dir[0] * 0.02, p[1], p[2] - arm.dir[1] * 0.02]).collect();
-        let back_uv = vec![[0.75, 0.75]; back.len()];
+        // Dos en aluminium : le coin de la quatrième case.
+        let back_uv = vec![[0.97, 0.97]; back.len()];
         mesh.polygon(&back, &back_uv, Layer::Signs, WHITE, [-arm.dir[0], 0.0, -arm.dir[1]]);
     }
 }

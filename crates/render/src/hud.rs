@@ -528,7 +528,7 @@ enum Action {
     /// Échangeur d'autoroute (règles 30).
     Interchange(InterchangeKind),
     /// Réglage de carrefour (règles 34) ; `None` : passages piétons.
-    Junction(Option<sim_core::JunctionMode>),
+    Junction(city_ui::tools::JunctionEdit),
     /// Famille de routes montrée dans le menu (règles 32 : catalogue).
     RoadFamily(sim_core::RoadFamily),
     Roundabout(usize),
@@ -865,11 +865,7 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::Interchange(InterchangeKind::Cloverleaf) => "interchange_cloverleaf",
         Action::Interchange(InterchangeKind::Diamond) => "interchange_diamond",
         Action::Interchange(InterchangeKind::Parclo) => "interchange_parclo",
-        Action::Junction(None) => "junction_crossings",
-        Action::Junction(Some(sim_core::JunctionMode::Auto)) => "junction_auto",
-        Action::Junction(Some(sim_core::JunctionMode::Lights)) => "junction_lights",
-        Action::Junction(Some(sim_core::JunctionMode::AllStop)) => "junction_all_stop",
-        Action::Junction(Some(sim_core::JunctionMode::Priority)) => "junction_priority",
+        Action::Junction(edit) => edit.icon(),
         Action::Snap(kind) => kind.icon(),
         Action::Roundabout(i) => {
             if i >= 2 {
@@ -1397,10 +1393,9 @@ fn setup_hud(
             spawn_button(p, &hud_font, t(key), Action::Roundabout(i), 0.0);
         }
         // Régime des carrefours (règles 34).
-        for mode in sim_core::JunctionMode::ALL {
-            spawn_button(p, &hud_font, t(mode.message_key()), Action::Junction(Some(mode)), 0.0);
+        for edit in city_ui::tools::JunctionEdit::ALL {
+            spawn_button(p, &hud_font, t(edit.message_key()), Action::Junction(edit), 0.0);
         }
-        spawn_button(p, &hud_font, t("junction-crossings"), Action::Junction(None), 0.0);
     });
     sub(&mut commands, Category::Services, &|p| {
         for group in ServiceGroup::ALL {
@@ -2117,7 +2112,7 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Snap(kind) => *kind.flag(&mut tools.controller.snaps.clone()),
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
         Action::Interchange(kind) => tools.controller.tool == Tool::Interchange { kind },
-        Action::Junction(mode) => tools.controller.tool == Tool::Junction { mode },
+        Action::Junction(edit) => tools.controller.tool == Tool::Junction { edit },
         Action::Zone(z) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone == z,
         Action::ZoneShape(b) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone_brush == b,
         Action::ServiceGroup(g) => tools.service_group == g,
@@ -2198,7 +2193,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         Action::Spacing(i) => tools.controller.spacing_m = SPACINGS_M[i],
         Action::Raise(steps) => tools.controller.raise(steps),
         Action::Interchange(kind) => tools.controller.set_tool(Tool::Interchange { kind }),
-        Action::Junction(mode) => tools.controller.set_tool(Tool::Junction { mode }),
+        Action::Junction(edit) => tools.controller.set_tool(Tool::Junction { edit }),
         Action::RoadMode(m) => {
             tools.road_mode = m;
             let tool = road_tool(tools);
@@ -2505,7 +2500,7 @@ fn hud_buttons(
                 spec.family() == tools.road_family && (spec.features.is_empty() || sim.world.rules() >= sim_core::PROFILE_RULES)
             }
             Action::Interchange(_) => tools.road_family == sim_core::RoadFamily::Highways,
-            Action::Junction(_) => sim.world.junction_on(),
+            Action::Junction(edit) => sim.world.junction_on() && (!edit.needs_turn_rules() || sim.world.roads().turn_rules()),
             _ => continue,
         };
         let display = if shown { Display::Flex } else { Display::None };
@@ -4784,6 +4779,23 @@ fn update_tooltip(
                     ("next_crossings", Arg::from(crossings(next.crossings))),
                 ],
             );
+            // Règles 35 : voies de tourne et gauche interdite.
+            let details = if sim.world.roads().turn_rules() {
+                let on_off = |on: bool| texts.text(if on { "tool-junction-crossings-on" } else { "tool-junction-crossings-off" });
+                let left = |banned: bool| texts.text(if banned { "tool-junction-left-banned" } else { "tool-junction-left-allowed" });
+                let turns = texts.format(
+                    "tool-junction-turns",
+                    &[
+                        ("lanes", Arg::from(on_off(now.turn_lanes))),
+                        ("next_lanes", Arg::from(on_off(next.turn_lanes))),
+                        ("left", Arg::from(left(now.no_left))),
+                        ("next_left", Arg::from(left(next.no_left))),
+                    ],
+                );
+                format!("{details}\n{turns}")
+            } else {
+                details
+            };
             match validity {
                 Ok(()) => (format!("{details}\n{hint}"), false),
                 Err("tool-error-junction-same") => (format!("{details}\n{}", texts.text("tool-error-junction-same")), true),
@@ -5335,8 +5347,14 @@ fn streets_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         .collect();
     // Carrefours réglés (R5a) : stop partout, puis sans passages piétons.
     let at = |row: usize| [450.0, crate::scene::streets_test_row(row)];
-    steps.push(("r95-stop-partout", Tool::Junction { mode: Some(sim_core::JunctionMode::AllStop) }, vec![(true, true, at(2))]));
-    steps.push(("r96-sans-passages", Tool::Junction { mode: None }, vec![(true, true, at(3))]));
+    // Voies de tourne et gauche interdite (R5b) : avenue × avenue, avenue
+    // 2+1 (poche dans la zone hachurée), rue à stationnement (sous feux).
+    use city_ui::tools::JunctionEdit;
+    steps.push(("r92-gauche-interdite", Tool::Junction { edit: JunctionEdit::NoLeft }, vec![(true, true, at(4))]));
+    steps.push(("r93-voies-de-tourne", Tool::Junction { edit: JunctionEdit::TurnLanes }, vec![(true, true, at(9))]));
+    steps.push(("r94-poche-2-1", Tool::Junction { edit: JunctionEdit::TurnLanes }, vec![(true, true, at(10))]));
+    steps.push(("r95-stop-partout", Tool::Junction { edit: JunctionEdit::Mode(sim_core::JunctionMode::AllStop) }, vec![(true, true, at(2))]));
+    steps.push(("r96-sans-passages", Tool::Junction { edit: city_ui::tools::JunctionEdit::Crossings }, vec![(true, true, at(3))]));
     // Raquettes au bout des rues (R4c) : une de près, puis la rangée.
     steps.push(("r97-raquette", Tool::Select, vec![]));
     steps.push(("r98-raquettes", Tool::Select, vec![]));
@@ -5496,8 +5514,14 @@ fn tool_test(
                 let i = name.get(1..3).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
                 if i == 99 {
                     camera.look_at(Vec3::new(450.0, 0.0, crate::scene::streets_test_row(4)), 0.6, 0.8, 120.0);
-                } else if i == 95 || i == 96 {
-                    camera.look_at(Vec3::new(450.0, 0.0, crate::scene::streets_test_row(i - 93)), 0.5, 0.7, 42.0);
+                } else if (92..=96).contains(&i) {
+                    let row = [4, 9, 10, 2, 3][i - 92];
+                    if i == 92 {
+                        // Gauche interdite : de près, face au panneau du bras ouest.
+                        camera.look_at(Vec3::new(432.0, 2.0, crate::scene::streets_test_row(row)), 0.5 + 1.5 * std::f32::consts::PI, 0.2, 13.0);
+                    } else {
+                        camera.look_at(Vec3::new(450.0, 0.0, crate::scene::streets_test_row(row)), 0.5, 0.7, 50.0);
+                    }
                 } else if i == 97 {
                     camera.look_at(Vec3::new(crate::scene::STREETS_TEST_END_X, 0.0, crate::scene::streets_test_row(2)), 2.3, 0.75, 45.0);
                 } else if i == 98 {

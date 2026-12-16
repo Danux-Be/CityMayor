@@ -122,3 +122,5 @@ junction_lights
 junction_all_stop
 junction_priority
 junction_crossings
+junction_turn_lanes
+junction_no_left

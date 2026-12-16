@@ -766,8 +766,9 @@ def label(text, cx, cy, size, z, mat):
 
 def layer_signs(scene):
     """Atlas des panneaux, quatre cases d'un mètre : stop (haut gauche),
-    cédez-le-passage (haut droite), rond-point (bas gauche), dos en
-    aluminium (bas droite). Le jeu découpe la forme dans la géométrie."""
+    cédez-le-passage (haut droite), rond-point (bas gauche), interdit de
+    tourner à gauche (bas droite, coins en aluminium : le dos des
+    panneaux). Le jeu découpe la forme dans la géométrie."""
     red = flat("rouge_signal", (0.62, 0.03, 0.04), 0.4)
     white = flat("blanc_signal", (0.92, 0.92, 0.90), 0.4)
     blue = flat("bleu_signal", (0.03, 0.18, 0.55), 0.4)
@@ -808,6 +809,24 @@ def layer_signs(scene):
         obj = bpy.data.objects.new(f"pointe_{k}", mesh)
         obj.data.materials.append(white)
         bpy.context.scene.collection.objects.link(obj)
+    # Interdit de tourner à gauche : disque blanc bordé de rouge, flèche
+    # noire qui part vers la gauche, barre rouge en travers.
+    black = flat("noir_signal", (0.02, 0.02, 0.02), 0.5)
+    ngon("gauche_bord", 1.5, 0.5, 0.48, 48, 0.01, red)
+    ngon("gauche_fond", 1.5, 0.5, 0.39, 48, 0.02, white)
+
+    def poly(name, pts, mat, z):
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([(x, y, z) for x, y in pts], [], [list(range(len(pts)))])
+        obj = bpy.data.objects.new(name, mesh)
+        obj.data.materials.append(mat)
+        bpy.context.scene.collection.objects.link(obj)
+
+    poly("gauche_hampe", [(1.57, 0.17), (1.67, 0.17), (1.67, 0.64), (1.57, 0.64)], black, 0.03)
+    poly("gauche_coude", [(1.36, 0.54), (1.67, 0.54), (1.67, 0.64), (1.36, 0.64)], black, 0.03)
+    poly("gauche_pointe", [(1.37, 0.46), (1.37, 0.72), (1.19, 0.59)], black, 0.03)
+    d = 0.035
+    poly("gauche_barre", [(1.24 - d, 0.76 - d), (1.24 + d, 0.76 + d), (1.76 + d, 0.24 + d), (1.76 - d, 0.24 - d)], red, 0.04)
 
 
 def layer_signal(scene):

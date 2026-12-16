@@ -54,3 +54,5 @@ junction-lights = Traffic lights
 junction-all-stop = All-way stop
 junction-priority = Priority road
 junction-crossings = Pedestrian crossings
+junction-turn-lanes = Turn lanes
+junction-no-left = No left turn

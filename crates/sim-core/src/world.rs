@@ -682,7 +682,12 @@ pub struct World {
 ///     partout, priorité à l'axe, ou comme avant) et passages piétons ;
 ///     l'itinéraire compte l'attente à chaque entrée selon son régime et la
 ///     charge (et plus de pénalité aux nœuds de simple continuité).
-pub const RULES: u32 = 34;
+/// 35. Voies de tourne et interdictions : tourner à gauche attend un trou
+///     dans le trafic d'en face (moins depuis une voie de tourne) ; sans
+///     voie de tourne, ceux qui tournent bloquent l'entrée ; un carrefour
+///     peut interdire de tourner à gauche ; plus de demi-tour ailleurs qu'au
+///     bout d'une impasse. L'itinéraire suit les tronçons, plus les nœuds.
+pub const RULES: u32 = 35;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -700,6 +705,9 @@ pub const FREE_MERGE_RULES: u32 = 31;
 /// Premières règles où une route porte des éléments de profil en travers
 /// (`RoadFeatures`).
 pub const PROFILE_RULES: u32 = 32;
+
+/// Premières règles des voies de tourne et des interdictions de tourner.
+pub const TURN_RULES: u32 = 35;
 
 /// Premières règles où les carrefours se règlent.
 pub const JUNCTION_RULES: u32 = 34;
@@ -862,6 +870,7 @@ impl World {
                 roads.set_free_merges(RULES >= FREE_MERGE_RULES);
                 roads.set_profile_effects(RULES >= PROFILE_EFFECT_RULES);
                 roads.set_junction_controls(RULES >= JUNCTION_RULES);
+                roads.set_turn_rules(RULES >= TURN_RULES);
                 roads
             },
             road_access,
@@ -1287,6 +1296,7 @@ impl World {
         self.roads.set_free_merges(self.rules >= FREE_MERGE_RULES);
         self.roads.set_profile_effects(self.rules >= PROFILE_EFFECT_RULES);
         self.roads.set_junction_controls(self.rules >= JUNCTION_RULES);
+        self.roads.set_turn_rules(self.rules >= TURN_RULES);
     }
 
     /// Commandes reçues depuis la création du monde, avec leur tick.
@@ -1615,7 +1625,7 @@ impl World {
                 Command::SetShips { port, departures, fare_cents } => self.set_ships(port, departures, fare_cents),
                 Command::SetFlights { airport, departures, fare_cents } => self.set_flights(airport, departures, fare_cents),
                 Command::SetFreight { terminal, trips } => self.set_freight(terminal, trips),
-                Command::SetJunction { at, mode, crossings } => self.set_junction(at, mode, crossings),
+                Command::SetJunction { at, setting } => self.set_junction(at, setting),
                 Command::SetTaxiFare { km_cents } => {
                     if self.taxis_on() {
                         self.transit.set_taxi_km_cents(km_cents);
@@ -2149,13 +2159,16 @@ impl World {
     }
 
     /// Règle le carrefour le plus proche (règles 34).
-    fn set_junction(&mut self, at: Point, mode: crate::road::JunctionMode, crossings: bool) {
+    fn set_junction(&mut self, at: Point, setting: crate::road::JunctionSetting) {
         let node = if self.roads.junction_controls() { self.roads.junction_near(at, Fixed::from_int(16)) } else { None };
         let Some(node) = node else {
             self.events.push(SimEvent::CommandRejected { error: CommandError::Road(RoadError::NoJunction) });
             return;
         };
-        self.roads.set_junction(node, crate::road::JunctionSetting { mode, crossings });
+        // Voies de tourne et gauche interdite : à partir des règles 35.
+        let turns = self.rules >= TURN_RULES;
+        let setting = crate::road::JunctionSetting { turn_lanes: setting.turn_lanes && turns, no_left: setting.no_left && turns, ..setting };
+        self.roads.set_junction(node, setting);
         self.refresh_waits();
     }
 
@@ -7091,7 +7104,7 @@ mod tests {
         };
         let center = tile_point(30, 30);
         let set = |world: &mut World, mode| {
-            world.queue(Command::SetJunction { at: center, mode, crossings: true });
+            world.queue(Command::SetJunction { at: center, setting: crate::road::JunctionSetting { mode, ..Default::default() } });
             world.tick().events.iter().any(|e| matches!(e, SimEvent::CommandRejected { .. }))
         };
         let mut old = crossing(JUNCTION_RULES - 1);
@@ -7121,8 +7134,76 @@ mod tests {
         let waits: Vec<u32> = arms.iter().map(|id| arrive(&world, *id)).collect();
         assert!(waits.contains(&1_000), "axe prioritaire : {waits:?}");
         // Loin de tout carrefour : refusé.
-        world.queue(Command::SetJunction { at: tile_point(5, 30), mode: JunctionMode::Lights, crossings: true });
+        world.queue(Command::SetJunction { at: tile_point(5, 30), setting: crate::road::JunctionSetting { mode: JunctionMode::Lights, ..Default::default() } });
         assert!(world.tick().events.iter().any(|e| matches!(e, SimEvent::CommandRejected { .. })));
+    }
+
+    #[test]
+    fn turn_lanes_and_left_turn_bans_from_rules_35() {
+        use crate::road::{JunctionSetting, RoadSpec, Turn};
+        // Croisement de deux avenues (deux voies par sens : la voie de tourne
+        // tient).
+        let crossing = |rules: u32| {
+            let mut world = World::new(config(), 1, Terrain::flat(64, 64));
+            world.set_rules(rules);
+            world.queue(Command::BuildRoad { from: tile_point(2, 30), to: tile_point(60, 30), spec: RoadSpec::AVENUE });
+            world.queue(Command::BuildRoad { from: tile_point(30, 2), to: tile_point(30, 60), spec: RoadSpec::AVENUE });
+            world.tick();
+            world
+        };
+        let center = tile_point(30, 30);
+        let set = |world: &mut World, setting: JunctionSetting| {
+            world.queue(Command::SetJunction { at: center, setting });
+            world.tick();
+        };
+        let mut world = crossing(TURN_RULES);
+        let node = world.roads().junction_near(center, Fixed::from_int(16)).expect("le croisement");
+        let arm = |w: &World, toward: Point| {
+            let roads = w.roads();
+            roads
+                .segments()
+                .filter(|(_, s)| s.a == node || s.b == node)
+                .min_by_key(|(_, s)| {
+                    let other = if s.a == node { s.b } else { s.a };
+                    roads.node(other).map_or(Fixed::from_int(1 << 20), |n| n.pos.distance_squared(toward))
+                })
+                .map(|(id, s)| (id, s.b == node))
+                .expect("bras")
+        };
+        let west = arm(&world, tile_point(2, 30));
+        let north = arm(&world, tile_point(30, 2));
+        let south = arm(&world, tile_point(30, 60));
+        let east = arm(&world, tile_point(60, 30));
+        set(&mut world, JunctionSetting::default());
+        let roads = world.roads();
+        // En venant de l'ouest (vers l'est) : le nord est à gauche.
+        let leave = |(id, at_b): (SegmentId, bool)| (id, !at_b);
+        assert_eq!(roads.turn(west, leave(north)), Turn::Left);
+        assert_eq!(roads.turn(west, leave(south)), Turn::Right);
+        assert_eq!(roads.turn(west, leave(east)), Turn::Straight);
+        assert_eq!(roads.turn(west, leave(west)), Turn::UTurn);
+        let left = |w: &World| w.roads().movement_ms(west, leave(north));
+        assert!(left(&world).is_some_and(|ms| ms >= 2_000), "à gauche : on attend un trou");
+        assert_eq!(world.roads().movement_ms(west, leave(west)), None, "pas de demi-tour au carrefour");
+        set(&mut world, JunctionSetting { turn_lanes: true, ..JunctionSetting::default() });
+        assert!(left(&world).is_some_and(|ms| ms < 2_000), "voie de tourne : moins d'attente");
+        set(&mut world, JunctionSetting { no_left: true, ..JunctionSetting::default() });
+        assert_eq!(left(&world), None, "gauche interdite");
+        assert_eq!(world.roads().movement_ms(west, leave(south)), Some(0));
+        // Itinéraire de l'ouest vers le nord : sans tourner à gauche, on va
+        // faire demi-tour au bout de l'impasse est, puis on tourne à droite.
+        let route = |w: &World| crate::traffic::route_between(w.roads(), west.0, (north.0, tile_point(30, 10)), w.tick);
+        let detour = route(&world).expect("par l'est");
+        assert!(detour.iter().any(|(id, _)| *id == east.0), "{detour:?}");
+        assert!(detour.windows(2).all(|w| world.roads().turn(w[0], w[1]) != Turn::Left));
+        set(&mut world, JunctionSetting::default());
+        assert_eq!(route(&world).map(|p| p.len()), Some(2), "tout droit à gauche");
+        // Avant les règles 35 : réglage réduit au régime et aux passages.
+        let mut old = crossing(TURN_RULES - 1);
+        set(&mut old, JunctionSetting { no_left: true, turn_lanes: true, ..JunctionSetting::default() });
+        let node = old.roads().junction_near(center, Fixed::from_int(16)).expect("le croisement");
+        assert_eq!(old.roads().junction(node), JunctionSetting::default());
+        assert_eq!(old.roads().movement_ms(west, leave(north)), Some(0));
     }
 
     fn road_world() -> World {

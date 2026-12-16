@@ -471,6 +471,46 @@ R5 se livre en deux parties :
   (monde), régimes voulus dans `junction_controls_follow_the_roads` (rendu) ; le test
   d'outils `rues` ajoute `r95-stop-partout` et `r96-sans-passages`.
 
+## Ce que fait R5b : voies de tourne et interdictions (règles 35)
+
+- **Données.** `JunctionSetting` gagne deux réglages : voies de tourne
+  (`turn_lanes`) et « interdit de tourner à gauche » (`no_left`). Le
+  journal les garde dans le quatrième champ de « junction », devenu des
+  drapeaux (passages piétons 1, voies de tourne 2, gauche interdite 4) :
+  les sauvegardes des règles 34 se relisent telles quelles. Avant les
+  règles 35, le monde efface ces deux réglages.
+- **Mouvements.** Le réseau classe chaque passage d'un tronçon au
+  suivant (`RoadNetwork::turn`) : tout droit, à droite, à gauche ou
+  demi-tour, selon les directions des deux bouts au nœud. Le coût du
+  mouvement (`movement_ms`) :
+  - à gauche, attendre un trou dans le trafic d'en face (le bras le plus
+    opposé) : de 2 à 8 s selon sa charge, de 1 à 5 s depuis une voie de
+    tourne ;
+  - à gauche là où c'est interdit : impossible ;
+  - demi-tour : seulement au bout d'une impasse.
+  Une voie de tourne tient sur une entrée qui a deux voies au moins, ou
+  sur le sens léger d'une avenue 2+1, qui la prend dans sa zone hachurée.
+  Sans voie de tourne (et sans interdiction), ceux qui tournent à gauche
+  bloquent l'entrée : jusqu'à 3 s de plus selon sa charge.
+- **Itinéraire.** À partir des règles 35, l'A\* suit les tronçons
+  parcourus (segment et sens), plus les nœuds, pour compter chaque
+  mouvement (`traffic::route_by_legs`). Interdire la gauche fait faire
+  un détour : par le carrefour suivant, ou par un demi-tour au bout d'une
+  impasse.
+- **Rendu.** Deux flèches de tourne-à-gauche au sol sur la voie entrante
+  la plus au centre ; sur une avenue 2+1, la zone hachurée s'arrête à
+  35 m du carrefour et devient une poche, ouverte en tirets côté voies,
+  avec sa flèche. Le panneau « interdit de tourner à gauche » (quatrième
+  case de l'atlas `30_panneaux`, dos en aluminium pris dans le coin) se
+  pose sous le stop ou le cédez-le-passage, sinon sur son propre poteau.
+- **Outil.** Deux boutons de plus dans le menu des carrefours : voies de
+  tourne et gauche interdite, chacun allume ou éteint le réglage. La
+  bulle donne les deux réglages, avant et après le clic.
+- **Tests.** `turn_lanes_and_left_turn_bans_from_rules_35` (monde :
+  classement des virages, attentes, détour, règles 34 inchangées) ; le
+  test d'outils `rues` ajoute `r92-gauche-interdite`,
+  `r93-voies-de-tourne` et `r94-poche-2-1`.
+
 ## Points d'attention
 
 - **Déterminisme.** Accroches et guides sont dans l'interface. La
