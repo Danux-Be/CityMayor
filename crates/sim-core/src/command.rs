@@ -92,6 +92,12 @@ pub enum Command {
     /// Démolit un segment de route. Un arc de rond-point emporte tout
     /// l'anneau (un rond-point ouvert n'a pas de sens).
     BulldozeRoad { segment: SegmentId },
+    /// Change le type d'un segment ; le tracé, les carrefours et les
+    /// bâtiments qui tiennent encore restent (règles 28).
+    ReplaceRoad { segment: SegmentId, spec: RoadSpec },
+    /// Pose un quadrillage : des rues droites, un seul geste à annuler
+    /// (règles 28 ; avant, chaque rue reste posée sans annulation).
+    BuildRoadGrid { lines: Vec<(Point, Point)>, spec: RoadSpec },
     /// Taux d'imposition (%) des habitants et des entreprises, bornés à
     /// `economy::MAX_TAX_PERCENT`.
     SetTaxes { residential_percent: u8, business_percent: u8 },

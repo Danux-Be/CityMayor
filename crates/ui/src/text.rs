@@ -150,6 +150,7 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
             ],
         ),
         SimEvent::RoadsRemoved { count } => loc.format("event-roads-removed", &[("count", Arg::from(*count))]),
+        SimEvent::RoadReplaced { spec, .. } => loc.format("event-road-replaced", &[("road", Arg::from(loc.text(spec.message_key())))]),
         SimEvent::TerrainChanged { cost_cents, .. } => loc.format("event-terrain-changed", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         SimEvent::LandBought { cost_cents } => loc.format("event-land-bought", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         SimEvent::SeasonChanged { season } => loc.format("event-season", &[("season", Arg::from(loc.text(season.message_key())))]),

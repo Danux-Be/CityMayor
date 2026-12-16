@@ -358,6 +358,12 @@ impl Buildings {
         self.insert(tile, kind, capacity, Tick::ZERO, Tick::ZERO, true)
     }
 
+    /// Bâtiment livré tout de suite, daté de `now` (seule l'annulation des
+    /// routes lit cette date : un bâtiment livré n'a plus de chantier).
+    pub fn spawn_now(&mut self, tile: TileId, kind: BuildingKind, capacity: u32, now: Tick) -> Option<BuildingId> {
+        self.insert(tile, kind, capacity, now, Tick::ZERO, true)
+    }
+
     /// Ouvre un chantier : le bâtiment occupe sa tuile dès maintenant, mais
     /// ses logements ou emplois n'existent qu'à sa livraison
     /// ([`Buildings::complete_due`]).

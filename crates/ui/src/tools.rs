@@ -26,9 +26,9 @@
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, MAX_ZONE_CORNERS, PaintChange, PaintStroke, Point, PowerLine, RailPlan, Rect, RoadSpec,
-    SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneChange, ZoneError,
-    ZoneShape, ZoneType,
+    BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, MAX_ZONE_CORNERS, PaintChange, PaintStroke, Point, PowerLine, RailPlan, Rect, RoadClass,
+    RoadSegment, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World,
+    ZoneChange, ZoneError, ZoneShape, ZoneType,
     rail::{RailError, TrackLevel},
     transit::StopPlace,
 };
@@ -147,6 +147,7 @@ impl Tool {
                 _ => "tool-hint-grid-depth",
             },
             Tool::Road { mode: RoadMode::Parallel, .. } => "tool-hint-parallel",
+            Tool::Road { mode: RoadMode::Replace, .. } => "tool-hint-replace",
             Tool::Roundabout { .. } => "tool-hint-roundabout",
             Tool::Zone { brush_m: Some(_), .. } => "tool-hint-zone-brush",
             Tool::Zone { brush_m: None, .. } => match step {
@@ -564,6 +565,7 @@ impl ToolController {
             },
             Tool::Road { spec, mode: RoadMode::Grid } => self.grid_ghost(world, cursor, spec),
             Tool::Road { spec, mode: RoadMode::Parallel } => parallel_ghost(world, cursor, spec, self.spacing_m),
+            Tool::Road { spec, mode: RoadMode::Replace } => replace_ghost(world, cursor, spec),
             Tool::Road { spec, mode } => {
                 let snaps = if self.free { Snaps::NONE } else { self.snaps };
                 // Continu : le premier tronçon est droit s'il ne part pas
@@ -818,7 +820,12 @@ impl ToolController {
                 let snaps = if self.free { Snaps::NONE } else { self.snaps };
                 match ghost {
                     Ghost::RoadGrid { lines, spec, validity: Ok(()), .. } => {
-                        commands.extend(lines.iter().map(|(a, b)| Command::BuildRoad { from: point(*a), to: point(*b), spec }));
+                        // Règles 28 : tout le quadrillage s'annule d'un coup.
+                        if world.road_undo_on() {
+                            commands.push(Command::BuildRoadGrid { lines: lines.iter().map(|(a, b)| (point(*a), point(*b))).collect(), spec });
+                        } else {
+                            commands.extend(lines.iter().map(|(a, b)| Command::BuildRoad { from: point(*a), to: point(*b), spec }));
+                        }
                         self.points.clear();
                     }
                     Ghost::RoadGrid { .. } => {}
@@ -826,6 +833,11 @@ impl ToolController {
                     Ghost::Road { to, validity: Ok(()), .. } => self.points.push(to),
                     Ghost::Road { .. } => {}
                     _ => self.points = vec![snap_start(world, cursor, snaps)],
+                }
+            }
+            Tool::Road { spec, mode: RoadMode::Replace } => {
+                if let (Ghost::Road { validity: Ok(()), .. }, Some((segment, _))) = (ghost, replace_target(world, cursor)) {
+                    commands.push(Command::ReplaceRoad { segment, spec });
                 }
             }
             Tool::Road { mode: RoadMode::Parallel, .. } => {
@@ -1278,10 +1290,12 @@ pub enum RoadMode {
     Grid,
     /// Route parallèle à celle visée, à [`ToolController::spacing_m`].
     Parallel,
+    /// Change le type de la route visée sans la démolir (règles 28).
+    Replace,
 }
 
 impl RoadMode {
-    pub const ALL: [Self; 5] = [Self::Straight, Self::Curved, Self::Continuous, Self::Grid, Self::Parallel];
+    pub const ALL: [Self; 6] = [Self::Straight, Self::Curved, Self::Continuous, Self::Grid, Self::Parallel, Self::Replace];
 
     #[must_use]
     pub const fn is_curved(self) -> bool {
@@ -1297,6 +1311,7 @@ impl RoadMode {
             Self::Continuous => "tool-continuous",
             Self::Grid => "tool-grid",
             Self::Parallel => "tool-parallel",
+            Self::Replace => "tool-replace",
         }
     }
 }
@@ -1389,6 +1404,39 @@ fn parallel_ghost(world: &World, cursor: [f32; 2], spec: RoadSpec, spacing: f32)
             *validity = Err("tool-error-parallel-too-close");
         }
         guides.push(Guide::Line { a: foot, b: shift(foot, dt) });
+    }
+    ghost
+}
+
+/// Portée de l'outil de remplacement autour de l'axe d'une route (m).
+const REPLACE_CATCH_M: i32 = 12;
+
+/// Route visée par l'outil de remplacement.
+fn replace_target(world: &World, cursor: [f32; 2]) -> Option<(SegmentId, RoadSegment)> {
+    let roads = world.roads();
+    let (id, _, _) = roads.nearest_on_road(point(cursor), Fixed::from_int(REPLACE_CATCH_M))?;
+    roads.segment(id).map(|s| (id, *s))
+}
+
+/// Fantôme du remplacement : la route visée, tracée avec le nouveau type.
+fn replace_ghost(world: &World, cursor: [f32; 2], spec: RoadSpec) -> Ghost {
+    let Some((id, seg)) = replace_target(world, cursor) else { return Ghost::None };
+    let c = seg.curve;
+    let pair = |p: Point| [p.x.to_f32(), p.y.to_f32()];
+    let (p0, c0, c1, p1) = (pair(c.p0), pair(c.c0), pair(c.c1), pair(c.p1));
+    let mut ghost = road_ghost_handles(world, p0, p1, [c0[0] - p0[0], c0[1] - p0[1]], [p1[0] - c1[0], p1[1] - c1[1]], spec);
+    if let Ghost::Road { validity, .. } = &mut ghost {
+        let fixed = |class| class == RoadClass::Highway;
+        *validity = if !world.road_undo_on() || fixed(seg.spec.class) || fixed(spec.class) || world.roads().is_ring_segment(id) {
+            Err("error-road-not-replaceable")
+        } else if seg.spec == spec {
+            Err("error-road-same-type")
+        } else if spec.reach_m() <= seg.spec.reach_m() && *validity == Err("error-service-under-road") {
+            // Pas plus large qu'avant : le service était déjà là.
+            Ok(())
+        } else {
+            *validity
+        };
     }
     ghost
 }
@@ -1733,7 +1781,8 @@ mod tests {
         let Ghost::RoadGrid { lines, validity: Ok(()), .. } = tool.ghost(&w, Some([150.0, 150.0])) else { panic!("quadrillage attendu") };
         assert_eq!(lines.len(), 5);
         let commands = tool.release(&w, Some([150.0, 150.0]));
-        assert_eq!(commands.len(), 5);
+        let [Command::BuildRoadGrid { lines: sent, .. }] = commands.as_slice() else { panic!("un seul geste attendu : {commands:?}") };
+        assert_eq!(sent.len(), 5);
         assert_eq!(tool.step(), 0, "le quadrillage est posé, on recommence");
         for c in commands {
             w.queue(c);
@@ -1746,6 +1795,39 @@ mod tests {
         tool.release(&w, Some([20.0, 20.0]));
         tool.release(&w, Some([500.0, 20.0]));
         assert!(matches!(tool.ghost(&w, Some([20.0, 500.0])), Ghost::RoadGrid { validity: Err("tool-error-grid-too-large"), .. }));
+    }
+
+    #[test]
+    fn roads_are_replaced_in_place() {
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: point([40.0, 100.0]), to: point([300.0, 100.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::AVENUE, mode: RoadMode::Replace });
+        assert_eq!(tool.tool.hint_key(0), "tool-hint-replace");
+        let ghost = tool.ghost(&w, Some([150.0, 106.0]));
+        let Ghost::Road { from, to, validity, .. } = ghost else { panic!("fantôme de la route visée : {ghost:?}") };
+        assert_eq!(validity, Ok(()));
+        assert!(dist(from, [40.0, 100.0]) < 0.1 && dist(to, [300.0, 100.0]) < 0.1);
+        // Loin de toute route : rien.
+        assert!(matches!(tool.ghost(&w, Some([150.0, 200.0])), Ghost::None));
+        let commands = tool.release(&w, Some([150.0, 106.0]));
+        assert!(matches!(commands.as_slice(), [Command::ReplaceRoad { spec: RoadSpec::AVENUE, .. }]));
+        for c in commands {
+            w.queue(c);
+        }
+        w.tick();
+        // Déjà une avenue ; l'autoroute garde son type.
+        assert!(matches!(tool.ghost(&w, Some([150.0, 106.0])), Ghost::Road { validity: Err("error-road-same-type"), .. }));
+        tool.set_tool(Tool::Road { spec: RoadSpec::HIGHWAY, mode: RoadMode::Replace });
+        assert!(matches!(tool.ghost(&w, Some([150.0, 106.0])), Ghost::Road { validity: Err("error-road-not-replaceable"), .. }));
+        // Un parc au bord de la rue : une route plus large le mordrait.
+        w.queue(Command::BuildService { kind: ServiceKind::SmallPark, at: point([150.0, 125.0]) });
+        w.tick();
+        assert_eq!(w.services().len(), 1, "parc posé");
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Replace });
+        let narrower = tool.ghost(&w, Some([150.0, 106.0]));
+        assert!(matches!(narrower, Ghost::Road { validity: Ok(()), .. }), "{narrower:?}");
     }
 
     #[test]

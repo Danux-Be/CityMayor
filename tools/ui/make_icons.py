@@ -162,6 +162,8 @@ ICONS = {
     "continuous": p("M6 40 C14 40 14 24 24 24 S34 8 42 8") + c(6, 40, 3, F) + c(24, 24, 3, F) + c(42, 8, 3, F),
     "road_grid": r(8, 8, 32, 32, 2) + p("M8 24 H40 M24 8 V40") + c(24, 24, 3, F),
     "parallel": p("M8 34 L34 8") + p("M14 40 L40 14") + p("M22 23 l5 5", T),
+    # Remplacement : deux flèches qui tournent.
+    "replace": p("M10 22 A14 14 0 0 1 36 16") + p("M37 7 V16 H28") + p("M38 26 A14 14 0 0 1 12 32") + p("M11 41 V32 H20"),
     "snap_grid": p("M8 16 H40 M8 28 H40 M8 40 H40 M16 8 V40 M28 8 V40 M40 8 V40", T) + c(28, 28, 4, F),
 }
 

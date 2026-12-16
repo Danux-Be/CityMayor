@@ -75,7 +75,7 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 
 | Lot | Contenu | Règles | On valide sur |
 |---|---|---|---|
-| R1 (R1a, R1b faits) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
+| R1 (fait) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
 | R2 | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
 | R3 | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
 | R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 31 | Une rue de chaque type, vue de près |
@@ -146,6 +146,29 @@ R1 se livre en trois parties :
   les emprises se touchent. Un tiret montre l'écart.
 - Écarts proposés : 24, 48, 72 et 96 m.
 - Aucune règle de simulation ne change.
+
+## Ce que fait R1c : remplacement et annulation (règles 28)
+
+- **Annulation** : poser, démolir ou remplacer une route, poser un
+  rond-point ou un quadrillage, est un geste que Ctrl+Z (ou le bouton
+  « Undo » du sous-menu des routes) défait. Un quadrillage entier est un
+  seul geste (commande `BuildRoadGrid`).
+- `Change::Roads` garde, pour chaque segment et chaque nœud touché, sa
+  valeur avant et après (`RoadChange`, relevé par `RoadNetwork::mark` puis
+  `changes_since`). Une rue coupée par un croisement retrouve son id.
+- L'annulation est refusée si le réseau a bougé depuis sur ce que le geste
+  a touché (rails de tram posés, autre geste), ou si un bâtiment commencé
+  depuis est desservi par une route neuve du geste. Les bâtiments qu'une
+  route neuve avait renversés ne reviennent pas.
+- **Remplacement** : sixième mode de l'outil (« Replace »). Un clic sur une
+  route lui donne le type choisi (commande `ReplaceRoad`) ; tracé, nœuds
+  et carrefours restent. Les parcelles se redécoupent, les bâtiments qui
+  tiennent restent. Refusé : même type, autoroute (avant ou après), anneau
+  de rond-point, ou route plus large qui mordrait sur un service.
+- Les bâtiments livrés tout de suite (sans chantier) sont datés, pour la
+  règle d'annulation.
+- Avant les règles 28 : pas d'annulation des routes, pas de remplacement,
+  un quadrillage reste une commande par rue.
 
 ## Points d'attention
 
