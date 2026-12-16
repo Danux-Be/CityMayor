@@ -371,6 +371,34 @@ R4 se livre en trois parties :
   rue de chaque type, croisées par une avenue. Il photographie chaque type
   de près, puis les carrefours.
 
+## Ce que fait R4b : effets du profil en travers (règles 33)
+
+Le réseau porte un drapeau `profile_effects`, levé à partir des règles 33,
+comme `free_merges` pour les règles 31 ; une partie plus ancienne rejoue
+donc sa ville à l'identique.
+
+- **Stationnement.** Les voitures y roulent 10 km/h moins vite (20 km/h
+  au moins), et le bus aussi hors de sa voie (`traffic::car_kph`). Une
+  case de commerce le long de la rue, ou voisine, gagne 0,05 de valeur.
+- **Voie de bus.** Les voitures perdent une voie par sens, s'il leur en
+  reste une : la saturation monte d'autant. Le bus y garde sa vitesse et
+  n'attend pas aux carrefours (`BUS_JUNCTION_MS` ôté), donc ses lignes
+  vont plus vite et attirent plus de voyageurs.
+- **Piste cyclable.** Sur un trajet de moins de 4 km dont la moitié au
+  moins suit des pistes, une part des automobilistes prend le vélo :
+  30 % fois la part de piste. Les cyclistes ne chargent pas la route ;
+  la légende du trafic les compte (`Traffic::cyclists`).
+- **Arbres.** La case de la rue et ses voisines perdent un quart du bruit
+  et gagnent 0,06 de valeur du sol.
+- **Murs antibruit.** Le bruit d'une tuile d'autoroute murée ne passe
+  qu'au quart chez les voisins ; la route elle-même reste bruyante.
+- **Marques par tuile.** `RoadNetwork::feature_tiles` marque les tuiles
+  (arbres, mur, stationnement) ; le monde la refait avec la charge du
+  trafic, et le bruit comme la valeur du sol la lisent.
+- **Tests.** `street_profiles_slow_cars_take_lanes_and_bring_bikes`
+  (trafic) et `trees_and_noise_walls_quiet_the_street_from_rules_33`
+  (monde).
+
 ## Points d'attention
 
 - **Déterminisme.** Accroches et guides sont dans l'interface. La

@@ -209,6 +209,7 @@ legend-education-balance = Education: { $elementary } pupils for { $elementary_p
 legend-garbage-balance = Garbage: { $produced } t/day produced, { $capacity } t/day collected at most, { $waiting } t waiting
 legend-traffic-free = Free-flowing
 legend-traffic-jammed = Congested
+legend-traffic-modes = Rush hour: { $walkers } on foot · { $cyclists } by bike · { $vehicles } by car
 legend-walk-few = Few on foot
 legend-walk-many = 400+ an hour on foot
 legend-served = Served by a road

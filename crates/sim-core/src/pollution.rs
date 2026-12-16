@@ -98,6 +98,8 @@ pub struct PollutionInputs<'a> {
     /// Charge des routes par tuile (bruit).
     pub traffic: &'a Grid<Fixed>,
     pub paint: &'a Grid<Option<Surface>>,
+    /// Marques du profil en travers par tuile (règles 33).
+    pub marks: &'a Grid<u8>,
 }
 
 /// État de la pollution de la ville.
@@ -167,7 +169,9 @@ impl Pollution {
     /// tuiles au plus (atténuée avec la distance), plus 0,3 par usine
     /// voisine ; moitié moins en forêt ou près d'un parc.
     #[must_use]
-    pub fn noise_at(&self, x: u32, y: u32, traffic: &Grid<Fixed>, buildings: &Buildings, paint: &Grid<Option<Surface>>) -> Fixed {
+    pub fn noise_at(&self, x: u32, y: u32, traffic: &Grid<Fixed>, buildings: &Buildings, paint: &Grid<Option<Surface>>, marks: Option<&Grid<u8>>) -> Fixed {
+        use crate::road::marks::{NOISE_WALL, TREES};
+        let mark = |tile| marks.and_then(|m| m.get(tile)).copied().unwrap_or(0);
         let mut road = Fixed::ZERO;
         let mut industry = Fixed::ZERO;
         for dy in -2i32..=2 {
@@ -175,7 +179,11 @@ impl Pollution {
                 let (Ok(nx), Ok(ny)) = (u32::try_from(x as i32 + dx), u32::try_from(y as i32 + dy)) else { continue };
                 let Some(tile) = traffic.tile_at(nx, ny) else { continue };
                 let d = dx.abs().max(dy.abs());
-                let load = traffic.get(tile).copied().unwrap_or(Fixed::ZERO).clamp01();
+                let mut load = traffic.get(tile).copied().unwrap_or(Fixed::ZERO).clamp01();
+                // Murs antibruit (règles 33) : un quart du bruit passe.
+                if d > 0 && mark(tile) & NOISE_WALL != 0 {
+                    load = load.mul(Fixed::from_permille(250));
+                }
                 road = road.max(load.mul(Fixed::from_ratio(3 - d, 3)));
                 let factory = d <= 1 && buildings.at(tile).and_then(|id| buildings.get(id)).is_some_and(|b| b.complete && b.kind == BuildingKind::Factory);
                 if factory {
@@ -189,6 +197,8 @@ impl Pollution {
         let cell = self.cell(x, y);
         let quiet = cell.is_some_and(|c| self.quiet[c]);
         let aircraft = cell.and_then(|c| self.aircraft.get(c)).map_or(Fixed::ZERO, |a| Self::per_mille(u32::from(*a)));
+        // Arbres d'alignement (règles 33) : un quart de bruit en moins.
+        let noise = if tile.is_some_and(|t| mark(t) & TREES != 0) { noise.mul(Fixed::from_permille(750)) } else { noise };
         (if forest || quiet { noise.mul(Fixed::HALF) } else { noise } + aircraft).clamp01()
     }
 
@@ -315,7 +325,7 @@ impl Pollution {
                 continue;
             }
             let (x, y) = tile_xy(b.tile);
-            let noise = self.noise_at(x, y, input.traffic, input.buildings, input.paint);
+            let noise = self.noise_at(x, y, input.traffic, input.buildings, input.paint, Some(input.marks));
             let e = (self.air_at(x, y) + (self.ground_at(x, y) + noise).mul(Fixed::HALF)).clamp01();
             weighted += e.raw() as u64 * u64::from(b.occupants);
             residents += u64::from(b.occupants);
@@ -365,8 +375,9 @@ mod tests {
             raining: false,
             traffic: &traffic,
             paint: &paint,
+            marks: &Grid::new_filled(16, 16, 0),
         });
-        let at = |p: &Pollution, x, paint: &Grid<Option<Surface>>| p.noise_at(x, 8, &traffic, &buildings, paint);
+        let at = |p: &Pollution, x, paint: &Grid<Option<Surface>>| p.noise_at(x, 8, &traffic, &buildings, paint, None);
         assert_eq!(at(&p, 4, &paint), Fixed::ONE);
         assert!(at(&p, 5, &paint) < Fixed::ONE && at(&p, 5, &paint) > at(&p, 6, &paint));
         assert_eq!(at(&p, 9, &paint), Fixed::ZERO);

@@ -3666,6 +3666,13 @@ fn update_panels(
                     )
                 },
             ),
+            // Trafic : à pied, à vélo (règles 33), en voiture.
+            0 if overlay == Overlay::Traffic && sim.world.traffic().cyclists() > 0 => {
+                let traffic = sim.world.traffic();
+                let (walkers, vehicles) = traffic.modes();
+                let n = |v: u64| Arg::from(text::number(&texts, v as i64));
+                texts.format("legend-traffic-modes", &[("walkers", n(walkers)), ("cyclists", n(traffic.cyclists())), ("vehicles", n(vehicles))])
+            }
             0 if overlay == Overlay::Transit => sim.world.transit().map_or_else(
                 || texts.text(overlay.message_key()),
                 |t| {
