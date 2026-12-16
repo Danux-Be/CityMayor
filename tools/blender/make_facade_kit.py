@@ -273,6 +273,16 @@ def garden():
     # Bordure basse de buis (1 m).
     m = piece("sol.buis")
     m.box((-0.5, 0.5, -0.22, 0.22), -0.3, 0.5, LAWN, LEAVES[3], far=False)
+    # Arbres d'alignement (rues plantées) : grille de pied, tronc, houppier
+    # en deux dômes, fermé dessous (vu depuis le trottoir).
+    for i, tint in enumerate(LEAVES[1:4]):
+        m = piece(f"sol.arbre_rue_{i}")
+        m.box((-0.7, 0.7, -0.7, 0.7), -0.05, 0.03, PAINT, IRON, far=False)
+        bar(m, -0.11, 0.11, -0.11, 0.11, 0.0, 2.9, CEDAR, (0.36, 0.27, 0.2))
+        blob(m, 0.0, 0.0, 1.7, 1.7, 3.0, tint, n=9, z=2.2)
+        blob(m, 0.25, -0.2, 1.1, 1.1, 2.2, tuple(min(1.0, c * 1.1) for c in tint), n=7, z=3.6)
+        under = [(1.7 * 0.75 * math.cos(2 * math.pi * k / 9), 1.7 * 0.75 * math.sin(2 * math.pi * k / 9), 2.2) for k in range(9)]
+        m.poly(list(reversed(under)), LAWN, tuple(c * 0.7 for c in tint), (0.0, 0.0, -1.0))
 
 
 def main():

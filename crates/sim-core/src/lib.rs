@@ -120,7 +120,10 @@ pub use power::PowerGrid;
 pub use relief::{ErosionParams, Relief};
 pub use resources::{Resource, ResourceParams, Resources};
 pub use rng::Pcg32;
-pub use road::{EdgeRef, NodeChange, Point, RoadChange, RoadClass, RoadError, RoadMark, RoadNetwork, RoadSegment, RoadSpec, Roundabout, SegmentChange};
+pub use road::{
+    EdgeRef, NodeChange, Point, RoadChange, RoadClass, RoadError, RoadFamily, RoadFeatures, RoadMark, RoadNetwork, RoadSegment, RoadSpec, Roundabout,
+    SegmentChange,
+};
 pub use service::{Plot, Service, ServiceError, ServiceGroup, ServiceKind, ServicePlan, ServiceRefusal};
 pub use spline::BezierCubic;
 pub use terraform::{BrushKind, TerraformError, TerrainPlan, TerrainStroke};
@@ -134,8 +137,8 @@ pub use waterworks::{Tap, WaterGrid};
 pub use world::{
     AIR_RULES, BRIDGE_RULES, DEVELOPMENT_RULES, EDUCATION_RULES, FERRY_RULES, FIRE_RULES, FREE_MERGE_RULES, FREIGHT_RULES, GARBAGE_RULES, HEALTH_RULES,
     HIGHWAY_RULES, INSTANT_ROADS_RULES, INTERCHANGE_RULES, LEVEL_RULES, MAX_LEVEL, METRO_RULES, PARCEL_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES,
-    PROGRESSION_RULES, RAIL_RULES, ROAD_UNDO_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES,
-    TickReport, WATER_RULES, World,
+    PROFILE_RULES, PROGRESSION_RULES, RAIL_RULES, ROAD_UNDO_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES,
+    TRANSMISSION_RULES, TickReport, WATER_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zone_shape::{MAX_ZONE_CORNERS, ZONE_BRUSH_RADII_M, ZONE_ROAD_GAP_M, ZoneChange, ZoneError, ZoneShape};

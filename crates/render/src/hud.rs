@@ -202,6 +202,8 @@ pub struct Tools {
     /// Terrassement : outil, indices de rayon et de force, courbes de niveau.
     /// Famille de services affichée dans le sous-menu.
     service_group: ServiceGroup,
+    /// Famille de routes affichée dans le menu des routes.
+    road_family: sim_core::RoadFamily,
     brush: BrushKind,
     brush_size: usize,
     paint: Option<Surface>,
@@ -240,6 +242,7 @@ impl Default for Tools {
             ghost: None,
             overlay: None,
             service_group: ServiceGroup::Education,
+            road_family: sim_core::RoadFamily::Streets,
             brush: BrushKind::Raise,
             brush_size: 1,
             paint: Some(Surface::Gravel),
@@ -524,6 +527,8 @@ enum Action {
     Raise(i32),
     /// Échangeur d'autoroute (règles 30).
     Interchange(InterchangeKind),
+    /// Famille de routes montrée dans le menu (règles 32 : catalogue).
+    RoadFamily(sim_core::RoadFamily),
     Roundabout(usize),
     Zone(ZoneType),
     ServiceGroup(ServiceGroup),
@@ -817,6 +822,19 @@ pub fn dress_glass(mut commands: Commands, mut added: Query<(Entity, &mut Node),
     }
 }
 
+/// Icône d'un type de route.
+fn road_icon(spec: RoadSpec) -> &'static str {
+    match spec.class {
+        sim_core::RoadClass::Gravel => "road_gravel",
+        sim_core::RoadClass::Street if spec.is_one_way() => "road_one_way",
+        sim_core::RoadClass::Street => "road_street",
+        sim_core::RoadClass::Avenue => "road_avenue",
+        sim_core::RoadClass::Boulevard => "road_boulevard",
+        sim_core::RoadClass::Highway if spec == RoadSpec::HIGHWAY_RAMP => "road_ramp",
+        sim_core::RoadClass::Highway => "road_highway",
+    }
+}
+
 /// Icône d'un bouton, s'il en a une.
 fn action_icon(action: Action) -> Option<&'static str> {
     use sim_core::metrics::Overlay as O;
@@ -826,21 +844,13 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::Speed(2) => "fast",
         Action::Speed(_) => "fastest",
         Action::Category(c) => category_icon(c),
-        Action::Road(i) => [
-            "road_gravel",
-            "road_street",
-            "road_one_way",
-            "road_one_way",
-            "road_avenue",
-            "road_boulevard",
-            "road_boulevard",
-            "road_highway",
-            "road_highway",
-            "road_ramp",
-        ]
-        .get(i)
-        .copied()
-        .unwrap_or("roads"),
+        Action::Road(i) => RoadSpec::CATALOGUE.get(i).map_or("roads", |(_, spec)| road_icon(*spec)),
+        Action::RoadFamily(f) => match f {
+            sim_core::RoadFamily::Streets => "road_street",
+            sim_core::RoadFamily::Avenues => "road_avenue",
+            sim_core::RoadFamily::Boulevards => "road_boulevard",
+            sim_core::RoadFamily::Highways => "road_highway",
+        },
         Action::RoadMode(RoadMode::Straight) => "straight",
         Action::RoadMode(RoadMode::Curved) => "curved",
         Action::RoadMode(RoadMode::Continuous) => "continuous",
@@ -1362,6 +1372,11 @@ fn setup_hud(
         }
         spawn_button(p, &hud_font, t("tool-raise"), Action::Raise(1), 0.0);
         spawn_button(p, &hud_font, t("tool-lower"), Action::Raise(-1), 0.0);
+        for family in sim_core::RoadFamily::ALL {
+            spawn_button(p, &hud_font, t(family.message_key()), Action::RoadFamily(family), 0.0);
+        }
+        // Retour à la ligne : les types de la famille choisie.
+        p.spawn(Node { width: Val::Percent(100.0), height: Val::Px(0.0), ..default() });
         for (i, (key, _)) in RoadSpec::CATALOGUE.iter().enumerate() {
             spawn_button(p, &hud_font, t(key), Action::Road(i), 0.0);
         }
@@ -2093,6 +2108,7 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Zone(z) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone == z,
         Action::ZoneShape(b) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone_brush == b,
         Action::ServiceGroup(g) => tools.service_group == g,
+        Action::RoadFamily(f) => tools.road_family == f,
         Action::Service(k) => tools.controller.tool == Tool::Service(k),
         Action::Brush(k) => matches!(tools.controller.tool, Tool::Terrain { .. }) && tools.brush == k,
         Action::BrushSize(i) => tools.brush_size == i,
@@ -2191,6 +2207,15 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         Action::ServiceGroup(g) => {
             tools.service_group = g;
             tools.controller.set_tool(Tool::Select);
+        }
+        Action::RoadFamily(f) => {
+            tools.road_family = f;
+            // Le premier type de la famille, s'il est permis.
+            if let Some(i) = RoadSpec::CATALOGUE.iter().position(|(_, spec)| spec.family() == f) {
+                tools.road = i;
+                let tool = road_tool(tools);
+                tools.controller.set_tool(tool);
+            }
         }
         Action::Service(k) => tools.controller.set_tool(Tool::Service(k)),
         Action::Brush(k) => {
@@ -2457,8 +2482,18 @@ fn hud_buttons(
         }
     }
     for (button, mut node) in &mut services {
-        let Action::Service(kind) = button.action else { continue };
-        let display = if kind.group() == tools.service_group { Display::Flex } else { Display::None };
+        let shown = match button.action {
+            Action::Service(kind) => kind.group() == tools.service_group,
+            // Routes : la famille choisie ; les profils en travers à partir
+            // des règles 32.
+            Action::Road(i) => {
+                let spec = RoadSpec::CATALOGUE[i].1;
+                spec.family() == tools.road_family && (spec.features.is_empty() || sim.world.rules() >= sim_core::PROFILE_RULES)
+            }
+            Action::Interchange(_) => tools.road_family == sim_core::RoadFamily::Highways,
+            _ => continue,
+        };
+        let display = if shown { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
@@ -5212,7 +5247,7 @@ struct TestPanels {
 }
 
 fn tool_test_panels(step: usize) -> TestPanels {
-    if interchange_test() {
+    if interchange_test() || streets_test() {
         return TestPanels::default();
     }
     match step {
@@ -5231,6 +5266,23 @@ pub fn interchange_test() -> bool {
 }
 
 use crate::scene::INTERCHANGE_TEST_X;
+
+/// Test des types de rues (`CITYMAYOR_TOOLTEST=rues`) ?
+#[must_use]
+pub fn streets_test() -> bool {
+    std::env::var_os("CITYMAYOR_TOOLTEST").is_some_and(|v| v == "rues")
+}
+
+/// Une vue rapprochée de chaque type de rue, puis l'ensemble.
+fn streets_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
+    let mut steps: Vec<(&'static str, Tool, Vec<Gesture>)> = RoadSpec::CATALOGUE
+        .iter()
+        .enumerate()
+        .map(|(i, (key, _))| (&*Box::leak(format!("r{:02}-{key}", i + 1).into_boxed_str()), Tool::Select, vec![]))
+        .collect();
+    steps.push(("r99-carrefours", Tool::Select, vec![]));
+    steps
+}
 
 /// Les trois échangeurs : fantôme, posé ; puis l'annulation du dernier.
 fn interchange_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
@@ -5257,6 +5309,9 @@ fn interchange_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
 fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
     if interchange_test() {
         return interchange_test_steps();
+    }
+    if streets_test() {
+        return streets_test_steps();
     }
     let road = Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight };
     let curve = Tool::Road { spec: RoadSpec::BOULEVARD, mode: RoadMode::Curved };
@@ -5375,7 +5430,16 @@ fn tool_test(
     };
     if test.elapsed == 0.0 {
         for mut camera in &mut orbit {
-            if let Some(i) = name.strip_prefix('e').and_then(|n| n.split('-').next()).and_then(|n| n.parse::<usize>().ok()) {
+            if streets_test() {
+                // Types de rues : chacune de trois quarts, de près ; puis les
+                // carrefours avec l'avenue.
+                let i = name.get(1..3).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
+                if i == 99 {
+                    camera.look_at(Vec3::new(450.0, 0.0, crate::scene::streets_test_row(4)), 0.6, 0.8, 120.0);
+                } else {
+                    camera.look_at(Vec3::new(crate::scene::STREETS_TEST_X, 0.0, crate::scene::streets_test_row(i - 1)), 0.45, 0.62, 38.0);
+                }
+            } else if let Some(i) = name.strip_prefix('e').and_then(|n| n.split('-').next()).and_then(|n| n.parse::<usize>().ok()) {
                 // Échangeurs : chacun de trois quarts, puis l'ensemble ;
                 // de près, les voies d'accélération du losange.
                 let z = crate::scene::INTERCHANGE_TEST_AXIS_M;

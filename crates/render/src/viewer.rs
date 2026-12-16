@@ -258,7 +258,14 @@ pub fn run() {
     } else if tool_test {
         // `CITYMAYOR_TOOLTEST=echangeurs` : les échangeurs, sur leur carte.
         // (À midi : 300 pas par heure.)
-        let (scenario, ticks) = if crate::hud::interchange_test() { ("interchanges", 3_600) } else { ("block", 1_500) };
+        // `CITYMAYOR_TOOLTEST=rues` : une rue de chaque type.
+        let (scenario, ticks) = if crate::hud::interchange_test() {
+            ("interchanges", 3_600)
+        } else if crate::hud::streets_test() {
+            ("streets", 3_600)
+        } else {
+            ("block", 1_500)
+        };
         (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: scenario.into(), ticks }))
     } else if let Some(name) = std::env::var_os("CITYMAYOR_NEWGAME") {
         // Raccourci de développement : nouvelle partie sans passer par le menu

@@ -1156,6 +1156,37 @@ pub fn interchange_test() -> World {
     world
 }
 
+/// Carte « rues » (`CITYMAYOR_TOOLTEST=rues`) : abscisse du milieu des rues.
+pub const STREETS_TEST_X: f32 = 300.0;
+
+/// Ordonnée de la rue du type `i` du catalogue sur la carte « rues ».
+#[must_use]
+pub fn streets_test_row(i: usize) -> f32 {
+    100.0 + 60.0 * i as f32
+}
+
+/// Une rue de chaque type du catalogue, d'ouest en est, croisées par une
+/// avenue nord-sud (sauf les autoroutes), des logements le long des rues.
+#[must_use]
+pub fn streets_test() -> World {
+    let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
+    let config = SimConfig { road_construction: false, budget, power_required: false, water_required: false, pollution: false, ..SimConfig::default() };
+    let mut world = World::new(config, 5, Terrain::at_altitude(200, 200, 500));
+    let at = |x: f32, z: f32| Point::new(Fixed::from_int(x as i32), Fixed::from_int(z as i32));
+    let mut last_street = 0.0f32;
+    for (i, (_, spec)) in RoadSpec::CATALOGUE.iter().enumerate() {
+        let z = streets_test_row(i);
+        world.queue(Command::BuildRoad { from: at(60.0, z), to: at(700.0, z), spec: *spec });
+        if spec.class != sim_core::RoadClass::Highway {
+            last_street = z;
+            let row = (z / 8.0) as u32;
+            world.queue(Command::ZoneRect { rect: Rect::new(10, row.saturating_sub(4), 32, row + 4), zone: ZoneType::Residential });
+        }
+    }
+    world.queue(Command::BuildRoad { from: at(450.0, 60.0), to: at(450.0, last_street + 30.0), spec: RoadSpec::AVENUE });
+    world
+}
+
 /// Quartier en damier, logements et commerces : des coins de rue à vérifier.
 #[must_use]
 pub fn corner_district() -> World {

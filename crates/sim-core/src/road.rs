@@ -103,6 +103,46 @@ impl RoadClass {
     }
 }
 
+/// Éléments du profil en travers d'une route (règles 32) : un jeu de
+/// drapeaux.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RoadFeatures(pub u16);
+
+impl RoadFeatures {
+    pub const NONE: Self = Self(0);
+    /// Bande de stationnement le long des trottoirs (2,2 m par côté).
+    pub const PARKING: Self = Self(1);
+    /// Alignement d'arbres dans le trottoir.
+    pub const TREES: Self = Self(1 << 1);
+    /// Trottoirs larges (+2 m).
+    pub const WIDE_WALK: Self = Self(1 << 2);
+    /// Piste cyclable le long de la bordure (1,8 m par côté).
+    pub const BIKE: Self = Self(1 << 3);
+    /// Voie de bus : la voie de droite de chaque sens.
+    pub const BUS: Self = Self(1 << 4);
+    /// Murs antibruit au bord des bandes d'arrêt (autoroutes).
+    pub const NOISE_WALL: Self = Self(1 << 5);
+    /// Ruelle : voies de 2,5 m, trottoir de 1 m.
+    pub const ALLEY: Self = Self(1 << 6);
+    /// Drapeaux connus.
+    pub const ALL: Self = Self((1 << 7) - 1);
+
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub const fn has(self, flag: Self) -> bool {
+        self.0 & flag.0 == flag.0 && flag.0 != 0
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
 /// Caractéristiques d'une voie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoadSpec {
@@ -112,41 +152,131 @@ pub struct RoadSpec {
     pub backward_lanes: u8,
     pub speed_kph: u16,
     pub class: RoadClass,
+    /// Profil en travers : stationnement, arbres, piste cyclable…
+    pub features: RoadFeatures,
+}
+
+/// Famille d'un type de route, pour le menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RoadFamily {
+    Streets,
+    Avenues,
+    Boulevards,
+    Highways,
+}
+
+impl RoadFamily {
+    pub const ALL: [Self; 4] = [Self::Streets, Self::Avenues, Self::Boulevards, Self::Highways];
+
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::Streets => "road-family-streets",
+            Self::Avenues => "road-family-avenues",
+            Self::Boulevards => "road-family-boulevards",
+            Self::Highways => "road-family-highways",
+        }
+    }
 }
 
 impl RoadSpec {
-    /// Chemin gravillonné à double sens.
-    pub const GRAVEL: Self = Self { forward_lanes: 1, backward_lanes: 1, speed_kph: 30, class: RoadClass::Gravel };
-    /// Rue à double sens, une voie par sens.
-    pub const TWO_WAY: Self = Self { forward_lanes: 1, backward_lanes: 1, speed_kph: 50, class: RoadClass::Street };
-    /// Rue à sens unique, une voie.
-    pub const ONE_WAY_SINGLE: Self = Self { forward_lanes: 1, backward_lanes: 0, speed_kph: 50, class: RoadClass::Street };
-    /// Rue à sens unique, deux voies.
-    pub const ONE_WAY: Self = Self { forward_lanes: 2, backward_lanes: 0, speed_kph: 50, class: RoadClass::Street };
-    /// Avenue, deux voies par sens.
-    pub const AVENUE: Self = Self { forward_lanes: 2, backward_lanes: 2, speed_kph: 70, class: RoadClass::Avenue };
-    /// Boulevard à terre-plein, deux voies par sens.
-    pub const BOULEVARD: Self = Self { forward_lanes: 2, backward_lanes: 2, speed_kph: 70, class: RoadClass::Boulevard };
-    /// Grand boulevard à terre-plein, trois voies par sens.
-    pub const BOULEVARD_WIDE: Self = Self { forward_lanes: 3, backward_lanes: 3, speed_kph: 80, class: RoadClass::Boulevard };
-    /// Autoroute à chaussées séparées, deux voies par sens.
-    pub const HIGHWAY: Self = Self { forward_lanes: 2, backward_lanes: 2, speed_kph: 120, class: RoadClass::Highway };
-    /// Chaussée d'autoroute à sens unique, trois voies.
-    pub const HIGHWAY_ONE_WAY: Self = Self { forward_lanes: 3, backward_lanes: 0, speed_kph: 120, class: RoadClass::Highway };
-    /// Bretelle d'autoroute, une voie.
-    pub const HIGHWAY_RAMP: Self = Self { forward_lanes: 1, backward_lanes: 0, speed_kph: 70, class: RoadClass::Highway };
+    const fn new(forward_lanes: u8, backward_lanes: u8, speed_kph: u16, class: RoadClass) -> Self {
+        Self { forward_lanes, backward_lanes, speed_kph, class, features: RoadFeatures::NONE }
+    }
 
-    /// Types proposés au joueur, avec la clé de leur nom (`locales/*/roads.ftl`).
-    pub const CATALOGUE: [(&'static str, Self); 10] = [
+    /// Le même type avec ces éléments de profil en plus.
+    #[must_use]
+    pub const fn with(self, features: RoadFeatures) -> Self {
+        Self { features: self.features.with(features), ..self }
+    }
+
+    /// Le même type à cette vitesse.
+    #[must_use]
+    pub const fn at_speed(self, speed_kph: u16) -> Self {
+        Self { speed_kph, ..self }
+    }
+
+    /// Famille du type (menu des routes).
+    #[must_use]
+    pub const fn family(self) -> RoadFamily {
+        match self.class {
+            RoadClass::Gravel | RoadClass::Street => RoadFamily::Streets,
+            RoadClass::Avenue => RoadFamily::Avenues,
+            RoadClass::Boulevard => RoadFamily::Boulevards,
+            RoadClass::Highway => RoadFamily::Highways,
+        }
+    }
+
+    /// Chemin gravillonné à double sens.
+    pub const GRAVEL: Self = Self::new(1, 1, 30, RoadClass::Gravel);
+    /// Rue à double sens, une voie par sens.
+    pub const TWO_WAY: Self = Self::new(1, 1, 50, RoadClass::Street);
+    /// Rue à sens unique, une voie.
+    pub const ONE_WAY_SINGLE: Self = Self::new(1, 0, 50, RoadClass::Street);
+    /// Rue à sens unique, deux voies.
+    pub const ONE_WAY: Self = Self::new(2, 0, 50, RoadClass::Street);
+    /// Avenue, deux voies par sens.
+    pub const AVENUE: Self = Self::new(2, 2, 70, RoadClass::Avenue);
+    /// Boulevard à terre-plein, deux voies par sens.
+    pub const BOULEVARD: Self = Self::new(2, 2, 70, RoadClass::Boulevard);
+    /// Grand boulevard à terre-plein, trois voies par sens.
+    pub const BOULEVARD_WIDE: Self = Self::new(3, 3, 80, RoadClass::Boulevard);
+    /// Autoroute à chaussées séparées, deux voies par sens.
+    pub const HIGHWAY: Self = Self::new(2, 2, 120, RoadClass::Highway);
+    /// Chaussée d'autoroute à sens unique, trois voies.
+    pub const HIGHWAY_ONE_WAY: Self = Self::new(3, 0, 120, RoadClass::Highway);
+    /// Bretelle d'autoroute, une voie.
+    pub const HIGHWAY_RAMP: Self = Self::new(1, 0, 70, RoadClass::Highway);
+
+    /// Ruelle à double sens : voies étroites, petit trottoir, 30 km/h.
+    pub const ALLEY: Self = Self::TWO_WAY.with(RoadFeatures::ALLEY).at_speed(30);
+    /// Rue plantée d'arbres.
+    pub const STREET_TREES: Self = Self::TWO_WAY.with(RoadFeatures::TREES);
+    /// Rue avec stationnement des deux côtés.
+    pub const STREET_PARKING: Self = Self::TWO_WAY.with(RoadFeatures::PARKING);
+    /// Rue avec pistes cyclables.
+    pub const STREET_BIKE: Self = Self::TWO_WAY.with(RoadFeatures::BIKE);
+    /// Rue à trottoirs larges et arbres (rue commerçante).
+    pub const STREET_WIDE_WALK: Self = Self::TWO_WAY.with(RoadFeatures::WIDE_WALK.with(RoadFeatures::TREES));
+    /// Avenue asymétrique : deux voies dans un sens, une dans l'autre.
+    pub const AVENUE_2_1: Self = Self::new(2, 1, 60, RoadClass::Avenue);
+    /// Avenue plantée, avec stationnement.
+    pub const AVENUE_TREES: Self = Self::AVENUE.with(RoadFeatures::TREES.with(RoadFeatures::PARKING));
+    /// Avenue avec voies de bus.
+    pub const AVENUE_BUS: Self = Self::AVENUE.with(RoadFeatures::BUS);
+    /// Avenue avec pistes cyclables et arbres.
+    pub const AVENUE_BIKE: Self = Self::AVENUE.with(RoadFeatures::BIKE.with(RoadFeatures::TREES));
+    /// Boulevard avec voies de bus et pistes cyclables.
+    pub const BOULEVARD_BUS: Self = Self::BOULEVARD.with(RoadFeatures::BUS.with(RoadFeatures::BIKE));
+    /// Autoroute bordée de murs antibruit.
+    pub const HIGHWAY_NOISE: Self = Self::HIGHWAY.with(RoadFeatures::NOISE_WALL);
+    /// Chaussée d'autoroute bordée de murs antibruit.
+    pub const HIGHWAY_ONE_WAY_NOISE: Self = Self::HIGHWAY_ONE_WAY.with(RoadFeatures::NOISE_WALL);
+
+    /// Types proposés au joueur, avec la clé de leur nom (`locales/*/roads.ftl`),
+    /// rangés par famille.
+    pub const CATALOGUE: [(&'static str, Self); 22] = [
         ("road-gravel", Self::GRAVEL),
+        ("road-alley", Self::ALLEY),
         ("road-street", Self::TWO_WAY),
+        ("road-street-trees", Self::STREET_TREES),
+        ("road-street-parking", Self::STREET_PARKING),
+        ("road-street-bike", Self::STREET_BIKE),
+        ("road-street-wide-walk", Self::STREET_WIDE_WALK),
         ("road-one-way-single", Self::ONE_WAY_SINGLE),
         ("road-one-way", Self::ONE_WAY),
         ("road-avenue", Self::AVENUE),
+        ("road-avenue-2-1", Self::AVENUE_2_1),
+        ("road-avenue-trees", Self::AVENUE_TREES),
+        ("road-avenue-bus", Self::AVENUE_BUS),
+        ("road-avenue-bike", Self::AVENUE_BIKE),
         ("road-boulevard", Self::BOULEVARD),
+        ("road-boulevard-bus", Self::BOULEVARD_BUS),
         ("road-boulevard-wide", Self::BOULEVARD_WIDE),
         ("road-highway", Self::HIGHWAY),
+        ("road-highway-noise", Self::HIGHWAY_NOISE),
         ("road-highway-one-way", Self::HIGHWAY_ONE_WAY),
+        ("road-highway-one-way-noise", Self::HIGHWAY_ONE_WAY_NOISE),
         ("road-highway-ramp", Self::HIGHWAY_RAMP),
     ];
 
@@ -176,20 +306,31 @@ impl RoadSpec {
     pub fn reach_m(self) -> Fixed {
         // (voie, terre-plein, bande intérieure, bande extérieure, trottoir) en mm.
         let two_way = self.forward_lanes > 0 && self.backward_lanes > 0;
-        let (lane, median, inner, outer, walk) = match self.class {
+        let (mut lane, median, inner, outer, mut walk) = match self.class {
             RoadClass::Gravel => (2_750, 0, 0, 400, 0),
             RoadClass::Street => (3_250, 0, 0, 0, 2_000),
             RoadClass::Avenue => (3_500, 0, 0, 0, 2_500),
             RoadClass::Boulevard => (3_500, 4_000, 300, 0, 3_000),
             RoadClass::Highway => (3_750, if two_way { 1_200 } else { 0 }, if two_way { 750 } else { 1_000 }, 2_500, 0),
         };
+        let f = self.features;
+        if f.has(RoadFeatures::ALLEY) {
+            (lane, walk) = (2_500, 1_000);
+        }
+        if f.has(RoadFeatures::WIDE_WALK) {
+            walk += 2_000;
+        }
+        // Stationnement et piste cyclable entre les voies et la bordure.
+        let verge = if f.has(RoadFeatures::PARKING) { 2_200 } else { 0 } + if f.has(RoadFeatures::BIKE) { 1_800 } else { 0 };
+        // Double sens asymétrique : le côté le plus chargé fixe la largeur
+        // (zone hachurée au centre de l'autre côté).
         let half_mm = if two_way {
             let side = i64::from(self.forward_lanes.max(self.backward_lanes));
             median / 2 + inner + side * lane + outer
         } else {
             i64::from(self.total_lanes()) * lane / 2 + inner.max(outer)
         };
-        Fixed::from_raw((half_mm + walk) * crate::fixed::ONE_RAW / 1_000)
+        Fixed::from_raw((half_mm + verge + walk) * crate::fixed::ONE_RAW / 1_000)
     }
 
     #[must_use]
