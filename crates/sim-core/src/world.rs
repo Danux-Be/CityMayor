@@ -661,7 +661,10 @@ pub struct World {
 ///     pose sur une autoroute en un seul geste (`BuildRoads`) ; une
 ///     bretelle se branche au milieu d'une chaussée d'autoroute ou d'une
 ///     rue en la coupant.
-pub const RULES: u32 = 30;
+/// 31. Voies d'accélération et de décélération : on entre sur une route de
+///     la classe autoroute (chaussée ou bretelle) sans pénalité de
+///     carrefour.
+pub const RULES: u32 = 31;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -672,6 +675,9 @@ pub const ELEVATION_RULES: u32 = 29;
 /// Premières règles où une bretelle coupe une chaussée d'autoroute pour
 /// s'y brancher (échangeurs posables).
 pub const INTERCHANGE_RULES: u32 = 30;
+
+/// Premières règles où l'on s'insère sur une autoroute sans s'arrêter.
+pub const FREE_MERGE_RULES: u32 = 31;
 
 /// Premières règles où les bâtiments montent de niveau.
 pub const LEVEL_RULES: u32 = 27;
@@ -823,7 +829,11 @@ impl World {
             climate: None,
             resources: None,
             zoning,
-            roads: RoadNetwork::new(),
+            roads: {
+                let mut roads = RoadNetwork::new();
+                roads.set_free_merges(RULES >= FREE_MERGE_RULES);
+                roads
+            },
             road_access,
             road_access_dirty: false,
             parcels_dirty: false,
@@ -1243,6 +1253,7 @@ impl World {
     /// Applique les règles d'une version passée (rejeu d'une sauvegarde).
     pub fn set_rules(&mut self, rules: u32) {
         self.rules = rules.clamp(1, RULES);
+        self.roads.set_free_merges(self.rules >= FREE_MERGE_RULES);
     }
 
     /// Commandes reçues depuis la création du monde, avec leur tick.
@@ -6876,6 +6887,26 @@ mod tests {
             world.tick();
             assert_eq!(world.roads().live_segments(), before, "{kind:?} : annulé d'un geste");
         }
+    }
+
+    #[test]
+    fn motorways_merge_without_stopping_from_rules_31() {
+        use crate::interchange::{Frame, InterchangeKind, pieces};
+        let cost = |rules: u32| {
+            let mut world = motorway_world();
+            world.set_rules(rules);
+            world.queue(Command::BuildRoads { pieces: pieces(InterchangeKind::Diamond, Frame::east(510.0, 512.0)) });
+            world.queue(Command::BuildRoad { from: tile_point(2, 110), to: tile_point(30, 110), spec: crate::road::RoadSpec::TWO_WAY });
+            world.tick();
+            let roads = world.roads();
+            let (highway, street): (Vec<_>, Vec<_>) = roads.segments().map(|(id, s)| (id, s.spec.class == RoadClass::Highway)).partition(|(_, h)| *h);
+            (highway.iter().map(|(id, _)| crate::traffic::travel_ms(roads, *id)).sum::<u64>(), crate::traffic::travel_ms(roads, street[0].0), highway.len())
+        };
+        let (before, street_before, n) = cost(FREE_MERGE_RULES - 1);
+        let (after, street_after, m) = cost(FREE_MERGE_RULES);
+        assert_eq!(n, m);
+        assert_eq!(before - after, 4_000 * n as u64, "plus de pénalité de carrefour sur l'autoroute");
+        assert_eq!(street_before, street_after, "les rues gardent leurs carrefours");
     }
 
     #[test]

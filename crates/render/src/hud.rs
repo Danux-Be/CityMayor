@@ -5230,8 +5230,7 @@ pub fn interchange_test() -> bool {
     std::env::var_os("CITYMAYOR_TOOLTEST").is_some_and(|v| v == "echangeurs")
 }
 
-/// Centres des échangeurs du test, le long de l'autoroute (m).
-const INTERCHANGE_TEST_X: [f32; 3] = [300.0, 800.0, 1300.0];
+use crate::scene::INTERCHANGE_TEST_X;
 
 /// Les trois échangeurs : fantôme, posé ; puis l'annulation du dernier.
 fn interchange_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
@@ -5248,6 +5247,8 @@ fn interchange_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ("e7-refus-trop-pres", tool(InterchangeKind::Diamond), vec![(false, false, [c - 150.0, z + 6.0])]),
         ("e8-demi-trefle-annule", Tool::Select, vec![]),
         ("e9-vue-ensemble", Tool::Select, vec![]),
+        ("e10-voie-ouest", Tool::Select, vec![]),
+        ("e11-voie-est", Tool::Select, vec![]),
     ]
 }
 
@@ -5372,10 +5373,14 @@ fn tool_test(
     };
     if test.elapsed == 0.0 {
         for mut camera in &mut orbit {
-            if let Some(i) = name.strip_prefix('e').and_then(|n| n[..1].parse::<usize>().ok()) {
-                // Échangeurs : chacun de trois quarts, puis l'ensemble.
+            if let Some(i) = name.strip_prefix('e').and_then(|n| n.split('-').next()).and_then(|n| n.parse::<usize>().ok()) {
+                // Échangeurs : chacun de trois quarts, puis l'ensemble ;
+                // de près, les voies d'accélération du losange.
                 let z = crate::scene::INTERCHANGE_TEST_AXIS_M;
-                if i == 9 {
+                if i >= 10 {
+                    let x = INTERCHANGE_TEST_X[1] + if i == 10 { -180.0 } else { 180.0 };
+                    camera.look_at(Vec3::new(x, 0.0, z), 0.0, 1.35, 240.0);
+                } else if i == 9 {
                     camera.look_at(Vec3::new(800.0, 0.0, z), 0.0, 1.2, 1150.0);
                 } else {
                     let x = INTERCHANGE_TEST_X[((i - 1) / 2).min(2)];

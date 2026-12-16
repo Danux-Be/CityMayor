@@ -1112,6 +1112,34 @@ pub const INTERCHANGE_TEST_TILES: u32 = 200;
 /// Axe de l'autoroute de cette carte (m, d'ouest en est).
 pub const INTERCHANGE_TEST_AXIS_M: f32 = 800.0;
 
+/// Centres des échangeurs de la carte de test, le long de l'autoroute (m),
+/// et leurs modèles dans l'ordre.
+pub const INTERCHANGE_TEST_X: [f32; 3] = [300.0, 800.0, 1300.0];
+pub const INTERCHANGE_TEST_KINDS: [sim_core::interchange::InterchangeKind; 3] = sim_core::interchange::InterchangeKind::ALL;
+
+/// Échangeur `k` de la carte de test : ses routes, et les bouts nord et
+/// sud de son avenue.
+#[must_use]
+pub fn interchange_test_plan(k: usize) -> (Vec<sim_core::RoadPiece>, [f32; 2], [f32; 2]) {
+    use sim_core::interchange::{Frame, pieces};
+    let plan = pieces(INTERCHANGE_TEST_KINDS[k], Frame::east(f64::from(INTERCHANGE_TEST_X[k]), f64::from(INTERCHANGE_TEST_AXIS_M)));
+    let ends: Vec<[f32; 2]> = plan.iter().filter(|p| p.spec == RoadSpec::AVENUE).flat_map(|p| [p.from, p.to]).map(|p| [p.x.to_f32(), p.y.to_f32()]).collect();
+    let north = ends.iter().copied().min_by(|a, b| a[1].total_cmp(&b[1])).unwrap_or_default();
+    let south = ends.iter().copied().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap_or_default();
+    (plan, north, south)
+}
+
+/// La carte des échangeurs, les trois déjà posés (vidéo de conduite).
+#[must_use]
+pub fn interchanges_built() -> World {
+    let mut world = interchange_test();
+    world.tick();
+    for k in 0..3 {
+        world.queue(Command::BuildRoads { pieces: interchange_test_plan(k).0 });
+    }
+    world
+}
+
 /// Une autoroute à chaussées séparées d'ouest en est sur un terrain plat :
 /// la place de poser les trois échangeurs (vérification visuelle).
 #[must_use]

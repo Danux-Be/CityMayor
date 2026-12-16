@@ -251,7 +251,11 @@ pub fn run() {
     crate::progress::report(crate::progress::Stage::Start);
     let trailer = Trailer::from_env();
     let tour = std::env::var_os("CITYMAYOR_TOUR").is_some() || bench_mode() || trailer.is_some();
-    let (start, request) = if tool_test {
+    let drive = Drive::from_env();
+    let (start, request) = if drive.is_some() {
+        // Vidéo de conduite : la carte des échangeurs, dès 7 h.
+        (screens::AppState::Loading, Some(screens::LoadRequest::New { scenario: "interchanges-built".into(), ticks: 2_100 }))
+    } else if tool_test {
         // `CITYMAYOR_TOOLTEST=echangeurs` : les échangeurs, sur leur carte.
         // (À midi : 300 pas par heure.)
         let (scenario, ticks) = if crate::hud::interchange_test() { ("interchanges", 3_600) } else { ("block", 1_500) };
@@ -328,6 +332,10 @@ pub fn run() {
     if trailer.is_none() && std::env::var_os("CITYMAYOR_TOUR").is_none() {
         app.add_plugins(crate::audio::SoundPlugin);
     }
+    if let Some(drive) = drive {
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / TRAILER_FPS)));
+        app.insert_resource(drive);
+    }
     if let Some(trailer) = trailer {
         // Temps fixe : chaque image avance le jeu de 1/30 s.
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(1.0 / TRAILER_FPS)));
@@ -366,6 +374,7 @@ pub fn run() {
                 step_simulation,
                 tour_step,
                 trailer_step.run_if(resource_exists::<Trailer>).run_if(in_state(screens::AppState::InGame)),
+                drive_step.run_if(resource_exists::<Drive>).run_if(in_state(screens::AppState::InGame)),
                 camera_controls,
                 follow_sky,
                 day_night,
@@ -4125,6 +4134,142 @@ fn trailer_step(
         trailer.shot += 1;
         trailer.frame = 0;
     }
+}
+
+/// Vidéo de conduite (`CITYMAYOR_DRIVE=dossier`) : des voitures empruntent
+/// les trois échangeurs de la carte de test, la caméra en suit une par
+/// mouvement ; une image JPEG par pas de 1/30 s.
+#[derive(Resource)]
+pub(crate) struct Drive {
+    dir: String,
+    phase: usize,
+    frame: u32,
+    saved: u32,
+    followed: Option<u32>,
+    /// Images depuis le départ de la voiture suivie.
+    since: u32,
+    yaw: Option<f32>,
+    next_background: u32,
+}
+
+impl Drive {
+    pub(crate) fn from_env() -> Option<Self> {
+        std::env::var("CITYMAYOR_DRIVE").ok().map(|dir| Self { dir, phase: 0, frame: 0, saved: 0, followed: None, since: 0, yaw: None, next_background: 0 })
+    }
+}
+
+/// Mouvements suivis : échangeur, départ et arrivée (`n`, `s` : bouts de
+/// l'avenue ; `e`, `o` : chaussées est et ouest, loin de l'échangeur).
+const DRIVE_PHASES: [(usize, char, char); 6] = [(0, 'e', 'n'), (0, 's', 'e'), (1, 'e', 's'), (1, 'n', 'o'), (2, 'o', 'n'), (2, 's', 'e')];
+
+fn drive_point(k: usize, place: char) -> [f32; 2] {
+    let (_, north, south) = scene::interchange_test_plan(k);
+    let (z, d) = (scene::INTERCHANGE_TEST_AXIS_M, sim_core::interchange::CARRIAGEWAY_OFFSET_M as f32);
+    let x = scene::INTERCHANGE_TEST_X[k];
+    // Départ 150 m avant les bretelles, arrivée 60 m après.
+    let span = sim_core::interchange::ramp_span_m(scene::INTERCHANGE_TEST_KINDS[k]) as f32;
+    let edge = scene::INTERCHANGE_TEST_TILES as f32 * 8.0 - 60.0;
+    let (from, to) = (span + 150.0, span + 60.0);
+    match place {
+        'n' => north,
+        's' => south,
+        // Chaussée est (vers +x) au sud de l'axe : on y entre à l'ouest.
+        'e' => [(x - from).max(60.0), z + d],
+        'E' => [(x + to).min(edge), z + d],
+        'o' => [(x + from).min(edge), z - d],
+        _ => [(x - to).max(60.0), z - d],
+    }
+}
+
+fn drive_step(
+    mut commands: Commands,
+    mut drive: ResMut<Drive>,
+    mut sim: ResMut<Sim>,
+    mut cars: ResMut<Cars>,
+    mut cameras: Query<&mut OrbitCamera>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    sim.speed = 1;
+    drive.frame += 1;
+    // Le temps que la voirie et les voies se construisent.
+    if drive.frame < 60 {
+        return;
+    }
+    let Some(&(k, from, to)) = DRIVE_PHASES.get(drive.phase) else {
+        println!("conduite : {} images dans {}", drive.saved, drive.dir);
+        exit.write(AppExit::Success);
+        return;
+    };
+    // De la circulation autour : un mouvement au hasard toutes les 1,5 s.
+    if drive.frame >= drive.next_background {
+        drive.next_background = drive.frame + 45;
+        let n = drive.frame / 45;
+        let places = ['n', 's', 'e', 'o'];
+        let (bk, a, b) = ((n % 3) as usize, places[(n as usize / 3) % 4], places[(n as usize / 12 + 1 + n as usize / 3) % 4]);
+        if a != b {
+            let (pa, pb) = (
+                drive_point(bk, a),
+                drive_point(
+                    bk,
+                    if b == 'e' {
+                        'E'
+                    } else if b == 'o' {
+                        'O'
+                    } else {
+                        b
+                    },
+                ),
+            );
+            let _ = cars.view.launch_between(&sim.world, pa, pb);
+        }
+    }
+    let world = &sim.world;
+    if drive.followed.is_none() {
+        let target = match to {
+            'e' => 'E',
+            'o' => 'O',
+            other => other,
+        };
+        drive.followed = cars.view.launch_between(world, drive_point(k, from), drive_point(k, target));
+        drive.yaw = None;
+        if drive.followed.is_none() {
+            // Place prise par une autre voiture : on réessaie, 10 s au plus.
+            drive.since += 1;
+            if drive.since > 300 {
+                println!("conduite : départ refusé (phase {})", drive.phase);
+                drive.phase += 1;
+                drive.since = 0;
+            }
+            return;
+        }
+        drive.since = 0;
+    }
+    let serial = drive.followed.unwrap_or_default();
+    let car = cars.view.vehicles().iter().find(|v| v.serial() == serial && !v.leaving()).map(|v| (v.nose(), v.tail()));
+    drive.since += 1;
+    let Some((nose, tail)) = car.filter(|_| drive.since < 30 * 30) else {
+        drive.phase += 1;
+        drive.followed = None;
+        return;
+    };
+    // Derrière la voiture, un peu au-dessus ; le cap se lisse.
+    let heading = Vec2::new(nose[0] - tail[0], nose[1] - tail[1]).normalize_or_zero();
+    let want = (-heading.x).atan2(-heading.y);
+    let yaw = match drive.yaw {
+        Some(y) => {
+            let delta = (want - y + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            y + delta * 0.06
+        }
+        None => want,
+    };
+    drive.yaw = Some(yaw);
+    let focus = Vec3::new(nose[0], crate::nature::ground_altitude_m(world, nose[0], nose[1]), nose[1]);
+    for mut camera in &mut cameras {
+        camera.look_at(focus, yaw, 0.42, 48.0);
+    }
+    let path = format!("{}/{:05}.jpg", drive.dir, drive.saved);
+    commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+    drive.saved += 1;
 }
 
 fn auto_screenshot(tour: Res<Tour>, mut commands: Commands, mut elapsed: Local<f32>, mut done: Local<bool>, time: Res<Time>) {
