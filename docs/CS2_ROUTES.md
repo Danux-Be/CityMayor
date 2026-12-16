@@ -228,6 +228,38 @@ Rien ne change dans la simulation : les parties se rejouent à l'identique.
   compris, perd son bâtiment. Vérifié d'aplomb dans le test d'outils : les
   immeubles longent le viaduc sans passer dessous.
 
+## Lot R3 en détail
+
+R3 se livre en deux parties :
+- **R3a** : échangeurs posables (trèfle, losange, demi-trèfle), règles 30 ;
+- **R3b** : voies d'accélération et de décélération.
+
+## Ce que fait R3a : échangeurs posables (règles 30)
+
+- **Géométrie partagée** : `sim_core::interchange` décrit les trois
+  échangeurs dans un repère local (le long de l'autoroute, en travers).
+  La génération des grandes cartes (`render/motorway.rs`) s'en sert aussi :
+  ses plans sont restés identiques, commande pour commande.
+- **Outil** : trois boutons dans le sous-menu des routes (« Cloverleaf
+  interchange », « Diamond interchange », « Half-cloverleaf
+  interchange »). Le curseur vise une chaussée d'autoroute ; l'outil
+  cherche sa jumelle en sens inverse (8 à 40 m de côté), s'aligne sur
+  elle et pose l'échangeur au milieu, quel que soit l'écart des chaussées.
+  Le fantôme montre l'avenue et les bretelles, et l'infobulle donne leur
+  longueur.
+- **Refus** : pas d'autoroute sous le curseur, une seule chaussée, un
+  virage sous les bretelles, ou un autre échangeur trop près. Les deux
+  derniers dessinent l'échangeur en rouge.
+- **Un seul geste** : la commande `BuildRoads` (journal `roads`) pose
+  l'avenue puis les bretelles ; un Ctrl+Z retire le tout.
+- **Simulation** : une bretelle coupe désormais une chaussée d'autoroute
+  ou une rue pour s'y brancher en T. Avant les règles 30, elle restait à
+  côté, comme toute route de la classe autoroute. L'avenue
+  passe sous l'autoroute sans carrefour, comme sur les grandes cartes.
+- **Test d'outils** : `CITYMAYOR_TOOLTEST=echangeurs` ouvre une carte plate
+  de 1,6 km avec une autoroute à chaussées séparées. Elle pose les trois
+  échangeurs, montre un refus trop près, puis annule le dernier.
+
 ## Points d'attention
 
 - **Déterminisme.** Accroches et guides sont dans l'interface. La

@@ -23,10 +23,11 @@ use bevy::ui::{ComputedNode, UiGlobalTransform};
 use city_ui::Arg;
 use city_ui::text;
 use city_ui::tools::{Ghost, ROUNDABOUT_RADII_M, RoadMode, SPACINGS_M, Tool, ToolController};
+use sim_core::interchange::InterchangeKind;
 use sim_core::rail::TrackLevel;
 use sim_core::terraform::BRUSH_RADII_M;
 use sim_core::{
-    BrushKind, Command, Fixed, LandError, Overlay, RoadSpec, SegmentId, ServiceGroup, ServiceKind, Surface, TerrainPlan, TerrainStroke, TileId, World,
+    BrushKind, Command, Fixed, LandError, Overlay, Point, RoadSpec, SegmentId, ServiceGroup, ServiceKind, Surface, TerrainPlan, TerrainStroke, TileId, World,
     ZONE_BRUSH_RADII_M, ZoneChange, ZoneError, ZoneShape, ZoneType,
 };
 
@@ -521,6 +522,8 @@ enum Action {
     Snap(SnapKind),
     /// Hauteur voulue des routes : un pas plus haut (`+1`) ou plus bas.
     Raise(i32),
+    /// Échangeur d'autoroute (règles 30).
+    Interchange(InterchangeKind),
     Roundabout(usize),
     Zone(ZoneType),
     ServiceGroup(ServiceGroup),
@@ -847,6 +850,9 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::Spacing(_) => "snap_length",
         Action::Raise(1) => "raise",
         Action::Raise(_) => "lower",
+        Action::Interchange(InterchangeKind::Cloverleaf) => "interchange_cloverleaf",
+        Action::Interchange(InterchangeKind::Diamond) => "interchange_diamond",
+        Action::Interchange(InterchangeKind::Parclo) => "interchange_parclo",
         Action::Snap(kind) => kind.icon(),
         Action::Roundabout(i) => {
             if i >= 2 {
@@ -1358,6 +1364,9 @@ fn setup_hud(
         spawn_button(p, &hud_font, t("tool-lower"), Action::Raise(-1), 0.0);
         for (i, (key, _)) in RoadSpec::CATALOGUE.iter().enumerate() {
             spawn_button(p, &hud_font, t(key), Action::Road(i), 0.0);
+        }
+        for kind in InterchangeKind::ALL {
+            spawn_button(p, &hud_font, t(kind.key()), Action::Interchange(kind), 0.0);
         }
         spawn_button(p, &hud_font, t("terrain-undo"), Action::Undo, 0.0);
     });
@@ -2080,6 +2089,7 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Spacing(i) => (tools.controller.spacing_m - SPACINGS_M[i]).abs() < 0.1,
         Action::Snap(kind) => *kind.flag(&mut tools.controller.snaps.clone()),
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
+        Action::Interchange(kind) => tools.controller.tool == Tool::Interchange { kind },
         Action::Zone(z) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone == z,
         Action::ZoneShape(b) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone_brush == b,
         Action::ServiceGroup(g) => tools.service_group == g,
@@ -2158,6 +2168,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         }
         Action::Spacing(i) => tools.controller.spacing_m = SPACINGS_M[i],
         Action::Raise(steps) => tools.controller.raise(steps),
+        Action::Interchange(kind) => tools.controller.set_tool(Tool::Interchange { kind }),
         Action::RoadMode(m) => {
             tools.road_mode = m;
             let tool = road_tool(tools);
@@ -4260,6 +4271,21 @@ fn update_ghost(
             let handle = if validity.is_ok() { &materials.valid } else { &materials.invalid };
             (roads::road_mesh(world, &strips), handle.clone())
         }
+        Some(Ghost::Interchange { pieces, validity, .. }) => {
+            // Une route par pièce, chacune ses propres bouts.
+            let strips: Vec<RoadStrip> = pieces
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let f = |p: Point| [p.x.to_f32(), p.y.to_f32()];
+                    let mut strip = ghost_strip(world, f(r.from), f(r.to), f(r.from_handle), f(r.to_handle), r.spec, [0.0; 2]);
+                    strip.nodes = [u32::MAX - 1 - 2 * i as u32, u32::MAX - 2 - 2 * i as u32];
+                    strip
+                })
+                .collect();
+            let handle = if validity.is_ok() { &materials.valid } else { &materials.invalid };
+            (roads::road_mesh(world, &strips), handle.clone())
+        }
         Some(Ghost::Control { from, control }) => {
             let strip = ghost_strip(world, *from, *control, [0.0, 0.0], [0.0, 0.0], RoadSpec::GRAVEL, [0.0; 2]);
             (roads::road_mesh(world, &[strip]), materials.valid.clone())
@@ -4676,6 +4702,13 @@ fn update_tooltip(
             }
         }
         Some(Ghost::Roundabout { validity: Err(key), .. }) => (texts.text(key), true),
+        Some(Ghost::Interchange { kind, length_m, validity, .. }) => {
+            let details = texts.format("tool-interchange-details", &[("name", Arg::from(texts.text(kind.key()))), ("length", Arg::from(length_m.round()))]);
+            match validity {
+                Ok(()) => (format!("{details}\n{hint}"), false),
+                Err(key) => (format!("{details}\n{}", texts.text(key)), true),
+            }
+        }
         Some(Ghost::BusStop { plan }) => match plan {
             Ok(_) => {
                 let details = texts.format(
@@ -5179,6 +5212,9 @@ struct TestPanels {
 }
 
 fn tool_test_panels(step: usize) -> TestPanels {
+    if interchange_test() {
+        return TestPanels::default();
+    }
     match step {
         8 => TestPanels { budget: true, ..default() },
         9 => TestPanels { overlay: Some(Overlay::LandValue), ..default() },
@@ -5188,7 +5224,37 @@ fn tool_test_panels(step: usize) -> TestPanels {
     }
 }
 
+/// Test des échangeurs (`CITYMAYOR_TOOLTEST=echangeurs`) ?
+#[must_use]
+pub fn interchange_test() -> bool {
+    std::env::var_os("CITYMAYOR_TOOLTEST").is_some_and(|v| v == "echangeurs")
+}
+
+/// Centres des échangeurs du test, le long de l'autoroute (m).
+const INTERCHANGE_TEST_X: [f32; 3] = [300.0, 800.0, 1300.0];
+
+/// Les trois échangeurs : fantôme, posé ; puis l'annulation du dernier.
+fn interchange_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
+    let z = crate::scene::INTERCHANGE_TEST_AXIS_M;
+    let [a, b, c] = INTERCHANGE_TEST_X;
+    let tool = |kind| Tool::Interchange { kind };
+    vec![
+        ("e1-trefle-fantome", tool(InterchangeKind::Cloverleaf), vec![(false, false, [a, z + 6.0])]),
+        ("e2-trefle", tool(InterchangeKind::Cloverleaf), vec![(true, true, [a, z + 6.0])]),
+        ("e3-losange-fantome", tool(InterchangeKind::Diamond), vec![(false, false, [b, z - 6.0])]),
+        ("e4-losange", tool(InterchangeKind::Diamond), vec![(true, true, [b, z - 6.0])]),
+        ("e5-demi-trefle-fantome", tool(InterchangeKind::Parclo), vec![(false, false, [c, z + 6.0])]),
+        ("e6-demi-trefle", tool(InterchangeKind::Parclo), vec![(true, true, [c, z + 6.0])]),
+        ("e7-refus-trop-pres", tool(InterchangeKind::Diamond), vec![(false, false, [c - 150.0, z + 6.0])]),
+        ("e8-demi-trefle-annule", Tool::Select, vec![]),
+        ("e9-vue-ensemble", Tool::Select, vec![]),
+    ]
+}
+
 fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
+    if interchange_test() {
+        return interchange_test_steps();
+    }
     let road = Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight };
     let curve = Tool::Road { spec: RoadSpec::BOULEVARD, mode: RoadMode::Curved };
     let brush = |kind| Tool::Terrain { kind, radius_m: BRUSH_RADII_M[1], strength: 2 };
@@ -5306,7 +5372,16 @@ fn tool_test(
     };
     if test.elapsed == 0.0 {
         for mut camera in &mut orbit {
-            if name == "25-route-accroches" || name == "28-continu-fantome" {
+            if let Some(i) = name.strip_prefix('e').and_then(|n| n[..1].parse::<usize>().ok()) {
+                // Échangeurs : chacun de trois quarts, puis l'ensemble.
+                let z = crate::scene::INTERCHANGE_TEST_AXIS_M;
+                if i == 9 {
+                    camera.look_at(Vec3::new(800.0, 0.0, z), 0.0, 1.2, 1150.0);
+                } else {
+                    let x = INTERCHANGE_TEST_X[((i - 1) / 2).min(2)];
+                    camera.look_at(Vec3::new(x, 0.0, z), 0.5, 0.9, 420.0);
+                }
+            } else if name == "25-route-accroches" || name == "28-continu-fantome" {
                 // De près : l'arc de l'angle et les tirets se lisent.
                 camera.look_at(Vec3::new(TEST_X + 100.0, 0.0, TEST_Z + 15.0), 0.35, 0.95, 130.0);
             } else if name.contains("hauteur") {
@@ -5339,6 +5414,7 @@ fn tool_test(
             Tool::Terrain { .. } => Some(Category::Terrain),
             Tool::Paint { .. } => Some(Category::Paint),
             Tool::Zone { .. } => Some(Category::Zoning),
+            Tool::Interchange { .. } => Some(Category::Roads),
             Tool::Road { .. } if name.split('-').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 25) => Some(Category::Roads),
             Tool::Service(kind) => {
                 tools.service_group = kind.group();
@@ -5350,6 +5426,9 @@ fn tool_test(
             for _ in 0..8 {
                 sim.world.queue(Command::Undo);
             }
+        }
+        if name == "e8-demi-trefle-annule" {
+            sim.world.queue(Command::Undo);
         }
         if name == "31-remplacement-annule" {
             sim.world.queue(Command::Undo);
@@ -5393,6 +5472,10 @@ fn tool_test(
         }
         tools.cursor = last;
         tools.ghost = Some(tools.controller.ghost(&sim.world, last));
+        // Échangeur posé : on le voit sans son fantôme.
+        if name.starts_with('e') && !name.contains("fantome") && !name.contains("refus") {
+            tools.ghost = None;
+        }
     }
     if test.elapsed > 2.4 && !test.shot {
         test.shot = true;

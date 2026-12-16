@@ -657,13 +657,21 @@ pub struct World {
 /// 29. Hauteur voulue : une route se pose en viaduc, en tranchée ou en
 ///     tunnel ; elle croise sans carrefour une route d'une autre hauteur
 ///     (5 m d'écart) et, hors du sol, ne dessert pas les parcelles.
-pub const RULES: u32 = 29;
+/// 30. Échangeurs posables : un trèfle, un losange ou un demi-trèfle se
+///     pose sur une autoroute en un seul geste (`BuildRoads`) ; une
+///     bretelle se branche au milieu d'une chaussée d'autoroute ou d'une
+///     rue en la coupant.
+pub const RULES: u32 = 30;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
 
 /// Premières règles où une route se pose à la hauteur voulue.
 pub const ELEVATION_RULES: u32 = 29;
+
+/// Premières règles où une bretelle coupe une chaussée d'autoroute pour
+/// s'y brancher (échangeurs posables).
+pub const INTERCHANGE_RULES: u32 = 30;
 
 /// Premières règles où les bâtiments montent de niveau.
 pub const LEVEL_RULES: u32 = 27;
@@ -1474,6 +1482,11 @@ impl World {
                         w.build_road(from, to, Point::default(), Point::default(), spec, [Fixed::ZERO; 2]);
                     }
                 }),
+                Command::BuildRoads { pieces } => self.road_gesture(|w| {
+                    for p in pieces {
+                        w.build_road(p.from, p.to, p.from_handle, p.to_handle, p.spec, [Fixed::ZERO; 2]);
+                    }
+                }),
                 Command::ReplaceRoad { segment, spec } => self.replace_road(segment, spec),
                 Command::SetRoadConstruction { enabled } => self.config.road_construction = enabled,
                 Command::DevelopService { kind } => {
@@ -1965,6 +1978,7 @@ impl World {
             Command::BuildRoad { spec, .. } | Command::BuildCurve { spec, .. } | Command::ReplaceRoad { spec, .. } | Command::BuildRoadGrid { spec, .. } => {
                 road_milestone(*spec)
             }
+            Command::BuildRoads { pieces } => pieces.iter().map(|p| road_milestone(p.spec)).max().unwrap_or(0),
             Command::BuildRoundabout { spec, .. } => Feature::Roundabouts.milestone().max(road_milestone(*spec)),
             Command::BuildService { kind, .. } => kind.milestone(),
             Command::BuyLand { .. } => Feature::Land.milestone(),
@@ -3488,6 +3502,12 @@ impl World {
         self.rules >= ROAD_UNDO_RULES
     }
 
+    /// Les échangeurs se posent-ils (règles 30) ?
+    #[must_use]
+    pub const fn interchange_on(&self) -> bool {
+        self.rules >= INTERCHANGE_RULES
+    }
+
     /// Exécute un geste sur les routes ; à partir des règles 28, ce qu'il a
     /// changé entre dans l'historique.
     fn road_gesture(&mut self, gesture: impl FnOnce(&mut Self)) {
@@ -3766,11 +3786,13 @@ impl World {
         if !is_new {
             return (node, false);
         }
-        if spec.class != RoadClass::Highway {
+        // Une bretelle (règles 30) coupe une rue ou une chaussée d'autoroute.
+        let ramp = spec == RoadSpec::HIGHWAY_RAMP && self.rules >= INTERCHANGE_RULES;
+        if spec.class != RoadClass::Highway || ramp {
             if let Some((seg, t, _)) = self.roads.nearest_on_road(point, Self::ATTACH_RADIUS_M.max(snap)) {
                 let highway = self.roads.segment(seg).is_some_and(|s| s.spec.class == RoadClass::Highway);
                 let apart = (self.roads.elevation_at(seg, t) - elevation).abs() >= Fixed::from_int(crate::road::GRADE_SEPARATION_M);
-                if !highway && !apart {
+                if (ramp || !highway) && !apart {
                     if let Ok(n) = self.roads.split_segment(seg, t) {
                         return (n, false);
                     }
@@ -6783,6 +6805,93 @@ mod tests {
             (w.buildings().live_count(), w.treasury().funds_cents, w.census().population, *w.demand())
         };
         assert_eq!(run(), run());
+    }
+
+    /// Autoroute à chaussées séparées de 1 km d'ouest en est (y = 512 m),
+    /// sur 128 × 128 tuiles plates.
+    fn motorway_world() -> World {
+        use crate::interchange::{CARRIAGEWAY_OFFSET_M as D, point};
+        let mut world = World::new(config(), 1, Terrain::flat(128, 128));
+        let east = Command::BuildRoad { from: point((10.0, 512.0 + D)), to: point((1010.0, 512.0 + D)), spec: crate::road::RoadSpec::HIGHWAY_ONE_WAY };
+        let west = Command::BuildRoad { from: point((1010.0, 512.0 - D)), to: point((10.0, 512.0 - D)), spec: crate::road::RoadSpec::HIGHWAY_ONE_WAY };
+        world.queue(east);
+        world.queue(west);
+        world.tick();
+        world
+    }
+
+    /// Nœuds atteignables depuis `start`, sens uniques respectés.
+    fn reachable(world: &World, start: NodeId) -> std::collections::HashSet<NodeId> {
+        let roads = world.roads();
+        let mut seen = std::collections::HashSet::from([start]);
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(node) = queue.pop_front() {
+            for edge in roads.neighbors(node) {
+                let Some(segment) = roads.segment(edge.segment) else { continue };
+                let allowed = if edge.from == segment.a { segment.spec.forward_lanes > 0 } else { segment.spec.backward_lanes > 0 };
+                if allowed && seen.insert(edge.to) {
+                    queue.push_back(edge.to);
+                }
+            }
+        }
+        seen
+    }
+
+    fn node_near(world: &World, x: f64, y: f64) -> NodeId {
+        world
+            .roads()
+            .nodes()
+            .filter(|(id, _)| world.roads().segments().any(|(_, s)| s.a == *id || s.b == *id))
+            .min_by(|a, b| {
+                let d = |n: &crate::road::RoadNode| (n.pos.x.to_f64() - x).powi(2) + (n.pos.y.to_f64() - y).powi(2);
+                d(a.1).total_cmp(&d(b.1))
+            })
+            .map(|(id, _)| id)
+            .expect("nœud")
+    }
+
+    #[test]
+    fn every_interchange_links_the_avenue_and_both_carriageways() {
+        use crate::interchange::{CARRIAGEWAY_OFFSET_M as D, Frame, InterchangeKind, pieces};
+        for kind in InterchangeKind::ALL {
+            let mut world = motorway_world();
+            let before = world.roads().live_segments();
+            world.queue(Command::BuildRoads { pieces: pieces(kind, Frame::east(510.0, 512.0)) });
+            let report = world.tick();
+            assert_eq!(report.rejects().count(), 0, "{kind:?}");
+            assert!(world.roads().live_segments() > before + 6, "{kind:?}");
+            let avenue = node_near(&world, 510.0, 512.0 + 30.0);
+            assert!(world.roads().neighbors(avenue).iter().any(|e| world.roads().segment(e.segment).is_some_and(|s| s.spec == crate::road::RoadSpec::AVENUE)));
+            let (east_in, east_out) = (node_near(&world, 10.0, 512.0 + D), node_near(&world, 1010.0, 512.0 + D));
+            let (west_in, west_out) = (node_near(&world, 1010.0, 512.0 - D), node_near(&world, 10.0, 512.0 - D));
+            for start in [east_in, west_in] {
+                assert!(reachable(&world, start).contains(&avenue), "{kind:?} : sortie vers l'avenue");
+            }
+            let out = reachable(&world, avenue);
+            assert!(out.contains(&east_out) && out.contains(&west_out), "{kind:?} : entrée dans les deux sens");
+            // L'avenue passe sous l'autoroute : pas de carrefour sur l'axe.
+            assert!(world.roads().nodes().all(|(_, n)| (n.pos.x.to_f64() - 510.0).abs() > 1.0 || (n.pos.y.to_f64() - 512.0).abs() > D + 1.0));
+            // Un seul Ctrl+Z rend l'autoroute d'avant.
+            world.queue(Command::Undo);
+            world.tick();
+            assert_eq!(world.roads().live_segments(), before, "{kind:?} : annulé d'un geste");
+        }
+    }
+
+    #[test]
+    fn ramps_cut_carriageways_only_from_rules_30() {
+        use crate::interchange::{CARRIAGEWAY_OFFSET_M as D, point};
+        let ramp = Command::BuildRoad { from: point((400.0, 512.0 + D)), to: point((500.0, 600.0)), spec: crate::road::RoadSpec::HIGHWAY_RAMP };
+        let mut world = motorway_world();
+        world.queue(ramp.clone());
+        world.tick();
+        assert_eq!(world.roads().live_segments(), 4, "la chaussée est coupée");
+        let mut world = World::new(config(), 1, Terrain::flat(128, 128));
+        world.set_rules(INTERCHANGE_RULES - 1);
+        world.queue(Command::BuildRoad { from: point((10.0, 512.0 + D)), to: point((1010.0, 512.0 + D)), spec: crate::road::RoadSpec::HIGHWAY_ONE_WAY });
+        world.queue(ramp);
+        world.tick();
+        assert_eq!(world.roads().live_segments(), 2, "avant les règles 30, la bretelle reste à côté");
     }
 
     fn road_world() -> World {

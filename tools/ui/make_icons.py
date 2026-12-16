@@ -87,6 +87,9 @@ ICONS = {
     "road_ramp": p("M8 44 L14 4") + p("M20 44 C20 28 30 22 40 8") + p("M36 8 h5 v5", T),
     "roundabout_small": c(24, 24, 6) + p("M24 4 v12 M24 32 v12 M4 24 h12 M32 24 h12"),
     "roundabout_large": c(24, 24, 12) + c(24, 24, 5, H) + p("M24 2 v10 M24 36 v10 M2 24 h10 M36 24 h10"),
+    "interchange_cloverleaf": p("M2 20 h44 M2 28 h44 M24 2 v44") + c(14, 10, 5, T) + c(34, 10, 5, T) + c(14, 38, 5, T) + c(34, 38, 5, T),
+    "interchange_diamond": p("M2 20 h44 M2 28 h44 M24 2 v44") + p("M4 20 C12 20 16 10 24 10 C32 10 36 20 44 20 M4 28 C12 28 16 38 24 38 C32 38 36 28 44 28", T),
+    "interchange_parclo": p("M2 20 h44 M2 28 h44 M24 2 v44") + c(14, 10, 5, T) + c(34, 38, 5, T) + p("M6 20 C10 16 16 12 24 12 M42 28 C38 32 32 36 24 36", T),
     # --- zones
     "zone_residential": house(8, 40, 1.0) + house(26, 40, 0.9, T) + p("M14 40 v-7 h4 v7"),
     "zone_commercial": p("M6 18 l4 -10 h28 l4 10 z") + p("M6 18 c0 4 9 4 9 0 c0 4 9 4 9 0 c0 4 9 4 9 0 c0 4 9 4 9 0") + p("M9 22 v18 h30 v-18") + r(14, 28, 9, 12, 1, H),

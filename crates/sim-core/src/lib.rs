@@ -65,6 +65,7 @@ pub mod grid;
 pub mod health;
 pub mod history;
 pub mod ids;
+pub mod interchange;
 pub mod journal;
 pub mod land_value;
 pub mod lots;
@@ -100,7 +101,7 @@ pub mod zoning;
 pub use alerts::{Alert, AlertKind, Problem, Problems};
 pub use building::{Building, BuildingKind, BuildingTotals, Buildings, ConstructionStage};
 pub use climate::{Climate, ClimateParams, Season};
-pub use command::{Command, CommandError, Rect};
+pub use command::{Command, CommandError, Rect, RoadPiece};
 pub use dam::{Dam, DamError};
 pub use demand::{Demand, DemandParams};
 pub use economy::{BudgetBreakdown, BudgetParams, BudgetReport, MAX_TAX_PERCENT, NEUTRAL_TAX_PERCENT, Treasury};
@@ -132,8 +133,9 @@ pub use transmission::{LineError, PowerLine};
 pub use waterworks::{Tap, WaterGrid};
 pub use world::{
     AIR_RULES, BRIDGE_RULES, DEVELOPMENT_RULES, EDUCATION_RULES, FERRY_RULES, FIRE_RULES, FREIGHT_RULES, GARBAGE_RULES, HEALTH_RULES, HIGHWAY_RULES,
-    INSTANT_ROADS_RULES, LEVEL_RULES, MAX_LEVEL, METRO_RULES, PARCEL_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, PROGRESSION_RULES, RAIL_RULES,
-    ROAD_UNDO_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES, World,
+    INSTANT_ROADS_RULES, INTERCHANGE_RULES, LEVEL_RULES, MAX_LEVEL, METRO_RULES, PARCEL_RULES, POLICE_RULES, POLLUTION_RULES, POWER_RULES, PROGRESSION_RULES,
+    RAIL_RULES, ROAD_UNDO_RULES, RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TickReport, WATER_RULES,
+    World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zone_shape::{MAX_ZONE_CORNERS, ZONE_BRUSH_RADII_M, ZONE_ROAD_GAP_M, ZoneChange, ZoneError, ZoneShape};

@@ -27,8 +27,9 @@
 
 use sim_core::{
     BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, MAX_ZONE_CORNERS, PaintChange, PaintStroke, Point, PowerLine, RailPlan, Rect, RoadClass,
-    RoadSegment, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World,
-    ZoneChange, ZoneError, ZoneShape, ZoneType,
+    RoadPiece, RoadSegment, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError,
+    World, ZoneChange, ZoneError, ZoneShape, ZoneType,
+    interchange::InterchangeKind,
     rail::{RailError, TrackLevel},
     transit::StopPlace,
 };
@@ -61,6 +62,11 @@ pub enum Tool {
     },
     Roundabout {
         radius_m: i32,
+    },
+    /// Échangeur sur une autoroute (règles 30) : un clic sur une section
+    /// droite.
+    Interchange {
+        kind: InterchangeKind,
     },
     /// Zonage en forme libre : polygone (un clic par sommet, puis sur le
     /// premier ou deux fois au même endroit pour fermer), ou pinceau de
@@ -149,6 +155,7 @@ impl Tool {
             Tool::Road { mode: RoadMode::Parallel, .. } => "tool-hint-parallel",
             Tool::Road { mode: RoadMode::Replace, .. } => "tool-hint-replace",
             Tool::Roundabout { .. } => "tool-hint-roundabout",
+            Tool::Interchange { .. } => "tool-hint-interchange",
             Tool::Zone { brush_m: Some(_), .. } => "tool-hint-zone-brush",
             Tool::Zone { brush_m: None, .. } => match step {
                 0 => "tool-hint-zone-start",
@@ -252,6 +259,13 @@ pub enum Ghost {
         center: [f32; 2],
         radius_m: f32,
         spec: RoadSpec,
+        validity: Result<(), &'static str>,
+    },
+    /// Échangeur : routes à poser (avenue puis bretelles), longueur totale.
+    Interchange {
+        kind: InterchangeKind,
+        pieces: Vec<RoadPiece>,
+        length_m: f32,
         validity: Result<(), &'static str>,
     },
     /// Rectangle de tuiles à démolir.
@@ -628,6 +642,7 @@ impl ToolController {
                 let r = radius_m as f32;
                 Ghost::Roundabout { center: cursor, radius_m: r, spec, validity: area_validity(world, cursor, r + 6.0) }
             }
+            Tool::Interchange { kind } => interchange_ghost(world, kind, cursor),
             Tool::Zone { zone, brush_m: Some(radius_m) } => {
                 let mut points: Vec<Point> = self.points.iter().map(|p| point(*p)).collect();
                 if points.is_empty() {
@@ -909,6 +924,11 @@ impl ToolController {
                     commands.push(Command::BuildRoundabout { center: point(cursor), radius_m: Fixed::from_int(radius_m), spec });
                 }
             }
+            Tool::Interchange { .. } => {
+                if let Ghost::Interchange { pieces, validity: Ok(()), .. } = ghost {
+                    commands.push(Command::BuildRoads { pieces });
+                }
+            }
             Tool::Zone { brush_m: Some(_), .. } => {
                 if let (false, Ghost::Zone { zone, shape, plan: Ok(_), .. }) = (self.points.is_empty(), ghost) {
                     commands.push(Command::ZoneShape { shape, zone });
@@ -1115,6 +1135,102 @@ fn road_ghost_handles(world: &World, from: [f32; 2], to: [f32; 2], from_handle: 
     let rise = (world.altitude_at(point(to)) - world.altitude_at(point(from))).to_f32();
     let slope_pct = if length_m > 0.5 { rise / length_m * 100.0 } else { 0.0 };
     Ghost::Road { from, to, from_handle, to_handle, spec, length_m, validity, guides: Vec::new(), angle_deg: None, slope_pct, elevation: [0.0; 2] }
+}
+
+/// Plus loin du curseur (m), pas d'autoroute visée.
+const INTERCHANGE_PICK_M: i32 = 30;
+/// Écart maximal (m) entre une chaussée et la droite de l'échangeur.
+const INTERCHANGE_STRAIGHT_M: i32 = 2;
+
+/// Fantôme d'échangeur au curseur.
+fn interchange_ghost(world: &World, kind: InterchangeKind, cursor: [f32; 2]) -> Ghost {
+    let none = |validity| Ghost::Interchange { kind, pieces: Vec::new(), length_m: 0.0, validity };
+    if !world.interchange_on() {
+        return none(Err("tool-error-interchange-rules"));
+    }
+    let (frame, mut validity) = match interchange_frame(world, kind, cursor) {
+        Ok(found) => found,
+        Err(key) => return none(Err(key)),
+    };
+    let pieces = sim_core::interchange::pieces(kind, frame);
+    let mut length_m = 0.0;
+    for piece in &pieces {
+        let f = |p: Point| [p.x.to_f32(), p.y.to_f32()];
+        if let Ghost::Road { length_m: l, validity: v, .. } =
+            road_ghost_handles(world, f(piece.from), f(piece.to), f(piece.from_handle), f(piece.to_handle), piece.spec)
+        {
+            length_m += l;
+            if validity.is_ok() {
+                validity = v;
+            }
+        }
+    }
+    Ghost::Interchange { kind, pieces, length_m, validity }
+}
+
+/// Autoroute visée : sa chaussée jumelle (chaussées séparées) ou elle seule
+/// (autoroute à double sens) ; puis le refus éventuel de l'échangeur posé
+/// là (virage, autre échangeur), qu'on dessine quand même.
+fn interchange_frame(world: &World, kind: InterchangeKind, cursor: [f32; 2]) -> Result<(sim_core::interchange::Frame, Result<(), &'static str>), &'static str> {
+    use sim_core::interchange::{Frame, ramp_span_m};
+    let roads = world.roads();
+    let main = |s: &RoadSegment| s.spec.class == RoadClass::Highway && s.spec != RoadSpec::HIGHWAY_RAMP;
+    let Some((id, t, _)) = roads.nearest_on_road_where(point(cursor), Fixed::from_int(INTERCHANGE_PICK_M), main) else {
+        return Err("tool-error-interchange-no-highway");
+    };
+    let seg = roads.segment(id).ok_or("tool-error-interchange-no-highway")?;
+    let at = |t: Fixed| {
+        let p = seg.curve.eval(t.clamp(Fixed::ZERO, Fixed::ONE));
+        [p.x.to_f64(), p.y.to_f64()]
+    };
+    let step = Fixed::from_ratio(1, 64);
+    let (q, a, b) = (at(t), at(t - step), at(t + step));
+    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+    if len < 1e-6 {
+        return Err("tool-error-interchange-no-highway");
+    }
+    // Sens de la chaussée visée (pour une autoroute à double sens, celui
+    // du tracé).
+    let axis = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    let normal = [-axis[1], axis[0]];
+    let mut frame = Frame { center: q, axis, side: 1.0, offset: 0.0 };
+    if seg.spec.backward_lanes == 0 {
+        // Chaussée jumelle : en sens inverse, de 8 à 40 m de côté.
+        let twin = (8..=40).flat_map(|k| [k, -k]).find_map(|k| {
+            let probe = [q[0] + normal[0] * f64::from(k), q[1] + normal[1] * f64::from(k)];
+            let pick = Point::new(sim_core::interchange::fixed(probe[0]), sim_core::interchange::fixed(probe[1]));
+            let (other, ot, _) = roads.nearest_on_road_where(pick, Fixed::ONE, |s| main(s) && s.spec.backward_lanes == 0)?;
+            let o = roads.segment(other)?;
+            let p0 = o.curve.eval((ot - step).clamp(Fixed::ZERO, Fixed::ONE));
+            let p1 = o.curve.eval((ot + step).clamp(Fixed::ZERO, Fixed::ONE));
+            let dot = (p1.x - p0.x).to_f64() * axis[0] + (p1.y - p0.y).to_f64() * axis[1];
+            let p = o.curve.eval(ot);
+            (other != id && dot < 0.0).then(|| (p.x.to_f64() - q[0]) * normal[0] + (p.y.to_f64() - q[1]) * normal[1])
+        });
+        let Some(w) = twin else { return Err("tool-error-interchange-one-carriageway") };
+        frame.center = [q[0] + normal[0] * w / 2.0, q[1] + normal[1] * w / 2.0];
+        frame.offset = w.abs() / 2.0;
+        // La chaussée visée roule vers `+u` : elle est à `v = +offset`.
+        frame.side = if w < 0.0 { 1.0 } else { -1.0 };
+    }
+    // Section droite sous toutes les bretelles.
+    let span = ramp_span_m(kind) + 20.0;
+    let mut u = -span;
+    while u <= span {
+        for v in [frame.offset, -frame.offset] {
+            let p = frame.at(u, v);
+            let pick = Point::new(sim_core::interchange::fixed(p.0), sim_core::interchange::fixed(p.1));
+            if roads.nearest_on_road_where(pick, Fixed::from_int(INTERCHANGE_STRAIGHT_M), main).is_none() {
+                return Ok((frame, Err("tool-error-interchange-curve")));
+            }
+            // Pas de bretelle déjà branchée là : un autre échangeur.
+            if roads.nearest_on_road_where(pick, Fixed::from_int(INTERCHANGE_STRAIGHT_M + 4), |s| s.spec == RoadSpec::HIGHWAY_RAMP).is_some() {
+                return Ok((frame, Err("tool-error-interchange-taken")));
+            }
+        }
+        u += 20.0;
+    }
+    Ok((frame, Ok(())))
 }
 
 /// Accroches du tracé de route, activables une à une.
@@ -1682,6 +1798,72 @@ mod tests {
     fn world() -> World {
         let config = SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() };
         World::new(config, 1, Terrain::flat(64, 64))
+    }
+
+    /// Chaussées séparées nord-sud (x = 500 m, sens de marche à droite) sur
+    /// 128 × 128 tuiles ; `twin` : avec la chaussée jumelle.
+    fn motorway(twin: bool, bend: bool) -> World {
+        let config = SimConfig { road_construction: false, building_construction: false, ..SimConfig::default() };
+        let mut w = World::new(config, 1, Terrain::flat(128, 128));
+        let p = |x: f32, y: f32| point([x, y]);
+        // Vers le sud (y croissants), à droite : à l'ouest de l'axe.
+        let far = if bend { p(420.0, 1010.0) } else { p(489.5, 1010.0) };
+        w.queue(Command::BuildRoad { from: p(489.5, 10.0), to: far, spec: RoadSpec::HIGHWAY_ONE_WAY });
+        if twin {
+            w.queue(Command::BuildRoad { from: p(510.5, 1010.0), to: p(510.5, 10.0), spec: RoadSpec::HIGHWAY_ONE_WAY });
+        }
+        w.tick();
+        w
+    }
+
+    #[test]
+    fn interchanges_land_on_a_straight_motorway_in_one_gesture() {
+        for kind in InterchangeKind::ALL {
+            let mut w = motorway(true, false);
+            let mut tool = ToolController::default();
+            tool.set_tool(Tool::Interchange { kind });
+            let Ghost::Interchange { pieces, validity, length_m, .. } = tool.ghost(&w, Some([495.0, 500.0])) else { panic!("échangeur attendu") };
+            assert_eq!(validity, Ok(()), "{kind:?}");
+            assert!(length_m > 500.0 && !pieces.is_empty());
+            // L'avenue croise l'autoroute en son milieu, d'est en ouest.
+            let avenue = pieces[0];
+            assert_eq!(avenue.spec, RoadSpec::AVENUE);
+            assert!((avenue.from.y.to_f32() - 500.0).abs() < 0.1 && (avenue.to.y.to_f32() - 500.0).abs() < 0.1, "{avenue:?}");
+            let commands = tool.release(&w, Some([495.0, 500.0]));
+            let [Command::BuildRoads { .. }] = commands.as_slice() else { panic!("un seul geste attendu : {commands:?}") };
+            let before = w.roads().live_segments();
+            for c in commands {
+                w.queue(c);
+            }
+            let report = w.tick();
+            assert_eq!(report.rejects().count(), 0, "{kind:?}");
+            assert!(w.roads().live_segments() > before + 6);
+        }
+    }
+
+    #[test]
+    fn interchanges_need_two_straight_carriageways() {
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Interchange { kind: InterchangeKind::Diamond });
+        let refusal = |w: &World, at: [f32; 2]| match tool.ghost(w, Some(at)) {
+            Ghost::Interchange { validity, .. } => validity,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(refusal(&motorway(true, false), [300.0, 500.0]), Err("tool-error-interchange-no-highway"));
+        assert_eq!(refusal(&motorway(false, false), [490.0, 500.0]), Err("tool-error-interchange-one-carriageway"));
+        assert_eq!(refusal(&motorway(true, true), [480.0, 250.0]), Err("tool-error-interchange-curve"));
+        // Sur un échangeur déjà posé.
+        let mut taken = motorway(true, false);
+        let mut place = ToolController::default();
+        place.set_tool(Tool::Interchange { kind: InterchangeKind::Parclo });
+        for c in place.release(&taken, Some([495.0, 500.0])) {
+            taken.queue(c);
+        }
+        taken.tick();
+        assert_eq!(refusal(&taken, [495.0, 650.0]), Err("tool-error-interchange-taken"));
+        let mut old = motorway(true, false);
+        old.set_rules(sim_core::INTERCHANGE_RULES - 1);
+        assert_eq!(refusal(&old, [495.0, 500.0]), Err("tool-error-interchange-rules"));
     }
 
     #[test]

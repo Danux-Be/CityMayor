@@ -46,6 +46,9 @@ road_highway
 road_ramp
 roundabout_small
 roundabout_large
+interchange_cloverleaf
+interchange_diamond
+interchange_parclo
 zone_residential
 zone_commercial
 zone_industrial

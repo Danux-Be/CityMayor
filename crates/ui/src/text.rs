@@ -292,6 +292,7 @@ mod tests {
             Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Grid },
             Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Parallel },
             Tool::Roundabout { radius_m: 20 },
+            Tool::Interchange { kind: sim_core::interchange::InterchangeKind::Diamond },
             Tool::Zone { zone: ZoneType::Residential, brush_m: None },
             Tool::Zone { zone: ZoneType::Residential, brush_m: Some(12) },
             Tool::Bulldoze,
@@ -321,8 +322,15 @@ mod tests {
             "tool-raise",
             "tool-lower",
             "tool-road-height",
+            "tool-interchange-details",
+            "tool-error-interchange-rules",
+            "tool-error-interchange-no-highway",
+            "tool-error-interchange-one-carriageway",
+            "tool-error-interchange-curve",
+            "tool-error-interchange-taken",
         ]);
         keys.extend(crate::tools::RoadMode::ALL.iter().map(|m| m.message_key()));
+        keys.extend(sim_core::interchange::InterchangeKind::ALL.iter().map(|k| k.key()));
         let missing: Vec<_> = keys.into_iter().filter(|k| !en.has(k)).collect();
         assert!(missing.is_empty(), "clés absentes de locales/en : {missing:?}");
     }
