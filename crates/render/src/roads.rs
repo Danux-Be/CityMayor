@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use sim_core::{RoadClass, RoadSpec, World};
+use sim_core::{RoadClass, RoadFeatures, RoadSpec, World};
 
 use crate::nature::RoadCarve;
 use crate::nature::ground_altitude_m;
@@ -71,6 +71,16 @@ pub struct Profile {
     pub guardrails: bool,
     pub forward: u8,
     pub backward: u8,
+    /// Bande de stationnement (m) entre les voies et la bordure, par côté.
+    pub parking: f32,
+    /// Piste cyclable (m) contre la bordure, par côté.
+    pub bike: f32,
+    /// Alignement d'arbres dans le trottoir.
+    pub trees: bool,
+    /// Voie de droite de chaque sens réservée aux bus.
+    pub bus: bool,
+    /// Murs antibruit au bord des bandes d'arrêt.
+    pub noise_walls: bool,
 }
 
 impl Profile {
@@ -88,8 +98,13 @@ impl Profile {
             guardrails: false,
             forward: f,
             backward: b,
+            parking: 0.0,
+            bike: 0.0,
+            trees: false,
+            bus: false,
+            noise_walls: false,
         };
-        match spec.class {
+        let class = match spec.class {
             RoadClass::Gravel => Self { lane: 2.75, sidewalk: 0.0, outer_shoulder: 0.4, surface: Layer::Gravel, ..base },
             RoadClass::Street => base,
             RoadClass::Avenue => Self { lane: 3.5, sidewalk: 2.5, ..base },
@@ -103,6 +118,53 @@ impl Profile {
                 guardrails: true,
                 ..base
             },
+        };
+        // Profil en travers (règles 32) : même emprise que
+        // `RoadSpec::reach_m`.
+        let features = spec.features;
+        let mut profile = class;
+        if features.has(RoadFeatures::ALLEY) {
+            (profile.lane, profile.sidewalk) = (2.5, 1.0);
+        }
+        if features.has(RoadFeatures::WIDE_WALK) {
+            profile.sidewalk += 2.0;
+        }
+        if features.has(RoadFeatures::PARKING) {
+            profile.parking = 2.2;
+        }
+        if features.has(RoadFeatures::BIKE) {
+            profile.bike = 1.8;
+        }
+        profile.trees = features.has(RoadFeatures::TREES) && profile.sidewalk > 0.0;
+        profile.bus = features.has(RoadFeatures::BUS);
+        profile.noise_walls = features.has(RoadFeatures::NOISE_WALL) && profile.guardrails;
+        profile
+    }
+
+    /// Zone hachurée d'un double sens asymétrique : `(o0, o1)` côté axe du
+    /// sens le moins chargé.
+    #[must_use]
+    pub fn hatched(&self) -> Option<(f32, f32)> {
+        if !self.two_way() || self.forward == self.backward || self.median > 0.0 {
+            return None;
+        }
+        let gap = f32::from(self.forward.abs_diff(self.backward)) * self.lane;
+        let inner = self.inner_shoulder;
+        Some(if self.forward < self.backward { (inner, inner + gap) } else { (-inner - gap, -inner) })
+    }
+
+    /// Demi-largeur des voies, bandes et terre-plein, sans stationnement ni
+    /// piste cyclable.
+    #[must_use]
+    pub fn carriage_half(&self) -> f32 {
+        if self.two_way() {
+            // Asymétrique : le côté le plus chargé fixe la largeur.
+            let side = f32::from(self.forward.max(self.backward));
+            self.median * 0.5 + self.inner_shoulder + side * self.lane + self.outer_shoulder
+        } else {
+            // Sens unique : voies centrées sur l'axe.
+            let lanes = f32::from(self.forward + self.backward);
+            lanes * self.lane * 0.5 + self.inner_shoulder.max(self.outer_shoulder)
         }
     }
 
@@ -114,15 +176,7 @@ impl Profile {
     /// Demi-largeur revêtue (chaussées + terre-plein + bandes), sans trottoir.
     #[must_use]
     pub fn half_width(&self) -> f32 {
-        if self.two_way() {
-            let side = f32::from(self.forward.max(self.backward));
-            self.median * 0.5 + self.inner_shoulder + side * self.lane + self.outer_shoulder
-        } else {
-            // Sens unique : voies centrées sur l'axe, bande la plus large des
-            // deux côtés (profil symétrique).
-            let lanes = f32::from(self.forward + self.backward);
-            lanes * self.lane * 0.5 + self.inner_shoulder.max(self.outer_shoulder)
-        }
+        self.carriage_half() + self.parking + self.bike
     }
 
     /// Demi-largeur totale (trottoir compris) : ce qu'aucune parcelle ne doit
@@ -138,13 +192,18 @@ impl Profile {
     pub fn lanes(&self) -> Vec<(f32, f32, bool)> {
         let mut lanes = Vec::new();
         if self.two_way() {
+            // Asymétrique : le sens le moins chargé laisse une zone
+            // hachurée côté axe (`Profile::hatched`).
             let inner = self.median * 0.5 + self.inner_shoulder;
+            let side = self.forward.max(self.backward);
+            let back = inner + f32::from(side - self.backward) * self.lane;
+            let fore = inner + f32::from(side - self.forward) * self.lane;
             for i in (0..self.backward).rev() {
-                let o = inner + f32::from(i) * self.lane;
+                let o = back + f32::from(i) * self.lane;
                 lanes.push((-(o + self.lane), -o, false));
             }
             for i in 0..self.forward {
-                let o = inner + f32::from(i) * self.lane;
+                let o = fore + f32::from(i) * self.lane;
                 lanes.push((o, o + self.lane, true));
             }
         } else {
@@ -430,6 +489,144 @@ fn line(mesh: &mut UrbanMesh, path: &Path, o: f32, s0: f32, s1: f32, dash: f32, 
         band(mesh, path, o - LINE_M * 0.5, o + LINE_M * 0.5, s, e, dy + PAINT_LIFT_M, Layer::Marking, WHITE);
         s += dash + gap;
     }
+}
+
+/// Stationnement, piste cyclable, voie de bus, arbres d'alignement et murs
+/// antibruit d'une route ouverte (`Profile`, règles 32).
+#[allow(clippy::too_many_arguments)]
+fn cross_section(
+    mesh: &mut UrbanMesh,
+    path: &Path,
+    profile: &Profile,
+    runs: &[(Structure, f32, f32)],
+    caps: &[EndCap; 2],
+    (s0, s1): (f32, f32),
+    (m0, m1): (f32, f32),
+    total: f32,
+    inner_side: Option<f32>,
+    aux_w: &dyn Fn(f32, f32) -> f32,
+) {
+    let half = profile.half_width();
+    let ch = profile.carriage_half();
+    let paint = profile.surface == Layer::Asphalt && m1 - m0 > 0.5;
+    for side in [-1.0f32, 1.0] {
+        if inner_side == Some(side) {
+            continue;
+        }
+        let o = |d: f32| d * side;
+        let span = |a: f32, b: f32| (o(a).min(o(b)), o(a).max(o(b)));
+        // Stationnement : bord de voie continu, places de 5,5 m.
+        if paint && profile.parking > 0.0 {
+            let (a, b) = (ch, ch + profile.parking);
+            let (lo, hi) = span(a, b);
+            band(mesh, path, lo, hi, m0, m1, 0.01, Layer::Asphalt, [0.82, 0.82, 0.84]);
+            line(mesh, path, o(a + LINE_M * 0.5), m0, m1, 0.0, 0.0, 0.0);
+            let mut s = m0 + 1.0;
+            while s <= m1 - 1.0 {
+                band(mesh, path, lo, hi, s - 0.06, s + 0.06, PAINT_LIFT_M, Layer::Marking, WHITE);
+                s += 5.5;
+            }
+        }
+        // Piste cyclable verte contre la bordure, ligne côté voitures.
+        if paint && profile.bike > 0.0 {
+            let (a, b) = (ch + profile.parking, half);
+            let (lo, hi) = span(a, b);
+            band(mesh, path, lo, hi, m0, m1, PAINT_LIFT_M * 0.5, Layer::Marking, [0.3, 0.6, 0.36]);
+            line(mesh, path, o(a + LINE_M * 0.5), m0, m1, 0.0, 0.0, 0.0);
+        }
+    }
+    // Zone hachurée d'un double sens asymétrique : deux lignes continues et
+    // des bandes à 45° tous les 6 m.
+    if let Some((h0, h1)) = profile.hatched().filter(|_| paint) {
+        line(mesh, path, h0 + LINE_M * 0.5, m0, m1, 0.0, 0.0, 0.0);
+        line(mesh, path, h1 - LINE_M * 0.5, m0, m1, 0.0, 0.0, 0.0);
+        let w = h1 - h0;
+        let mut s = m0 + 2.0;
+        while s + w + 0.5 < m1 {
+            let at = |s: f32, o: f32| offset_point(path, s, o);
+            let lift = |p: [f32; 3]| [p[0], p[1] + PAINT_LIFT_M, p[2]];
+            let quad = [lift(at(s, h0)), lift(at(s + 0.5, h0)), lift(at(s + 0.5 + w, h1)), lift(at(s + w, h1))];
+            mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Marking, WHITE, UP);
+            s += 6.0;
+        }
+    }
+    // Voie de bus : la voie de droite de chaque sens, peinte en rouge.
+    if paint && profile.bus {
+        let lanes = profile.lanes();
+        let right = lanes.iter().filter(|l| l.2).max_by(|a, b| a.1.total_cmp(&b.1));
+        let left = lanes.iter().filter(|l| !l.2).min_by(|a, b| a.0.total_cmp(&b.0));
+        for (o0, o1, forward) in right.into_iter().chain(left) {
+            band(mesh, path, o0 + 0.12, o1 - 0.12, m0, m1, PAINT_LIFT_M * 0.5, Layer::Marking, [0.72, 0.26, 0.22]);
+            // Losanges blancs tous les 40 m, comme un marquage « BUS ».
+            let mut s = m0 + 12.0;
+            while s < m1 - 6.0 {
+                let c = (o0 + o1) * 0.5;
+                let at = if *forward { s } else { m1 - (s - m0) };
+                band(mesh, path, c - 0.5, c + 0.5, at - 1.2, at + 1.2, PAINT_LIFT_M, Layer::Marking, WHITE);
+                band(mesh, path, c - 0.3, c + 0.3, at - 1.0, at + 1.0, PAINT_LIFT_M * 1.2, Layer::Marking, [0.72, 0.26, 0.22]);
+                s += 40.0;
+            }
+        }
+    }
+    let on_ground = |s: f32| runs.iter().any(|r| r.0 == Structure::Ground && s >= r.1 + 2.0 && s <= r.2 - 2.0);
+    // Arbres d'alignement dans le trottoir, entre lampadaires et bancs.
+    if profile.trees && inner_side.is_none() {
+        let kit = crate::kit::Kit::get();
+        let lamp = |s: f32, side: f32| {
+            let k = ((s - s0 - 8.0) / 32.0).round();
+            let on = if k.rem_euclid(2.0) < 0.5 { 1.0 } else { -1.0 };
+            k >= 0.0 && on == side && (s - (s0 + 8.0 + 32.0 * k)).abs() < 3.0
+        };
+        let bench = |s: f32, side: f32| {
+            let k = ((s - s0 - 24.0) / 64.0).round();
+            let on = if k.rem_euclid(2.0) < 0.5 { 1.0 } else { -1.0 };
+            k >= 0.0 && on == side && (s - (s0 + 24.0 + 64.0 * k)).abs() < 2.5
+        };
+        let inset = (profile.sidewalk * 0.5).clamp(0.7, 1.1);
+        for side in [-1.0f32, 1.0] {
+            let (w0, w1) = sidewalk_span(caps, usize::from(side > 0.0), total);
+            let mut s = w0 + 5.0;
+            while s < w1 - 4.0 {
+                if on_ground(s) && !lamp(s, side) && !bench(s, side) {
+                    let (p, n) = path.at(s);
+                    let at = offset(p, n, (half + inset) * side, CURB_M);
+                    let pick = (s * 0.37 + side * 3.1).floor().rem_euclid(3.0) as usize;
+                    place_part(mesh, kit.part(&format!("sol.arbre_rue_{pick}")), at, s * 1.7 + side);
+                }
+                s += 9.0;
+            }
+        }
+    }
+    // Murs antibruit : panneaux de 4 m au-delà des glissières.
+    if profile.noise_walls {
+        for side in [-1.0f32, 1.0] {
+            let mut s = s0;
+            while s < s1 - 0.5 {
+                let e = (s + 2.0).min(s1);
+                let o = (half + aux_w(side, (s + e) * 0.5) + 0.35) * side;
+                wall(mesh, path, o, s, e, -0.2, 4.0, side, Layer::Concrete, [0.62, 0.68, 0.64]);
+                wall(mesh, path, o, s, e, -0.2, 4.0, -side, Layer::Concrete, [0.7, 0.76, 0.72]);
+                band(mesh, path, o - 0.12, o + 0.12, s, e, 4.0, Layer::Concrete, [0.55, 0.58, 0.56]);
+                s = e;
+            }
+        }
+    }
+}
+
+/// Pose une pièce du kit (`sol.*`) au point `at`, tournée de `angle`
+/// autour de la verticale.
+fn place_part(mesh: &mut UrbanMesh, part: &crate::catalog::Part, at: [f32; 3], angle: f32) {
+    let (c, sn) = (angle.cos(), angle.sin());
+    let base = mesh.positions.len() as u32;
+    for p in &part.positions {
+        mesh.positions.push([at[0] + p[0] * c - p[2] * sn, at[1] + p[1], at[2] + p[0] * sn + p[2] * c]);
+    }
+    for n in &part.normals {
+        mesh.normals.push([n[0] * c - n[2] * sn, n[1], n[0] * sn + n[2] * c]);
+    }
+    mesh.uvs.extend_from_slice(&part.uvs);
+    mesh.colors.extend_from_slice(&part.colors);
+    mesh.indices.extend(part.indices.iter().map(|i| i + base));
 }
 
 /// Point de l'axe décalé de `o` à l'abscisse `s`.
@@ -992,6 +1189,10 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
             }
         }
     }
+
+    // --- profil en travers (règles 32) : stationnement, piste cyclable,
+    // voie de bus, arbres, murs antibruit.
+    cross_section(mesh, &path, &profile, &runs, &caps, (s0, s1), (m0, m1), total, inner_side, &aux_w);
 
     // --- lampadaires : en quinconce, au bord du trottoir, crosse au-dessus
     // de la chaussée ; jamais dans les carrefours.

@@ -78,9 +78,9 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 | R1 (fait) | Outil précis : accroches (angles, longueurs, alignements, prolongements), guides chiffrés, quadrillage, parallèle, remplacement, annulation des routes | 28 | Un quartier tracé au cordeau ; une rue remplacée sans démolir ; un geste annulé |
 | R2 (fait) | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
 | R3 (fait) | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
-| R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 31 | Une rue de chaque type, vue de près |
-| R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 32 | Un carrefour encombré dégagé par des feux et une voie de tourne |
-| R6 | Économie : coût au mètre, entretien par type, usure, dépôt d'entretien | 33 | Budget de la démo comparé ; une avenue usée puis réparée |
+| R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 32-33 | Une rue de chaque type, vue de près |
+| R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 34 | Un carrefour encombré dégagé par des feux et une voie de tourne |
+| R6 | Économie : coût au mètre, entretien par type, usure, dépôt d'entretien | 35 | Budget de la démo comparé ; une avenue usée puis réparée |
 
 Chaque lot qui change la simulation prend un numéro de règles. Les parties
 enregistrées avant gardent leur comportement au rejeu.
@@ -287,6 +287,89 @@ R3 se livre en deux parties :
 - **Vidéo de conduite** : `CITYMAYOR_DRIVE=dossier` (avec
   `CITYMAYOR_HOUR=11`) enregistre, à 30 i/s, une voiture suivie par
   mouvement sur la carte des trois échangeurs.
+
+## Lot R4 en détail
+
+R4 se livre en trois parties :
+- **R4a** : profil en travers et catalogue (règles 32) ;
+- **R4b** : effets en simulation (règles 33) ;
+- **R4c** : impasses à raquette (rendu seul).
+
+- **Profil en travers.** `RoadSpec` reçoit `features` (`RoadFeatures`,
+  un jeu de drapeaux) : stationnement, arbres, trottoirs larges, piste
+  cyclable, voie de bus, murs antibruit, ruelle. Le journal range les
+  drapeaux dans le champ de la classe (`classe + drapeaux × 256`) : les
+  anciennes parties se relisent sans changement. L'emprise
+  (`RoadSpec::reach_m`, `roads::Profile`) les compte, du centre vers
+  l'extérieur :
+  - voies ;
+  - stationnement (2,2 m) ;
+  - piste cyclable (1,8 m) ;
+  - bordure ;
+  - trottoir (+2 m s'il est large), avec fosses d'arbres côté bordure.
+
+  La voie de bus ne s'ajoute pas : c'est la voie de droite, peinte en
+  rouge. Les murs antibruit (autoroutes) montent au bord des bandes
+  d'arrêt. Une ruelle a des voies de 2,5 m, un trottoir de 1 m, et roule
+  à 30 km/h.
+- **Asymétriques.** Une rue à double sens peut avoir plus de voies dans
+  un sens (avenue 2+1). Les voies se centrent sur l'axe, comme au sens
+  unique.
+- **Catalogue.** Une vingtaine de types, rangés par famille (chemins et
+  rues, avenues, boulevards, autoroutes). Le menu des routes montre les
+  familles, puis les types de la famille choisie. Les nouveaux types se
+  débloquent avec les paliers de leur famille. On passe d'un type à
+  l'autre avec le mode Remplacer (R1c), sans démolir.
+- **Règles 32.** Avant les règles 32, une route avec des drapeaux est
+  refusée. Après, l'emprise plus large redécoupe les parcelles comme
+  pour tout autre type.
+- **R4b (règles 33).** Effets en simulation :
+  - les bus roulent à vitesse libre sur une voie de bus ;
+  - le stationnement freine la rue (-10 km/h) et aide les commerces
+    riverains ;
+  - les arbres baissent un peu la pollution et le bruit, et montent la
+    valeur du sol ;
+  - les murs antibruit coupent le bruit de l'autoroute derrière eux ;
+  - une piste cyclable retire une part des trajets courts en voiture.
+- **R4c.** Une rue en impasse se termine en raquette (anneau de
+  retournement planté au centre). Les voitures y font demi-tour.
+- **On valide sur** : une carte « rues » avec une rue de chaque type,
+  vue de près ; les parcelles riveraines suivent la nouvelle emprise.
+
+## Ce que fait R4a : profil en travers et catalogue (règles 32)
+
+- **Données** : `RoadSpec` porte `features` (`RoadFeatures`). Le journal
+  range les drapeaux au-dessus de la classe : les anciennes parties se
+  relisent sans changement. Avant les règles 32, une route posée perd ses
+  drapeaux.
+- **Catalogue** : 22 types, en quatre familles. Le menu des routes montre
+  les familles, puis les types de la famille choisie. Les échangeurs
+  restent avec les autoroutes. Nouveaux types :
+  - ruelle ;
+  - rues plantée, à stationnement, cyclable, commerçante (trottoirs larges
+    et arbres) ;
+  - avenue 2+1 (zone hachurée au centre, emprise symétrique) ;
+  - avenues plantée avec stationnement, à voies de bus, cyclable ;
+  - boulevard à voies de bus et pistes cyclables ;
+  - autoroute et chaussée bordées de murs antibruit.
+
+  Les paliers suivent la famille : rien ne change pour les dix types
+  d'avant.
+- **Emprise** : stationnement (2,2 m) et piste cyclable (1,8 m) entre les
+  voies et la bordure, trottoir large (+2 m), ruelle (voies de 2,5 m,
+  trottoir de 1 m). `RoadSpec::reach_m` et `roads::Profile` comptent
+  pareil : les parcelles riveraines reculent d'autant.
+- **Rendu** (`roads::cross_section`) :
+  - places de stationnement tous les 5,5 m ;
+  - piste verte bordée d'une ligne ;
+  - voie de droite rouge pour les bus, avec un cadre tous les 40 m ;
+  - arbres d'alignement tous les 9 m, entre lampadaires et bancs (nouvelle
+    pièce `sol.arbre_rue_*` du kit Blender) ;
+  - murs antibruit de 4 m au-delà des glissières, qui suivent les voies
+    d'accélération.
+- **Test d'outils** : `CITYMAYOR_TOOLTEST=rues` ouvre une carte avec une
+  rue de chaque type, croisées par une avenue. Il photographie chaque type
+  de près, puis les carrefours.
 
 ## Points d'attention
 

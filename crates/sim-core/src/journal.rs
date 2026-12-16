@@ -140,7 +140,9 @@ fn class_from(index: i64) -> Result<RoadClass, String> {
 }
 
 fn spec_fields(spec: RoadSpec) -> [i64; 4] {
-    [i64::from(spec.forward_lanes), i64::from(spec.backward_lanes), i64::from(spec.speed_kph), class_index(spec.class)]
+    // Drapeaux du profil (règles 32) au-dessus de la classe : les anciens
+    // journaux (sans drapeaux) s'écrivent et se relisent à l'identique.
+    [i64::from(spec.forward_lanes), i64::from(spec.backward_lanes), i64::from(spec.speed_kph), class_index(spec.class) + i64::from(spec.features.0) * 256]
 }
 
 fn point_fields(p: Point) -> [i64; 2] {
@@ -292,7 +294,14 @@ pub fn decode(text: &str) -> Result<Command, String> {
             forward_lanes: u8_of(s[0])?,
             backward_lanes: u8_of(s[1])?,
             speed_kph: u16::try_from(s[2]).map_err(|_| format!("vitesse hors bornes : {}", s[2]))?,
-            class: class_from(s[3])?,
+            class: class_from(s[3] & 0xff)?,
+            features: {
+                let bits = u16::try_from(s[3] >> 8).map_err(|_| format!("profil hors bornes : {}", s[3]))?;
+                if bits & !crate::road::RoadFeatures::ALL.0 != 0 {
+                    return Err(format!("profil inconnu : {bits}"));
+                }
+                crate::road::RoadFeatures(bits)
+            },
         })
     };
     Ok(match name {

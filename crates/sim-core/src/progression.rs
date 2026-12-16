@@ -192,19 +192,22 @@ impl Feature {
 /// catalogue viennent des scénarios : toujours permis).
 #[must_use]
 pub fn road_milestone(spec: RoadSpec) -> u8 {
-    match RoadSpec::CATALOGUE.iter().position(|(_, s)| *s == spec) {
-        // Chemin, rue, sens unique à une voie.
-        Some(0..=2) | None => 0,
-        // Sens unique à deux voies.
-        Some(3) => 1,
-        // Avenue.
-        Some(4) => 2,
+    let Some((key, _)) = RoadSpec::CATALOGUE.iter().find(|(_, s)| *s == spec) else { return 0 };
+    match *key {
+        // Chemin, ruelle, rue, sens unique à une voie.
+        "road-gravel" | "road-alley" | "road-street" | "road-one-way-single" => 0,
+        // Sens unique à deux voies, rues plantées ou à stationnement.
+        "road-one-way" | "road-street-trees" | "road-street-parking" => 1,
+        // Avenues ; rues cyclables ou commerçantes.
+        "road-avenue" | "road-avenue-2-1" | "road-street-bike" | "road-street-wide-walk" => 2,
+        "road-avenue-trees" | "road-avenue-bus" | "road-avenue-bike" => 3,
         // Boulevard.
-        Some(5) => 4,
+        "road-boulevard" => 4,
+        "road-boulevard-bus" => 5,
         // Grand boulevard.
-        Some(6) => 9,
+        "road-boulevard-wide" => 9,
         // Autoroutes et bretelles.
-        Some(_) => 8,
+        _ => 8,
     }
 }
 

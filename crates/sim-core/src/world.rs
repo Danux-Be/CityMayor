@@ -664,7 +664,11 @@ pub struct World {
 /// 31. Voies d'accélération et de décélération : on entre sur une route de
 ///     la classe autoroute (chaussée ou bretelle) sans pénalité de
 ///     carrefour.
-pub const RULES: u32 = 31;
+/// 32. Profil en travers : une route peut porter stationnement, arbres,
+///     trottoirs larges, piste cyclable, voie de bus, murs antibruit, ou
+///     être une ruelle ; son emprise s'élargit d'autant. Avant, ces
+///     éléments sont ignorés.
+pub const RULES: u32 = 32;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -678,6 +682,10 @@ pub const INTERCHANGE_RULES: u32 = 30;
 
 /// Premières règles où l'on s'insère sur une autoroute sans s'arrêter.
 pub const FREE_MERGE_RULES: u32 = 31;
+
+/// Premières règles où une route porte des éléments de profil en travers
+/// (`RoadFeatures`).
+pub const PROFILE_RULES: u32 = 32;
 
 /// Premières règles où les bâtiments montent de niveau.
 pub const LEVEL_RULES: u32 = 27;
@@ -3534,7 +3542,14 @@ impl World {
     }
 
     /// Change le type d'une route sans la démolir (règles 28).
+    /// Le type tel que ces règles l'admettent : sans profil en travers
+    /// avant les règles 32.
+    fn ruled_spec(&self, spec: RoadSpec) -> RoadSpec {
+        if self.rules >= PROFILE_RULES { spec } else { RoadSpec { features: crate::road::RoadFeatures::NONE, ..spec } }
+    }
+
     fn replace_road(&mut self, segment: SegmentId, spec: RoadSpec) {
+        let spec = self.ruled_spec(spec);
         if !self.road_undo_on() {
             self.events.push(SimEvent::CommandRejected { error: CommandError::Road(RoadError::NotReplaceable) });
             return;
@@ -3595,6 +3610,7 @@ impl World {
     }
 
     fn build_roundabout(&mut self, center: Point, radius_m: Fixed, spec: RoadSpec) {
+        let spec = self.ruled_spec(spec);
         let reach = Point::new(radius_m, radius_m);
         let corners = [Point::new(center.x - reach.x, center.y - reach.y), Point::new(center.x + reach.x, center.y + reach.y)];
         if !corners.iter().all(|p| self.point_in_bounds(*p)) {
@@ -3647,6 +3663,7 @@ impl World {
     }
 
     fn build_road(&mut self, from: Point, to: Point, from_handle: Point, to_handle: Point, spec: RoadSpec, elevation: [Fixed; 2]) {
+        let spec = self.ruled_spec(spec);
         if !self.point_in_bounds(from) || !self.point_in_bounds(to) {
             self.events.push(SimEvent::CommandRejected { error: CommandError::OutOfBounds });
             return;
@@ -6923,6 +6940,30 @@ mod tests {
         world.queue(ramp);
         world.tick();
         assert_eq!(world.roads().live_segments(), 2, "avant les règles 30, la bretelle reste à côté");
+    }
+
+    #[test]
+    fn street_profiles_need_rules_32_and_widen_the_road() {
+        use crate::road::{RoadFeatures, RoadSpec};
+        let built = |rules: u32, spec: RoadSpec| {
+            let mut world = World::new(config(), 1, Terrain::flat(64, 64));
+            world.set_rules(rules);
+            world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(40, 20), spec });
+            world.tick();
+            world.roads().segments().map(|(_, s)| s.spec).next().expect("une rue")
+        };
+        assert_eq!(built(PROFILE_RULES - 1, RoadSpec::STREET_TREES), RoadSpec::TWO_WAY, "avant les règles 32 : une rue simple");
+        assert_eq!(built(PROFILE_RULES, RoadSpec::STREET_TREES), RoadSpec::STREET_TREES);
+        // Stationnement et piste cyclable élargissent l'emprise ; les arbres
+        // restent dans le trottoir ; la ruelle est plus étroite.
+        let reach = |spec: RoadSpec| spec.reach_m();
+        assert_eq!(reach(RoadSpec::STREET_TREES), reach(RoadSpec::TWO_WAY));
+        assert!(reach(RoadSpec::STREET_PARKING) > reach(RoadSpec::TWO_WAY));
+        assert!(reach(RoadSpec::STREET_BIKE) > reach(RoadSpec::TWO_WAY));
+        assert!(reach(RoadSpec::STREET_WIDE_WALK) > reach(RoadSpec::TWO_WAY));
+        assert!(reach(RoadSpec::ALLEY) < reach(RoadSpec::TWO_WAY));
+        assert_eq!(reach(RoadSpec::AVENUE_2_1), reach(RoadSpec::AVENUE), "emprise symétrique");
+        assert!(RoadSpec::HIGHWAY_NOISE.features.has(RoadFeatures::NOISE_WALL));
     }
 
     fn road_world() -> World {
