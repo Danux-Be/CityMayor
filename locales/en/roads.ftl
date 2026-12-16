@@ -49,3 +49,8 @@ event-roads-opened = { $count ->
     [one] A road has opened to traffic
    *[other] { $count } roads have opened to traffic
 }
+junction-auto = Automatic junction
+junction-lights = Traffic lights
+junction-all-stop = All-way stop
+junction-priority = Priority road
+junction-crossings = Pedestrian crossings

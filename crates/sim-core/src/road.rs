@@ -524,6 +524,8 @@ pub enum RoadError {
     SameType,
     /// Remplacement impossible (autoroute, anneau de rond-point).
     NotReplaceable,
+    /// Pas de carrefour réglable à cet endroit (règles 34).
+    NoJunction,
 }
 
 impl RoadError {
@@ -540,12 +542,13 @@ impl RoadError {
             RoadError::DegenerateLength => "error-road-too-short",
             RoadError::SameType => "error-road-same-type",
             RoadError::NotReplaceable => "error-road-not-replaceable",
+            RoadError::NoJunction => "error-road-no-junction",
         }
     }
 
     /// Toutes les variantes (valeurs d'exemple pour les identifiants) : sert
     /// aux tests de complétude des fichiers de langue.
-    pub const ALL: [RoadError; 9] = [
+    pub const ALL: [RoadError; 10] = [
         RoadError::UnknownNode(NodeId::new(0)),
         RoadError::UnknownSegment(SegmentId::new(0)),
         RoadError::SelfLoop,
@@ -555,6 +558,7 @@ impl RoadError {
         RoadError::DegenerateLength,
         RoadError::SameType,
         RoadError::NotReplaceable,
+        RoadError::NoJunction,
     ];
 }
 
@@ -570,6 +574,7 @@ impl core::fmt::Display for RoadError {
             RoadError::DegenerateLength => write!(f, "segment de longueur nulle"),
             RoadError::SameType => write!(f, "la route est déjà de ce type"),
             RoadError::NotReplaceable => write!(f, "cette route ne peut pas changer de type"),
+            RoadError::NoJunction => write!(f, "pas de carrefour réglable ici"),
         }
     }
 }
@@ -595,7 +600,95 @@ pub struct RoadNetwork {
     /// Effets du profil en travers (règles 33) : stationnement, voies de
     /// bus, pistes cyclables.
     profile_effects: bool,
+    /// Carrefours réglables (règles 34) : régime voulu, et attente à
+    /// chaque entrée selon la charge.
+    junction_controls: bool,
+    /// Réglages qui diffèrent du réglage par défaut, par nœud.
+    junctions: std::collections::BTreeMap<u32, JunctionSetting>,
+    /// Attente (ms) en arrivant au bout `a` (`[0]`) ou `b` (`[1]`) de
+    /// chaque segment, refaite après chaque balayage du trafic.
+    waits: Vec<[u32; 2]>,
 }
+
+/// Régime voulu d'un carrefour (règles 34).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum JunctionMode {
+    /// Comme avant : feux dès qu'une avenue ou un boulevard s'y croise,
+    /// sinon priorité à l'axe le plus droit (stops ou cédez ailleurs).
+    #[default]
+    Auto,
+    /// Feux sur toutes les entrées.
+    Lights,
+    /// Stop sur toutes les entrées.
+    AllStop,
+    /// Priorité à l'axe le plus droit, même entre avenues : pas de feux.
+    Priority,
+}
+
+impl JunctionMode {
+    pub const ALL: [JunctionMode; 4] = [JunctionMode::Auto, JunctionMode::Lights, JunctionMode::AllStop, JunctionMode::Priority];
+
+    /// Indice (journal).
+    #[must_use]
+    pub const fn index(self) -> u8 {
+        match self {
+            JunctionMode::Auto => 0,
+            JunctionMode::Lights => 1,
+            JunctionMode::AllStop => 2,
+            JunctionMode::Priority => 3,
+        }
+    }
+
+    #[must_use]
+    pub fn from_index(i: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(i)).copied()
+    }
+
+    /// Clé du nom affiché (fichiers de langue).
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            JunctionMode::Auto => "junction-auto",
+            JunctionMode::Lights => "junction-lights",
+            JunctionMode::AllStop => "junction-all-stop",
+            JunctionMode::Priority => "junction-priority",
+        }
+    }
+}
+
+/// Réglage d'un carrefour : régime et passages piétons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct JunctionSetting {
+    pub mode: JunctionMode,
+    pub crossings: bool,
+}
+
+impl Default for JunctionSetting {
+    fn default() -> Self {
+        Self { mode: JunctionMode::Auto, crossings: true }
+    }
+}
+
+/// Régime d'une entrée de carrefour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EntryControl {
+    /// Axe prioritaire (ou pas de carrefour).
+    #[default]
+    Priority,
+    Stop,
+    GiveWay,
+    Lights,
+}
+
+/// Attente à une entrée (ms) : fixe, puis par unité de charge croisée
+/// (prioritaires pour un stop ou un cédez ; tous les autres bras pour un
+/// stop partout), ou de charge propre pour des feux.
+const WAIT_PRIORITY_MS: u32 = 1_000;
+const WAIT_GIVE_WAY_MS: (u32, u32) = (3_000, 8_000);
+const WAIT_STOP_MS: (u32, u32) = (6_000, 10_000);
+const WAIT_LIGHTS_MS: (u32, u32) = (9_000, 3_000);
+/// Attente au carrefour tant qu'elle n'est pas calculée (segment neuf).
+pub const DEFAULT_WAIT_MS: u32 = 4_000;
 
 /// Marques par tuile des éléments de profil (règles 33) : voir
 /// [`RoadNetwork::feature_tiles`].
@@ -609,6 +702,189 @@ pub mod marks {
 }
 
 impl RoadNetwork {
+    /// Carrefours réglables (règles 34) ?
+    #[must_use]
+    pub const fn junction_controls(&self) -> bool {
+        self.junction_controls
+    }
+
+    /// Active les carrefours réglables (le monde, selon ses règles).
+    pub fn set_junction_controls(&mut self, on: bool) {
+        self.junction_controls = on;
+    }
+
+    /// Réglage du carrefour `node`.
+    #[must_use]
+    pub fn junction(&self, node: NodeId) -> JunctionSetting {
+        self.junctions.get(&node.raw()).copied().unwrap_or_default()
+    }
+
+    /// Empreinte des réglages de carrefour (le rendu se refait quand elle
+    /// change).
+    #[must_use]
+    pub fn junctions_key(&self) -> u32 {
+        self.junctions.iter().fold(0u32, |h, (node, s)| {
+            let v = node.wrapping_mul(0x9E37_79B9) ^ (u32::from(s.mode.index()) << 1 | u32::from(s.crossings));
+            h.rotate_left(5) ^ v
+        })
+    }
+
+    /// Règle le carrefour `node`.
+    pub fn set_junction(&mut self, node: NodeId, setting: JunctionSetting) {
+        if setting == JunctionSetting::default() {
+            self.junctions.remove(&node.raw());
+        } else {
+            self.junctions.insert(node.raw(), setting);
+        }
+    }
+
+    /// Bras de chaque nœud : `(segment, le nœud est-il son bout a ?)`, dans
+    /// l'ordre des segments.
+    fn arms(&self) -> Vec<Vec<(SegmentId, bool)>> {
+        let mut arms = vec![Vec::new(); self.nodes.len()];
+        for (id, seg) in self.segments() {
+            if let Some(list) = arms.get_mut(seg.a.index()) {
+                list.push((id, true));
+            }
+            if seg.a != seg.b {
+                if let Some(list) = arms.get_mut(seg.b.index()) {
+                    list.push((id, false));
+                }
+            }
+        }
+        arms
+    }
+
+    /// Nœud d'un anneau de rond-point ?
+    fn on_ring(&self, node: NodeId) -> bool {
+        self.roundabouts.iter().any(|r| r.nodes.contains(&node))
+    }
+
+    /// Carrefour réglable le plus proche de `p`, à moins de `within` : trois
+    /// bras au moins, hors anneau de rond-point.
+    #[must_use]
+    pub fn junction_near(&self, p: Point, within: Fixed) -> Option<NodeId> {
+        let arms = self.arms();
+        let limit = within.mul(within);
+        self.nodes()
+            .filter(|(id, _)| arms[id.index()].len() >= 3 && !self.on_ring(*id))
+            .map(|(id, n)| (id, n.pos.distance_squared(p)))
+            .filter(|(_, d)| *d <= limit)
+            .min_by_key(|(id, d)| (*d, id.raw()))
+            .map(|(id, _)| id)
+    }
+
+    /// Direction d'un bras au nœud, unitaire, en s'éloignant du nœud.
+    fn arm_dir(seg: &RoadSegment, at_a: bool) -> Point {
+        let c = &seg.curve;
+        let (from, toward) = if at_a { (c.p0, if c.c0 == c.p0 { c.p1 } else { c.c0 }) } else { (c.p1, if c.c1 == c.p1 { c.p0 } else { c.c1 }) };
+        let (dx, dy) = (toward.x - from.x, toward.y - from.y);
+        let l = from.distance(toward);
+        if l.is_zero() { Point::default() } else { Point::new(dx.div(l), dy.div(l)) }
+    }
+
+    /// Régime de chaque entrée du nœud (même règle que le rendu) : bras
+    /// dans l'ordre de `arms`.
+    fn entry_controls(&self, node: NodeId, arms: &[(SegmentId, bool)], now: Tick) -> Vec<EntryControl> {
+        let n = arms.len();
+        let mut out = vec![EntryControl::Priority; n];
+        let segs: Vec<&RoadSegment> = arms.iter().filter_map(|(id, _)| self.segment(*id)).collect();
+        if segs.len() != n || n < 3 {
+            return out;
+        }
+        let ring = |s: &RoadSegment| self.roundabouts.iter().any(|r| r.nodes.contains(&s.a) && r.nodes.contains(&s.b));
+        let usable = |s: &RoadSegment| s.is_open(now) && s.spec.class != RoadClass::Highway && !ring(s);
+        if self.on_ring(node) {
+            for (k, s) in segs.iter().enumerate() {
+                if usable(s) {
+                    out[k] = EntryControl::GiveWay;
+                }
+            }
+            return out;
+        }
+        let mode = self.junction(node).mode;
+        let wide = segs.iter().any(|s| matches!(s.spec.class, RoadClass::Avenue | RoadClass::Boulevard));
+        let all = match mode {
+            JunctionMode::Lights => Some(EntryControl::Lights),
+            JunctionMode::AllStop => Some(EntryControl::Stop),
+            JunctionMode::Auto if wide => Some(EntryControl::Lights),
+            JunctionMode::Auto | JunctionMode::Priority => None,
+        };
+        if let Some(control) = all {
+            for (k, s) in segs.iter().enumerate() {
+                if usable(s) {
+                    out[k] = control;
+                }
+            }
+            return out;
+        }
+        // Axe prioritaire : la paire de bras la plus alignée.
+        let dirs: Vec<Point> = arms.iter().zip(&segs).map(|((_, at_a), s)| Self::arm_dir(s, *at_a)).collect();
+        let mut best = (0, 1, Fixed::from_int(2));
+        for i in 0..n {
+            for j in i + 1..n {
+                let d = dirs[i].x.mul(dirs[j].x) + dirs[i].y.mul(dirs[j].y);
+                if d < best.2 {
+                    best = (i, j, d);
+                }
+            }
+        }
+        for (k, s) in segs.iter().enumerate() {
+            if k != best.0 && k != best.1 && usable(s) {
+                out[k] = if n >= 4 { EntryControl::Stop } else { EntryControl::GiveWay };
+            }
+        }
+        out
+    }
+
+    /// Régime d'une entrée : en arrivant par `segment` au nœud `node`.
+    #[must_use]
+    pub fn entry_control(&self, node: NodeId, segment: SegmentId, now: Tick) -> EntryControl {
+        let arms: Vec<(SegmentId, bool)> = self.segments().filter(|(_, s)| s.a == node || s.b == node).map(|(id, s)| (id, s.a == node)).collect();
+        arms.iter().position(|(id, _)| *id == segment).map_or(EntryControl::Priority, |k| self.entry_controls(node, &arms, now)[k])
+    }
+
+    /// Recalcule l'attente à chaque entrée de carrefour, selon le régime et
+    /// la saturation des segments (`load`, 0 à 1 et plus).
+    pub fn refresh_waits(&mut self, now: Tick, load: impl Fn(SegmentId) -> Fixed) {
+        let mut waits = vec![[0u32; 2]; self.segments.len()];
+        let all_arms = self.arms();
+        for (index, arms) in all_arms.iter().enumerate() {
+            if arms.len() < 3 {
+                continue;
+            }
+            let controls = self.entry_controls(NodeId::new(index as u32), arms, now);
+            let loads: Vec<Fixed> = arms.iter().map(|(id, _)| load(*id).clamp01()).collect();
+            let priority: Fixed = controls.iter().zip(&loads).filter(|(c, _)| **c == EntryControl::Priority).fold(Fixed::ZERO, |a, (_, l)| a + *l);
+            let total: Fixed = loads.iter().fold(Fixed::ZERO, |a, l| a + *l);
+            let all_stop = controls.iter().all(|c| *c == EntryControl::Stop);
+            for (k, ((id, at_a), control)) in arms.iter().zip(&controls).enumerate() {
+                let scaled = |(base, per): (u32, u32), x: Fixed| base + (Fixed::from_int(per as i32).mul(x.clamp01())).floor_to_int().max(0) as u32;
+                let highway = self.free_merges && self.segment(*id).is_some_and(|s| s.spec.class == RoadClass::Highway);
+                let wait = match control {
+                    // Bretelles et autoroutes : insertion sans arrêt (règles 31).
+                    _ if highway => 0,
+                    EntryControl::Priority => WAIT_PRIORITY_MS,
+                    EntryControl::GiveWay => scaled(WAIT_GIVE_WAY_MS, priority),
+                    EntryControl::Stop if all_stop => scaled(WAIT_STOP_MS, total - loads[k]),
+                    EntryControl::Stop => scaled(WAIT_STOP_MS, priority),
+                    EntryControl::Lights => scaled(WAIT_LIGHTS_MS, loads[k]),
+                };
+                if let Some(slot) = waits.get_mut(id.index()) {
+                    slot[usize::from(!*at_a)] = wait;
+                }
+            }
+        }
+        self.waits = waits;
+    }
+
+    /// Attente en arrivant au bout du segment (`forward` : au bout `b`),
+    /// en ms ; [`DEFAULT_WAIT_MS`] tant qu'elle n'est pas calculée.
+    #[must_use]
+    pub fn wait_ms(&self, segment: SegmentId, forward: bool) -> u32 {
+        self.waits.get(segment.index()).map_or(DEFAULT_WAIT_MS, |w| w[usize::from(forward)])
+    }
+
     /// Effets du profil en travers (règles 33) ?
     #[must_use]
     pub const fn profile_effects(&self) -> bool {

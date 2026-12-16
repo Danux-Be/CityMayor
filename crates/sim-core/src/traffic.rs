@@ -361,7 +361,7 @@ impl Traffic {
             return (0, None);
         }
         let Some(ride) = transit.best_ride(from, to) else { return (0, None) };
-        let drive_ms = path.iter().fold(PARKING_MS, |ms, (segment, _)| ms + travel_ms(network, *segment));
+        let drive_ms = path.iter().fold(PARKING_MS, |ms, (segment, forward)| ms + leg_ms(network, *segment, *forward));
         let lead_s = ride.total_ms as i64 / 1000 - drive_ms as i64 / 1000;
         let wanted = u64::from(drivers) * share_permille(&RIDE_SHARE, lead_s) + self.ride_carry;
         self.ride_carry = wanted % 1000;
@@ -391,7 +391,7 @@ impl Traffic {
         if drivers == 0 || !transit.taxis_on() {
             return (0, None);
         }
-        let drive_ms = path.iter().fold(0, |ms, (segment, _)| ms + travel_ms(network, *segment));
+        let drive_ms = path.iter().fold(0, |ms, (segment, forward)| ms + leg_ms(network, *segment, *forward));
         let meters: u64 =
             path.iter().map(|(segment, _)| network.segment(*segment).map_or(0, |s| (s.length_m.raw().max(0) as u64) >> crate::fixed::FRAC_BITS)).sum();
         let Some(ride) = transit.best_taxi(from, drive_ms, meters) else { return (0, None) };
@@ -542,11 +542,11 @@ fn mix(mut x: u64) -> u64 {
 /// donnent sur la même rue.
 fn walkers(network: &RoadNetwork, path: &[(SegmentId, bool)], apart: Option<Fixed>, commuters: u32) -> u32 {
     let (mut meters, mut drive_ms) = (0u64, PARKING_MS);
-    for (segment, _) in path {
+    for (segment, forward) in path {
         if let Some(seg) = network.segment(*segment) {
             meters += seg.length_m.raw().max(0) as u64 >> crate::fixed::FRAC_BITS;
         }
-        drive_ms += travel_ms(network, *segment);
+        drive_ms += leg_ms(network, *segment, *forward);
     }
     let apart = apart.map_or(0, |d| d.raw().max(0) as u64 >> crate::fixed::FRAC_BITS);
     if path.len() < 2 {
@@ -615,6 +615,18 @@ pub(crate) fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
     // d'accélération ou de décélération : pas d'arrêt.
     let penalty = if network.free_merges() && seg.spec.class == RoadClass::Highway { 0 } else { JUNCTION_PENALTY_MS };
     millimeters * 36 / (10 * u64::from(car_kph(network, seg.spec))) + penalty
+}
+
+/// Temps pour parcourir un segment dans un sens (ms), attente au
+/// carrefour d'arrivée comprise : selon son régime et sa charge à partir des
+/// règles 34, sinon comme [`travel_ms`].
+pub(crate) fn leg_ms(network: &RoadNetwork, segment: SegmentId, forward: bool) -> u64 {
+    if !network.junction_controls() {
+        return travel_ms(network, segment);
+    }
+    let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
+    let millimeters = (seg.length_m.raw().max(0) as u64 * 1000) >> crate::fixed::FRAC_BITS;
+    millimeters * 36 / (10 * u64::from(car_kph(network, seg.spec))) + u64::from(network.wait_ms(segment, forward))
 }
 
 /// Vitesse des voitures sur un type de route (km/h) : le stationnement
@@ -698,7 +710,7 @@ pub fn route_between(network: &RoadNetwork, from: SegmentId, to: (SegmentId, Poi
             if !seg.is_open(now) || edge.segment == to {
                 continue;
             }
-            let cost = g + travel_ms(network, edge.segment);
+            let cost = g + leg_ms(network, edge.segment, edge.from == seg.a);
             let next = edge.to.raw();
             if best.get(&next).is_none_or(|b| cost < *b) {
                 best.insert(next, cost);

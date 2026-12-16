@@ -79,8 +79,8 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 | R2 (fait) | Hauteur choisie : élévation au clavier, ponts et tunnels voulus, tranchées, murs de soutènement, quais | 29 | Un saut-de-mouton, un tunnel sous une colline, un quai le long du fleuve |
 | R3 (fait) | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
 | R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 32-33 | Une rue de chaque type, vue de près |
-| R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 34 | Un carrefour encombré dégagé par des feux et une voie de tourne |
-| R6 | Économie : coût au mètre, entretien par type, usure, dépôt d'entretien | 35 | Budget de la démo comparé ; une avenue usée puis réparée |
+| R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 34-35 | Un carrefour encombré dégagé par des feux et une voie de tourne |
+| R6 | Économie : coût au mètre, entretien par type, usure, dépôt d'entretien | 36 | Budget de la démo comparé ; une avenue usée puis réparée |
 
 Chaque lot qui change la simulation prend un numéro de règles. Les parties
 enregistrées avant gardent leur comportement au rejeu.
@@ -423,6 +423,53 @@ s'arrondir, sa simulation ne change pas.
 - **Test.** `dead_end_streets_get_a_turning_circle` ; le test d'outils
   `rues` ajoute deux vues : `r97-raquette` (de près) et `r98-raquettes`
   (le bout des rangées).
+
+## Lot R5 en détail
+
+R5 se livre en deux parties :
+- **R5a** : régime réglable par carrefour et attente selon le régime
+  (règles 34) ;
+- **R5b** : voies de tourne et interdictions de tourner (règles 35). La
+  zone hachurée de l'avenue 2+1 y devient une voie de tourne à gauche.
+  R6 passe aux règles 36.
+
+## Ce que fait R5a : carrefours réglables (règles 34)
+
+- **Données.** Le réseau garde un réglage par nœud (`JunctionSetting`) :
+  un régime (`JunctionMode`) et les passages piétons, allumés ou non.
+  Les régimes :
+  - automatique : la règle d'avant (feux dès qu'une avenue ou un
+    boulevard s'y croise, sinon priorité à l'axe le plus droit) ;
+  - feux sur toutes les entrées ;
+  - stop sur toutes les entrées ;
+  - priorité à l'axe le plus droit, même entre avenues.
+  Seuls les réglages autres que l'automatique sont gardés.
+- **Commande.** `SetJunction { at, mode, crossings }` règle le carrefour
+  le plus proche, à 16 m au plus : trois bras au moins, hors anneau de
+  rond-point. Ailleurs, ou avant les règles 34, elle est refusée
+  (`RoadError::NoJunction`).
+- **Attente.** Après chaque balayage du trafic, chaque entrée de
+  carrefour reçoit une attente selon son régime et la saturation des
+  routes (`RoadNetwork::refresh_waits`) :
+  - axe prioritaire : 1 s ;
+  - cédez-le-passage : de 3 à 11 s selon la charge de l'axe prioritaire ;
+  - stop : de 6 à 16 s (stop partout : selon la charge des autres bras) ;
+  - feux : de 9 à 12 s selon la charge propre de l'entrée.
+  Les feux coûtent donc à vide, mais gagnent dès que le trafic croisé
+  est chargé. L'itinéraire (A\*) et le choix entre voiture, marche, bus
+  ou taxi comptent cette attente au bout de chaque tronçon parcouru
+  (`traffic::leg_ms`). Les nœuds de simple continuité ne coûtent plus
+  rien (avant : 4 s partout).
+- **Rendu.** `roads::controls` lit le régime du nœud : panneaux, feux et
+  lignes au sol suivent, et les véhicules s'y arrêtent comme avant. Les
+  passages piétons s'éteignent avec le réglage. La voirie se redessine
+  quand un réglage change (`junctions_key` dans la signature).
+- **Outil.** Le menu des ronds-points propose cinq boutons : quatre
+  régimes et les passages piétons. Un anneau au sol montre le carrefour
+  visé ; la bulle donne le réglage actuel et celui du clic.
+- **Tests.** `junctions_are_set_from_rules_34_and_change_the_wait`
+  (monde), régimes voulus dans `junction_controls_follow_the_roads` (rendu) ; le test
+  d'outils `rues` ajoute `r95-stop-partout` et `r96-sans-passages`.
 
 ## Points d'attention
 

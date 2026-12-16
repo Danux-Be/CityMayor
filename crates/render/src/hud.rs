@@ -527,6 +527,8 @@ enum Action {
     Raise(i32),
     /// Échangeur d'autoroute (règles 30).
     Interchange(InterchangeKind),
+    /// Réglage de carrefour (règles 34) ; `None` : passages piétons.
+    Junction(Option<sim_core::JunctionMode>),
     /// Famille de routes montrée dans le menu (règles 32 : catalogue).
     RoadFamily(sim_core::RoadFamily),
     Roundabout(usize),
@@ -863,6 +865,11 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::Interchange(InterchangeKind::Cloverleaf) => "interchange_cloverleaf",
         Action::Interchange(InterchangeKind::Diamond) => "interchange_diamond",
         Action::Interchange(InterchangeKind::Parclo) => "interchange_parclo",
+        Action::Junction(None) => "junction_crossings",
+        Action::Junction(Some(sim_core::JunctionMode::Auto)) => "junction_auto",
+        Action::Junction(Some(sim_core::JunctionMode::Lights)) => "junction_lights",
+        Action::Junction(Some(sim_core::JunctionMode::AllStop)) => "junction_all_stop",
+        Action::Junction(Some(sim_core::JunctionMode::Priority)) => "junction_priority",
         Action::Snap(kind) => kind.icon(),
         Action::Roundabout(i) => {
             if i >= 2 {
@@ -1389,6 +1396,11 @@ fn setup_hud(
         for (i, key) in ["tool-roundabout-small", "tool-roundabout-medium", "tool-roundabout-large"].iter().enumerate() {
             spawn_button(p, &hud_font, t(key), Action::Roundabout(i), 0.0);
         }
+        // Régime des carrefours (règles 34).
+        for mode in sim_core::JunctionMode::ALL {
+            spawn_button(p, &hud_font, t(mode.message_key()), Action::Junction(Some(mode)), 0.0);
+        }
+        spawn_button(p, &hud_font, t("junction-crossings"), Action::Junction(None), 0.0);
     });
     sub(&mut commands, Category::Services, &|p| {
         for group in ServiceGroup::ALL {
@@ -2105,6 +2117,7 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Snap(kind) => *kind.flag(&mut tools.controller.snaps.clone()),
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
         Action::Interchange(kind) => tools.controller.tool == Tool::Interchange { kind },
+        Action::Junction(mode) => tools.controller.tool == Tool::Junction { mode },
         Action::Zone(z) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone == z,
         Action::ZoneShape(b) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone_brush == b,
         Action::ServiceGroup(g) => tools.service_group == g,
@@ -2185,6 +2198,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         Action::Spacing(i) => tools.controller.spacing_m = SPACINGS_M[i],
         Action::Raise(steps) => tools.controller.raise(steps),
         Action::Interchange(kind) => tools.controller.set_tool(Tool::Interchange { kind }),
+        Action::Junction(mode) => tools.controller.set_tool(Tool::Junction { mode }),
         Action::RoadMode(m) => {
             tools.road_mode = m;
             let tool = road_tool(tools);
@@ -2491,6 +2505,7 @@ fn hud_buttons(
                 spec.family() == tools.road_family && (spec.features.is_empty() || sim.world.rules() >= sim_core::PROFILE_RULES)
             }
             Action::Interchange(_) => tools.road_family == sim_core::RoadFamily::Highways,
+            Action::Junction(_) => sim.world.junction_on(),
             _ => continue,
         };
         let display = if shown { Display::Flex } else { Display::None };
@@ -4363,6 +4378,20 @@ fn update_ghost(
             let handle = if validity.is_ok() { &materials.valid } else { &materials.invalid };
             (roads::road_mesh(world, &strips), handle.clone())
         }
+        Some(Ghost::Junction { at, validity, .. }) => {
+            // Anneau au sol autour du carrefour visé.
+            let mut data = urban::UrbanMesh::default();
+            let y = ground_altitude_m(world, at[0], at[1]) + 0.6;
+            let n = 40;
+            for k in 0..n {
+                let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                let ring = |a: f32, r: f32| [at[0] + r * a.cos(), y, at[1] + r * a.sin()];
+                let quad = [ring(a0, 14.0), ring(a1, 14.0), ring(a1, 12.5), ring(a0, 12.5)];
+                data.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], urban::Layer::Marking, [1.0; 3], [0.0, 1.0, 0.0]);
+            }
+            let handle = if validity.is_ok() { &materials.valid } else { &materials.invalid };
+            (data, handle.clone())
+        }
         Some(Ghost::Zone { zone, shape, cursor, closes, plan }) => (zone_ghost(world, *zone, shape, *cursor, *closes, plan), materials.terrain.clone()),
         Some(Ghost::Area { rect }) => {
             let mut data = urban::UrbanMesh::default();
@@ -4744,6 +4773,23 @@ fn update_tooltip(
             }
         }
         Some(Ghost::Roundabout { validity: Err(key), .. }) => (texts.text(key), true),
+        Some(Ghost::Junction { now, next, validity, .. }) => {
+            let crossings = |on: bool| texts.text(if on { "tool-junction-crossings-on" } else { "tool-junction-crossings-off" });
+            let details = texts.format(
+                "tool-junction-details",
+                &[
+                    ("now", Arg::from(texts.text(now.mode.message_key()))),
+                    ("crossings", Arg::from(crossings(now.crossings))),
+                    ("next", Arg::from(texts.text(next.mode.message_key()))),
+                    ("next_crossings", Arg::from(crossings(next.crossings))),
+                ],
+            );
+            match validity {
+                Ok(()) => (format!("{details}\n{hint}"), false),
+                Err("tool-error-junction-same") => (format!("{details}\n{}", texts.text("tool-error-junction-same")), true),
+                Err(key) => (texts.text(key), true),
+            }
+        }
         Some(Ghost::Interchange { kind, length_m, validity, .. }) => {
             let details = texts.format("tool-interchange-details", &[("name", Arg::from(texts.text(kind.key()))), ("length", Arg::from(length_m.round()))]);
             match validity {
@@ -5287,6 +5333,10 @@ fn streets_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         .enumerate()
         .map(|(i, (key, _))| (&*Box::leak(format!("r{:02}-{key}", i + 1).into_boxed_str()), Tool::Select, vec![]))
         .collect();
+    // Carrefours réglés (R5a) : stop partout, puis sans passages piétons.
+    let at = |row: usize| [450.0, crate::scene::streets_test_row(row)];
+    steps.push(("r95-stop-partout", Tool::Junction { mode: Some(sim_core::JunctionMode::AllStop) }, vec![(true, true, at(2))]));
+    steps.push(("r96-sans-passages", Tool::Junction { mode: None }, vec![(true, true, at(3))]));
     // Raquettes au bout des rues (R4c) : une de près, puis la rangée.
     steps.push(("r97-raquette", Tool::Select, vec![]));
     steps.push(("r98-raquettes", Tool::Select, vec![]));
@@ -5446,6 +5496,8 @@ fn tool_test(
                 let i = name.get(1..3).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
                 if i == 99 {
                     camera.look_at(Vec3::new(450.0, 0.0, crate::scene::streets_test_row(4)), 0.6, 0.8, 120.0);
+                } else if i == 95 || i == 96 {
+                    camera.look_at(Vec3::new(450.0, 0.0, crate::scene::streets_test_row(i - 93)), 0.5, 0.7, 42.0);
                 } else if i == 97 {
                     camera.look_at(Vec3::new(crate::scene::STREETS_TEST_END_X, 0.0, crate::scene::streets_test_row(2)), 2.3, 0.75, 45.0);
                 } else if i == 98 {

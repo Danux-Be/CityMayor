@@ -168,6 +168,13 @@ ICONS = {
     # Remplacement : deux flèches qui tournent.
     "replace": p("M10 22 A14 14 0 0 1 36 16") + p("M37 7 V16 H28") + p("M38 26 A14 14 0 0 1 12 32") + p("M11 41 V32 H20"),
     "snap_grid": p("M8 16 H40 M8 28 H40 M8 40 H40 M16 8 V40 M28 8 V40 M40 8 V40", T) + c(28, 28, 4, F),
+    # Régimes de carrefour (règles 34) : automatique, feux, stop partout,
+    # priorité à l'axe, passages piétons.
+    "junction_auto": p("M24 4 V14 M24 34 V44 M4 24 H14 M34 24 H44", T) + p("M17 33 L24 15 L31 33 M19.5 27 h9"),
+    "junction_lights": r(16, 3, 16, 34, 5) + c(24, 11, 3.6, F) + c(24, 20, 3.6, H) + c(24, 29, 3.6, H) + p("M24 37 v8"),
+    "junction_all_stop": p("M17.5 6 H30.5 L42 17.5 V30.5 L30.5 42 H17.5 L6 30.5 V17.5 Z") + p("M15 24 H33", T),
+    "junction_priority": p("M24 4 L44 24 L24 44 L4 24 Z") + p("M24 13 L35 24 L24 35 L13 24 Z", H),
+    "junction_crossings": p("M8 6 V42 M40 6 V42", T) + r(13, 9, 22, 5, 1, F) + r(13, 18, 22, 5, 1, F) + r(13, 27, 22, 5, 1, F) + r(13, 36, 22, 5, 1, F),
 }
 
 

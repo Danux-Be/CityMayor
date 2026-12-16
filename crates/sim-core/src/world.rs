@@ -678,7 +678,11 @@ pub struct World {
 ///     des trajets courts (4 km) ; les arbres ôtent un quart du bruit et
 ///     montent la valeur du sol ; un mur antibruit ne laisse passer qu'un
 ///     quart du bruit de l'autoroute.
-pub const RULES: u32 = 33;
+/// 34. Carrefours réglables : régime voulu par carrefour (feux, stop
+///     partout, priorité à l'axe, ou comme avant) et passages piétons ;
+///     l'itinéraire compte l'attente à chaque entrée selon son régime et la
+///     charge (et plus de pénalité aux nœuds de simple continuité).
+pub const RULES: u32 = 34;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -696,6 +700,9 @@ pub const FREE_MERGE_RULES: u32 = 31;
 /// Premières règles où une route porte des éléments de profil en travers
 /// (`RoadFeatures`).
 pub const PROFILE_RULES: u32 = 32;
+
+/// Premières règles où les carrefours se règlent.
+pub const JUNCTION_RULES: u32 = 34;
 
 /// Premières règles où le profil en travers agit sur la ville.
 pub const PROFILE_EFFECT_RULES: u32 = 33;
@@ -854,6 +861,7 @@ impl World {
                 let mut roads = RoadNetwork::new();
                 roads.set_free_merges(RULES >= FREE_MERGE_RULES);
                 roads.set_profile_effects(RULES >= PROFILE_EFFECT_RULES);
+                roads.set_junction_controls(RULES >= JUNCTION_RULES);
                 roads
             },
             road_access,
@@ -1278,6 +1286,7 @@ impl World {
         self.rules = rules.clamp(1, RULES);
         self.roads.set_free_merges(self.rules >= FREE_MERGE_RULES);
         self.roads.set_profile_effects(self.rules >= PROFILE_EFFECT_RULES);
+        self.roads.set_junction_controls(self.rules >= JUNCTION_RULES);
     }
 
     /// Commandes reçues depuis la création du monde, avec leur tick.
@@ -1403,6 +1412,7 @@ impl World {
             self.traffic_tiles = self.traffic.tile_saturation(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             self.walk_tiles = self.traffic.tile_walking(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             self.road_marks = self.roads.feature_tiles(self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
+            self.refresh_waits();
         }
 
         // Incendies d'abord : un bâtiment détruit ne compte plus nulle part.
@@ -1605,6 +1615,7 @@ impl World {
                 Command::SetShips { port, departures, fare_cents } => self.set_ships(port, departures, fare_cents),
                 Command::SetFlights { airport, departures, fare_cents } => self.set_flights(airport, departures, fare_cents),
                 Command::SetFreight { terminal, trips } => self.set_freight(terminal, trips),
+                Command::SetJunction { at, mode, crossings } => self.set_junction(at, mode, crossings),
                 Command::SetTaxiFare { km_cents } => {
                     if self.taxis_on() {
                         self.transit.set_taxi_km_cents(km_cents);
@@ -2121,6 +2132,31 @@ impl World {
             return Err(TransitError::InsufficientFunds);
         }
         Ok((segment, cost))
+    }
+
+    /// Attente aux carrefours selon leur régime et la charge (règles 34).
+    fn refresh_waits(&mut self) {
+        if !self.roads.junction_controls() {
+            return;
+        }
+        let (traffic, roads) = (&self.traffic, &self.roads);
+        let loads: Vec<(SegmentId, Fixed)> = roads.segments().map(|(id, _)| (id, traffic.saturation(roads, id))).collect();
+        let mut by_index = vec![Fixed::ZERO; loads.last().map_or(0, |(id, _)| id.index() + 1)];
+        for (id, l) in loads {
+            by_index[id.index()] = l;
+        }
+        self.roads.refresh_waits(self.tick, |id| by_index.get(id.index()).copied().unwrap_or(Fixed::ZERO));
+    }
+
+    /// Règle le carrefour le plus proche (règles 34).
+    fn set_junction(&mut self, at: Point, mode: crate::road::JunctionMode, crossings: bool) {
+        let node = if self.roads.junction_controls() { self.roads.junction_near(at, Fixed::from_int(16)) } else { None };
+        let Some(node) = node else {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::Road(RoadError::NoJunction) });
+            return;
+        };
+        self.roads.set_junction(node, crate::road::JunctionSetting { mode, crossings });
+        self.refresh_waits();
     }
 
     fn lay_tram_tracks(&mut self, at: Point, on: bool) {
@@ -3553,6 +3589,12 @@ impl World {
     #[must_use]
     pub const fn road_undo_on(&self) -> bool {
         self.rules >= ROAD_UNDO_RULES
+    }
+
+    /// Les carrefours se règlent-ils (règles 34) ?
+    #[must_use]
+    pub const fn junction_on(&self) -> bool {
+        self.rules >= JUNCTION_RULES
     }
 
     /// Les échangeurs se posent-ils (règles 30) ?
@@ -7034,6 +7076,53 @@ mod tests {
         assert!(noise(PROFILE_EFFECT_RULES, RoadSpec::STREET_TREES) < plain, "les arbres calment la rue");
         let highway = noise(PROFILE_EFFECT_RULES, RoadSpec::HIGHWAY);
         assert!(noise(PROFILE_EFFECT_RULES, RoadSpec::HIGHWAY_NOISE) < highway, "le mur arrête le bruit");
+    }
+
+    #[test]
+    fn junctions_are_set_from_rules_34_and_change_the_wait() {
+        use crate::road::{EntryControl, JunctionMode, RoadSpec};
+        let crossing = |rules: u32| {
+            let mut world = World::new(config(), 1, Terrain::flat(64, 64));
+            world.set_rules(rules);
+            world.queue(Command::BuildRoad { from: tile_point(2, 30), to: tile_point(60, 30), spec: RoadSpec::TWO_WAY });
+            world.queue(Command::BuildRoad { from: tile_point(30, 2), to: tile_point(30, 60), spec: RoadSpec::TWO_WAY });
+            world.tick();
+            world
+        };
+        let center = tile_point(30, 30);
+        let set = |world: &mut World, mode| {
+            world.queue(Command::SetJunction { at: center, mode, crossings: true });
+            world.tick().events.iter().any(|e| matches!(e, SimEvent::CommandRejected { .. }))
+        };
+        let mut old = crossing(JUNCTION_RULES - 1);
+        assert!(set(&mut old, JunctionMode::Lights), "avant les règles 34 : refusé");
+        let mut world = crossing(JUNCTION_RULES);
+        let node = world.roads().junction_near(center, Fixed::from_int(16)).expect("le croisement");
+        let roads = world.roads();
+        let arms: Vec<SegmentId> = roads.segments().filter(|(_, s)| s.a == node || s.b == node).map(|(id, _)| id).collect();
+        assert_eq!(arms.len(), 4);
+        // Automatique : deux bras prioritaires, deux stops.
+        let controls = |w: &World| arms.iter().map(|id| w.roads().entry_control(node, *id, w.tick)).collect::<Vec<_>>();
+        let auto = controls(&world);
+        assert_eq!(auto.iter().filter(|c| **c == EntryControl::Priority).count(), 2);
+        assert_eq!(auto.iter().filter(|c| **c == EntryControl::Stop).count(), 2);
+        assert!(!set(&mut world, JunctionMode::Lights));
+        assert!(controls(&world).iter().all(|c| *c == EntryControl::Lights));
+        assert_eq!(world.roads().junction(node).mode, JunctionMode::Lights);
+        // Attente : en arrivant au croisement par chaque bras.
+        let arrive = |w: &World, id: SegmentId| {
+            let s = w.roads().segment(id).expect("segment");
+            w.roads().wait_ms(id, s.b == node)
+        };
+        assert!(arms.iter().all(|id| arrive(&world, *id) >= 9_000), "feux : on attend le vert");
+        assert!(!set(&mut world, JunctionMode::AllStop));
+        assert!(arms.iter().all(|id| arrive(&world, *id) >= 6_000));
+        assert!(!set(&mut world, JunctionMode::Auto));
+        let waits: Vec<u32> = arms.iter().map(|id| arrive(&world, *id)).collect();
+        assert!(waits.contains(&1_000), "axe prioritaire : {waits:?}");
+        // Loin de tout carrefour : refusé.
+        world.queue(Command::SetJunction { at: tile_point(5, 30), mode: JunctionMode::Lights, crossings: true });
+        assert!(world.tick().events.iter().any(|e| matches!(e, SimEvent::CommandRejected { .. })));
     }
 
     fn road_world() -> World {

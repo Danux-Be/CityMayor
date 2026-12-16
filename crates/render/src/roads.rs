@@ -1670,7 +1670,7 @@ pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Op
     // Ordre déterministe des nœuds (le HashMap n'est pas ordonné).
     let mut nodes: Vec<_> = ends.into_iter().collect();
     nodes.sort_by_key(|(id, _)| *id);
-    for (_, list) in &nodes {
+    for (node, list) in &nodes {
         let arms: Vec<Arm> = list.iter().map(|&(i, start)| Arm::new(&strips[i], i, start, inner_sides[i])).collect();
         // Musoir : une bretelle quitte (ou rejoint) une chaussée en biais.
         // Pas de carrefour : la chaussée continue, la bretelle commence là
@@ -1751,7 +1751,8 @@ pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Op
         }
         let ring_node = arms.iter().any(|a| strips[a.strip].ring_center.is_some());
         junctions += 1;
-        junction(world, &carve, &mut mesh, &arms, ring_node, junctions, &mut caps, &mut walks);
+        let setting = world.roads().junction(sim_core::NodeId::new(*node));
+        junction(world, &carve, &mut mesh, &arms, (ring_node, setting), junctions, &mut caps, &mut walks);
     }
 
     // Les rubans sont indépendants : calculés en parallèle, assemblés dans
@@ -2327,7 +2328,7 @@ fn junction(
     carve: &RoadCarve,
     mesh: &mut UrbanMesh,
     arms: &[Arm],
-    ring_node: bool,
+    (ring_node, setting): (bool, sim_core::JunctionSetting),
     id: u32,
     caps: &mut [[EndCap; 2]],
     joints: &mut Vec<WalkJoint>,
@@ -2348,9 +2349,9 @@ fn junction(
         cap.core = core;
         // Gauche en s'éloignant = gauche du ruban s'il part d'ici.
         cap.side = if arm.start { [tl, tr] } else { [tr, tl] };
-        cap.crossing = n >= 3 && !arm.ring && arm.open && arm.walk.iter().any(|w| *w > 0.0) && arm.class != RoadClass::Highway;
+        cap.crossing = setting.crossings && n >= 3 && !arm.ring && arm.open && arm.walk.iter().any(|w| *w > 0.0) && arm.class != RoadClass::Highway;
     }
-    let controls = controls(&arms, ring_node);
+    let controls = controls(&arms, ring_node, setting.mode);
     for (arm, control) in arms.iter().zip(&controls) {
         let cap = &mut caps[arm.strip][usize::from(!arm.start)];
         cap.control = *control;
@@ -2424,7 +2425,8 @@ fn junction(
 /// - Carrefour d'une avenue ou d'un boulevard : feux sur toutes les entrées.
 /// - Carrefour de rues : l'axe le plus droit est prioritaire ; les autres
 ///   bras ont un stop (croisement) ou un cédez-le-passage (T).
-fn controls(arms: &[Arm], ring_node: bool) -> Vec<Control> {
+fn controls(arms: &[Arm], ring_node: bool, mode: sim_core::JunctionMode) -> Vec<Control> {
+    use sim_core::JunctionMode;
     let n = arms.len();
     let mut out = vec![Control::Priority; n];
     let usable = |a: &Arm| a.open && a.class != RoadClass::Highway && !a.ring;
@@ -2439,10 +2441,19 @@ fn controls(arms: &[Arm], ring_node: bool) -> Vec<Control> {
     if n < 3 {
         return out;
     }
-    if arms.iter().any(|a| matches!(a.class, RoadClass::Avenue | RoadClass::Boulevard)) {
+    // Régime voulu (règles 34) ; automatique : feux dès qu'une avenue ou
+    // un boulevard s'y croise.
+    let wide = arms.iter().any(|a| matches!(a.class, RoadClass::Avenue | RoadClass::Boulevard));
+    let all = match mode {
+        JunctionMode::Lights => Some(Control::Lights),
+        JunctionMode::AllStop => Some(Control::Stop),
+        JunctionMode::Auto if wide => Some(Control::Lights),
+        JunctionMode::Auto | JunctionMode::Priority => None,
+    };
+    if let Some(control) = all {
         for (k, arm) in arms.iter().enumerate() {
             if usable(arm) {
-                out[k] = Control::Lights;
+                out[k] = control;
             }
         }
         return out;
@@ -3162,18 +3173,23 @@ mod tests {
             arm(PI, RoadClass::Street, false),
             arm(-FRAC_PI_2, RoadClass::Street, false),
         ];
-        let c = controls(&cross, false);
+        let c = controls(&cross, false, sim_core::JunctionMode::Auto);
         assert_eq!(c.iter().filter(|c| **c == Control::Priority).count(), 2);
         assert_eq!(c.iter().filter(|c| **c == Control::Stop).count(), 2);
         // T de rues : la branche cède le passage.
         let tee = [arm(0.0, RoadClass::Street, false), arm(FRAC_PI_2, RoadClass::Street, false), arm(PI, RoadClass::Street, false)];
-        assert_eq!(controls(&tee, false), vec![Control::Priority, Control::GiveWay, Control::Priority]);
+        assert_eq!(controls(&tee, false, sim_core::JunctionMode::Auto), vec![Control::Priority, Control::GiveWay, Control::Priority]);
         // Avec une avenue : des feux partout.
         let big = [arm(0.0, RoadClass::Avenue, false), arm(FRAC_PI_2, RoadClass::Street, false), arm(PI, RoadClass::Avenue, false)];
-        assert!(controls(&big, false).iter().all(|c| *c == Control::Lights));
+        assert!(controls(&big, false, sim_core::JunctionMode::Auto).iter().all(|c| *c == Control::Lights));
+        // Régime voulu (règles 34) : priorité même entre avenues, feux ou
+        // stops entre rues.
+        assert!(!controls(&big, false, sim_core::JunctionMode::Priority).contains(&Control::Lights));
+        assert!(controls(&cross, false, sim_core::JunctionMode::Lights).iter().all(|c| *c == Control::Lights));
+        assert!(controls(&cross, false, sim_core::JunctionMode::AllStop).iter().all(|c| *c == Control::Stop));
         // Rond-point : l'anneau garde la priorité, l'entrée cède.
         let ring = [arm(0.0, RoadClass::Street, true), arm(FRAC_PI_2, RoadClass::Street, false), arm(PI, RoadClass::Street, true)];
-        assert_eq!(controls(&ring, true), vec![Control::Priority, Control::GiveWay, Control::Priority]);
+        assert_eq!(controls(&ring, true, sim_core::JunctionMode::Auto), vec![Control::Priority, Control::GiveWay, Control::Priority]);
     }
 
     /// Triangles (plan XZ) d'une couche.
