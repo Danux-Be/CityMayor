@@ -223,8 +223,10 @@ Rien ne change dans la simulation : les parties se rejouent à l'identique.
   deux murés, pour que le portail tombe au bon endroit.
 - **Test d'outils** : étapes 35b (vue sous le viaduc) et 36 à 39 (rampe à
   −7,5 m, tunnel, sortie).
-- **Reste à faire** : un viaduc peut encore passer à travers un bâtiment
-  déjà construit sous lui ; l'empêcher touche la simulation (règles 30).
+- **Bâtiments sous un viaduc** : déjà réglé par le redécoupage des
+  parcelles. Une parcelle dont la façade est traversée par une route, viaduc
+  compris, perd son bâtiment. Vérifié d'aplomb dans le test d'outils : les
+  immeubles longent le viaduc sans passer dessous.
 
 ## Points d'attention
 
