@@ -704,6 +704,8 @@ impl City {
         let works = works.wrapping_add(rails.rotate_left(16));
         // Trajets des bateaux : les ponts levants changent la voirie.
         let works = works.wrapping_add(crate::lift::routes_key(world).rotate_left(7));
+        // Réglages de carrefour (règles 34) : panneaux, feux, passages.
+        let works = works.wrapping_add(world.roads().junctions_key().rotate_left(11));
         let signature = (world.roads().live_segments(), works);
         let network_changed = signature.0 != self.road_signature.0 || self.chunks.is_empty();
         if signature != self.road_signature || self.chunks.is_empty() || terrain_rect.is_some() {

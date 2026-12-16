@@ -26,9 +26,9 @@
 //! Clic droit ou Échap : annule le tracé en cours, puis l'outil.
 
 use sim_core::{
-    BrushKind, Command, Dam, DamError, Fixed, LandError, LineError, MAX_ZONE_CORNERS, PaintChange, PaintStroke, Point, PowerLine, RailPlan, Rect, RoadClass,
-    RoadPiece, RoadSegment, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError,
-    World, ZoneChange, ZoneError, ZoneShape, ZoneType,
+    BrushKind, Command, Dam, DamError, Fixed, JunctionMode, JunctionSetting, LandError, LineError, MAX_ZONE_CORNERS, PaintChange, PaintStroke, Point,
+    PowerLine, RailPlan, Rect, RoadClass, RoadPiece, RoadSegment, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError,
+    TerrainPlan, TerrainStroke, TransitError, World, ZoneChange, ZoneError, ZoneShape, ZoneType,
     interchange::InterchangeKind,
     rail::{RailError, TrackLevel},
     transit::StopPlace,
@@ -67,6 +67,11 @@ pub enum Tool {
     /// droite.
     Interchange {
         kind: InterchangeKind,
+    },
+    /// Carrefour (règles 34) : un clic règle son régime ; `None` : allume
+    /// ou éteint ses passages piétons.
+    Junction {
+        mode: Option<JunctionMode>,
     },
     /// Zonage en forme libre : polygone (un clic par sommet, puis sur le
     /// premier ou deux fois au même endroit pour fermer), ou pinceau de
@@ -156,6 +161,7 @@ impl Tool {
             Tool::Road { mode: RoadMode::Replace, .. } => "tool-hint-replace",
             Tool::Roundabout { .. } => "tool-hint-roundabout",
             Tool::Interchange { .. } => "tool-hint-interchange",
+            Tool::Junction { .. } => "tool-hint-junction",
             Tool::Zone { brush_m: Some(_), .. } => "tool-hint-zone-brush",
             Tool::Zone { brush_m: None, .. } => match step {
                 0 => "tool-hint-zone-start",
@@ -266,6 +272,14 @@ pub enum Ghost {
         kind: InterchangeKind,
         pieces: Vec<RoadPiece>,
         length_m: f32,
+        validity: Result<(), &'static str>,
+    },
+    /// Carrefour visé : position du nœud, réglage actuel et réglage après
+    /// le clic.
+    Junction {
+        at: [f32; 2],
+        now: JunctionSetting,
+        next: JunctionSetting,
         validity: Result<(), &'static str>,
     },
     /// Rectangle de tuiles à démolir.
@@ -643,6 +657,7 @@ impl ToolController {
                 Ghost::Roundabout { center: cursor, radius_m: r, spec, validity: area_validity(world, cursor, r + 6.0) }
             }
             Tool::Interchange { kind } => interchange_ghost(world, kind, cursor),
+            Tool::Junction { mode } => junction_ghost(world, mode, cursor),
             Tool::Zone { zone, brush_m: Some(radius_m) } => {
                 let mut points: Vec<Point> = self.points.iter().map(|p| point(*p)).collect();
                 if points.is_empty() {
@@ -929,6 +944,11 @@ impl ToolController {
                     commands.push(Command::BuildRoads { pieces });
                 }
             }
+            Tool::Junction { .. } => {
+                if let Ghost::Junction { at, next, validity: Ok(()), .. } = ghost {
+                    commands.push(Command::SetJunction { at: point(at), mode: next.mode, crossings: next.crossings });
+                }
+            }
             Tool::Zone { brush_m: Some(_), .. } => {
                 if let (false, Ghost::Zone { zone, shape, plan: Ok(_), .. }) = (self.points.is_empty(), ghost) {
                     commands.push(Command::ZoneShape { shape, zone });
@@ -1141,6 +1161,28 @@ fn road_ghost_handles(world: &World, from: [f32; 2], to: [f32; 2], from_handle: 
 const INTERCHANGE_PICK_M: i32 = 30;
 /// Écart maximal (m) entre une chaussée et la droite de l'échangeur.
 const INTERCHANGE_STRAIGHT_M: i32 = 2;
+
+/// Plus loin du curseur (m), pas de carrefour visé.
+const JUNCTION_PICK_M: i32 = 16;
+
+/// Fantôme de réglage de carrefour au curseur.
+fn junction_ghost(world: &World, mode: Option<JunctionMode>, cursor: [f32; 2]) -> Ghost {
+    let none = |validity| Ghost::Junction { at: cursor, now: JunctionSetting::default(), next: JunctionSetting::default(), validity };
+    if !world.junction_on() {
+        return none(Err("tool-error-junction-rules"));
+    }
+    let Some(node) = world.roads().junction_near(point(cursor), Fixed::from_int(JUNCTION_PICK_M)) else {
+        return none(Err("tool-error-junction-none"));
+    };
+    let Some(pos) = world.roads().node(node).map(|n| [n.pos.x.to_f32(), n.pos.y.to_f32()]) else { return none(Err("tool-error-junction-none")) };
+    let now = world.roads().junction(node);
+    let next = match mode {
+        Some(mode) => JunctionSetting { mode, ..now },
+        None => JunctionSetting { crossings: !now.crossings, ..now },
+    };
+    let validity = if next == now { Err("tool-error-junction-same") } else { Ok(()) };
+    Ghost::Junction { at: pos, now, next, validity }
+}
 
 /// Fantôme d'échangeur au curseur.
 fn interchange_ghost(world: &World, kind: InterchangeKind, cursor: [f32; 2]) -> Ghost {

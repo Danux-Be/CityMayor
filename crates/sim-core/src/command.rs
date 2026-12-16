@@ -204,6 +204,9 @@ pub enum Command {
     /// Voyages par jour d'un terminal de fret (identifiant du service ;
     /// règles 22 et plus ; 0 : aucun).
     SetFreight { terminal: u32, trips: u8 },
+    /// Règle le carrefour le plus proche de `at` (règles 34) : régime et
+    /// passages piétons.
+    SetJunction { at: Point, mode: crate::road::JunctionMode, crossings: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

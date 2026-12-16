@@ -10,6 +10,7 @@ error-road-zero-speed = A road needs a speed limit above zero.
 error-road-too-short = This road is too short.
 error-road-same-type = This road is already of that type.
 error-road-not-replaceable = This road can't change type (highways and roundabouts keep theirs).
+error-road-no-junction = There is no adjustable junction here.
 error-land-not-owned = This land does not belong to your city.
 error-land-owned = Your city already owns this land.
 error-land-not-adjacent = Buy land next to your city first.
