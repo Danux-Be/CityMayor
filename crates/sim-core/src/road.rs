@@ -592,9 +592,67 @@ pub struct RoadNetwork {
     /// Voies d'accélération et de décélération (règles 31) : on entre sur
     /// une route de la classe autoroute sans s'arrêter.
     free_merges: bool,
+    /// Effets du profil en travers (règles 33) : stationnement, voies de
+    /// bus, pistes cyclables.
+    profile_effects: bool,
+}
+
+/// Marques par tuile des éléments de profil (règles 33) : voir
+/// [`RoadNetwork::feature_tiles`].
+pub mod marks {
+    /// Tuile d'une route plantée d'arbres, ou voisine.
+    pub const TREES: u8 = 1;
+    /// Tuile d'une autoroute bordée de murs antibruit.
+    pub const NOISE_WALL: u8 = 1 << 1;
+    /// Tuile d'une route à stationnement, ou voisine.
+    pub const PARKING: u8 = 1 << 2;
 }
 
 impl RoadNetwork {
+    /// Effets du profil en travers (règles 33) ?
+    #[must_use]
+    pub const fn profile_effects(&self) -> bool {
+        self.profile_effects
+    }
+
+    /// Active les effets du profil en travers (le monde, selon ses règles).
+    pub fn set_profile_effects(&mut self, on: bool) {
+        self.profile_effects = on;
+    }
+
+    /// Marques par tuile ([`marks`]) des routes plantées, à murs
+    /// antibruit ou à stationnement. Vide sans les effets du profil.
+    #[must_use]
+    pub fn feature_tiles(&self, width: u32, height: u32, tile_size_m: i32) -> crate::grid::Grid<u8> {
+        let mut grid = crate::grid::Grid::new_filled(width, height, 0u8);
+        if !self.profile_effects {
+            return grid;
+        }
+        let mut samples = Vec::new();
+        for (_, seg) in self.segments() {
+            let f = seg.spec.features;
+            let (own, around) = (
+                if f.has(RoadFeatures::NOISE_WALL) { marks::NOISE_WALL } else { 0 },
+                if f.has(RoadFeatures::TREES) { marks::TREES } else { 0 } | if f.has(RoadFeatures::PARKING) { marks::PARKING } else { 0 },
+            );
+            if own | around == 0 {
+                continue;
+            }
+            seg.curve.sample_into((seg.length_m.ceil_to_int().max(1) as u32 / 4).max(2), &mut samples);
+            for p in &samples {
+                let (x, y) = (p.x.floor_to_int().div_euclid(tile_size_m), p.y.floor_to_int().div_euclid(tile_size_m));
+                for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+                    let bits = if dx == 0 && dy == 0 { own | around } else { around };
+                    let (Ok(tx), Ok(ty)) = (u32::try_from(x + dx), u32::try_from(y + dy)) else { continue };
+                    if let Some(cell) = grid.tile_at(tx, ty).and_then(|t| grid.get_mut(t)) {
+                        *cell |= bits;
+                    }
+                }
+            }
+        }
+        grid
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()

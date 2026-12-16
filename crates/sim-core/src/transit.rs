@@ -544,14 +544,26 @@ pub struct Transit {
 /// Temps de parcours d'un tronçon entier par un bus (ms).
 fn bus_ms(network: &RoadNetwork, segment: SegmentId, tram: bool) -> u64 {
     let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
-    part_ms(network, segment, seg.length_m, tram) + if tram { TRAM_JUNCTION_MS } else { BUS_JUNCTION_MS }
+    // Voie de bus (règles 33) : priorité aux feux, pas d'attente.
+    let lane = !tram && network.profile_effects() && seg.spec.features.has(crate::road::RoadFeatures::BUS);
+    part_ms(network, segment, seg.length_m, tram)
+        + if tram {
+            TRAM_JUNCTION_MS
+        } else if lane {
+            0
+        } else {
+            BUS_JUNCTION_MS
+        }
 }
 
 /// Temps de parcours de `meters` mètres d'un tronçon par un bus, ou un
 /// tram (ms).
 fn part_ms(network: &RoadNetwork, segment: SegmentId, meters: Fixed, tram: bool) -> u64 {
     let Some(seg) = network.segment(segment) else { return u64::MAX / 4 };
-    let kph = u64::from(seg.spec.speed_kph.max(1)).min(if tram { TRAM_KPH } else { BUS_KPH });
+    // Le stationnement freine le bus, sauf sur sa voie (règles 33).
+    let bus_lane = network.profile_effects() && seg.spec.features.has(crate::road::RoadFeatures::BUS);
+    let road_kph = if tram || bus_lane { seg.spec.speed_kph.max(1) } else { crate::traffic::car_kph(network, seg.spec) };
+    let kph = u64::from(road_kph).min(if tram { TRAM_KPH } else { BUS_KPH });
     // t (ms) = 3,6 × longueur (mm) / vitesse (km/h).
     let millimeters = (meters.raw().max(0) as u64 * 1000) >> FRAC_BITS;
     millimeters * 36 / (10 * kph)

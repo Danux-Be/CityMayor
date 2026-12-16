@@ -537,6 +537,9 @@ pub struct World {
     traffic: crate::traffic::Traffic,
     /// Saturation des routes par tuile (vue « Trafic »).
     traffic_tiles: Grid<Fixed>,
+    /// Marques du profil en travers par tuile (règles 33), refaites avec la
+    /// charge du trafic.
+    road_marks: Grid<u8>,
     walk_tiles: Grid<Fixed>,
     growth_cursor: [usize; 3],
     /// Prochain emplacement examiné pour la montée de niveau (règles 27).
@@ -668,7 +671,14 @@ pub struct World {
 ///     trottoirs larges, piste cyclable, voie de bus, murs antibruit, ou
 ///     être une ruelle ; son emprise s'élargit d'autant. Avant, ces
 ///     éléments sont ignorés.
-pub const RULES: u32 = 32;
+/// 33. Effets du profil en travers : le stationnement freine la rue
+///     (−10 km/h) et monte la valeur du sol des commerces voisins ; une voie
+///     de bus ôte une voie par sens aux voitures et épargne aux bus l'attente
+///     aux carrefours ; une piste cyclable fait passer à vélo jusqu'à 30 %
+///     des trajets courts (4 km) ; les arbres ôtent un quart du bruit et
+///     montent la valeur du sol ; un mur antibruit ne laisse passer qu'un
+///     quart du bruit de l'autoroute.
+pub const RULES: u32 = 33;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -686,6 +696,9 @@ pub const FREE_MERGE_RULES: u32 = 31;
 /// Premières règles où une route porte des éléments de profil en travers
 /// (`RoadFeatures`).
 pub const PROFILE_RULES: u32 = 32;
+
+/// Premières règles où le profil en travers agit sur la ville.
+pub const PROFILE_EFFECT_RULES: u32 = 33;
 
 /// Premières règles où les bâtiments montent de niveau.
 pub const LEVEL_RULES: u32 = 27;
@@ -840,6 +853,7 @@ impl World {
             roads: {
                 let mut roads = RoadNetwork::new();
                 roads.set_free_merges(RULES >= FREE_MERGE_RULES);
+                roads.set_profile_effects(RULES >= PROFILE_EFFECT_RULES);
                 roads
             },
             road_access,
@@ -860,6 +874,7 @@ impl World {
             lots: crate::lots::LotLayer::default(),
             traffic: crate::traffic::Traffic::default(),
             traffic_tiles: Grid::new_filled(width, height, Fixed::ZERO),
+            road_marks: Grid::new_filled(width, height, 0),
             walk_tiles: Grid::new_filled(width, height, Fixed::ZERO),
             growth_cursor: [0; 3],
             level_cursor: 0,
@@ -1262,6 +1277,7 @@ impl World {
     pub fn set_rules(&mut self, rules: u32) {
         self.rules = rules.clamp(1, RULES);
         self.roads.set_free_merges(self.rules >= FREE_MERGE_RULES);
+        self.roads.set_profile_effects(self.rules >= PROFILE_EFFECT_RULES);
     }
 
     /// Commandes reçues depuis la création du monde, avec leur tick.
@@ -1336,25 +1352,41 @@ impl World {
             if self.ferries_on() { self.services.iter().filter(|s| s.kind == ServiceKind::Marina).map(|s| s.plot.center).collect() } else { Vec::new() };
         let tile_m = self.config.tile_size_m;
         let grid = self.zoning.grid();
-        let bonus = |tile: TileId| {
-            if marinas.is_empty() {
-                return Fixed::ZERO;
+        // Rues plantées, stationnement devant les commerces (règles 33).
+        let (marks, zoning) = (&self.road_marks, &self.zoning);
+        let marked = marks.iter().any(|(_, m)| *m != 0);
+        let street_bonus = |tile: TileId| {
+            let m = marks.get(tile).copied().unwrap_or(0);
+            let mut b = Fixed::ZERO;
+            if m & crate::road::marks::TREES != 0 {
+                b += Fixed::from_permille(60);
             }
-            grid.xy(tile).map_or(Fixed::ZERO, |(x, y)| {
-                crate::ferry::marina_bonus(&marinas, Point::new(crate::tile_center_in(x as i32, tile_m), crate::tile_center_in(y as i32, tile_m)))
-            })
+            if m & crate::road::marks::PARKING != 0 && zoning.get(tile) == Some(ZoneType::Commercial) {
+                b += Fixed::from_permille(50);
+            }
+            b
+        };
+        let bonus = |tile: TileId| {
+            let street = if marked { street_bonus(tile) } else { Fixed::ZERO };
+            if marinas.is_empty() {
+                return street;
+            }
+            street
+                + grid.xy(tile).map_or(Fixed::ZERO, |(x, y)| {
+                    crate::ferry::marina_bonus(&marinas, Point::new(crate::tile_center_in(x as i32, tile_m), crate::tile_center_in(y as i32, tile_m)))
+                })
         };
         if self.pollution_on() {
             // Décote : jusqu'à −0,4 pour l'air, la moitié du sol et du bruit.
             let (pollution, traffic, buildings, paint) = (&self.pollution, &self.traffic_tiles, &self.buildings, &self.paint);
             let penalty = |tile: TileId| {
                 grid.xy(tile).map_or(Fixed::ZERO, |(x, y)| {
-                    let noise = pollution.noise_at(x, y, traffic, buildings, paint);
+                    let noise = pollution.noise_at(x, y, traffic, buildings, paint, Some(marks));
                     (pollution.air_at(x, y) + (pollution.ground_at(x, y) + noise).mul(Fixed::HALF)).clamp01().mul(Fixed::from_permille(400))
                 }) - bonus(tile)
             };
             self.land_value.update_with(&self.zoning, &self.road_access, land_value_budget, penalty);
-        } else if !marinas.is_empty() {
+        } else if !marinas.is_empty() || marked {
             self.land_value.update_with(&self.zoning, &self.road_access, land_value_budget, |tile| Fixed::ZERO - bonus(tile));
         } else {
             self.land_value.update(&self.zoning, &self.road_access, land_value_budget);
@@ -1370,6 +1402,7 @@ impl World {
         if self.traffic.generation() != generation {
             self.traffic_tiles = self.traffic.tile_saturation(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
             self.walk_tiles = self.traffic.tile_walking(&self.roads, self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
+            self.road_marks = self.roads.feature_tiles(self.zoning.width(), self.zoning.height(), self.config.tile_size_m);
         }
 
         // Incendies d'abord : un bâtiment détruit ne compte plus nulle part.
@@ -1851,6 +1884,7 @@ impl World {
                 raining: self.climate.is_some_and(|c| c.precipitation_mm() > 0),
                 traffic: &self.traffic_tiles,
                 paint: &self.paint,
+                marks: &self.road_marks,
             };
             self.pollution.update(&input);
         }
@@ -4311,7 +4345,7 @@ impl World {
                 Some(match overlay {
                     Overlay::Pollution => self.pollution.air_at(x, y),
                     Overlay::GroundPollution => self.pollution.ground_at(x, y),
-                    _ => self.pollution.noise_at(x, y, &self.traffic_tiles, &self.buildings, &self.paint),
+                    _ => self.pollution.noise_at(x, y, &self.traffic_tiles, &self.buildings, &self.paint, Some(&self.road_marks)),
                 })
             }
             // Profondeur à la pire crue : pleine échelle à 1,5 m.
@@ -6964,6 +6998,42 @@ mod tests {
         assert!(reach(RoadSpec::ALLEY) < reach(RoadSpec::TWO_WAY));
         assert_eq!(reach(RoadSpec::AVENUE_2_1), reach(RoadSpec::AVENUE), "emprise symétrique");
         assert!(RoadSpec::HIGHWAY_NOISE.features.has(RoadFeatures::NOISE_WALL));
+    }
+
+    #[test]
+    fn trees_and_noise_walls_quiet_the_street_from_rules_33() {
+        use crate::road::RoadSpec;
+        // Bruit au bord d'une route chargée, avec ou sans le profil.
+        let noise = |rules: u32, spec: RoadSpec| {
+            let mut world = World::new(config(), 1, Terrain::flat(64, 64));
+            world.set_rules(rules);
+            world.queue(Command::BuildRoad { from: tile_point(2, 20), to: tile_point(60, 20), spec });
+            world.tick();
+            let (w, h) = (world.zoning.width(), world.zoning.height());
+            for (_, cell) in world.traffic_tiles.iter_mut() {
+                *cell = Fixed::ZERO;
+            }
+            world.road_marks = world.roads.feature_tiles(w, h, world.config.tile_size_m);
+            // La route elle-même, pleine.
+            let on_road: Vec<TileId> = world
+                .traffic
+                .tiles(&world.roads, w, h, world.config.tile_size_m, |_| Fixed::ONE)
+                .iter()
+                .filter(|(_, v)| !v.is_zero())
+                .map(|(t, _)| t)
+                .collect();
+            for t in on_road {
+                *world.traffic_tiles.get_mut(t).expect("tuile") = Fixed::ONE;
+            }
+            // La tuile voisine de la route.
+            world.pollution.noise_at(30, 21, &world.traffic_tiles, &world.buildings, &world.paint, Some(&world.road_marks))
+        };
+        let plain = noise(PROFILE_EFFECT_RULES, RoadSpec::TWO_WAY);
+        assert!(plain > Fixed::ZERO);
+        assert_eq!(noise(PROFILE_EFFECT_RULES - 1, RoadSpec::STREET_TREES), noise(PROFILE_EFFECT_RULES - 1, RoadSpec::TWO_WAY));
+        assert!(noise(PROFILE_EFFECT_RULES, RoadSpec::STREET_TREES) < plain, "les arbres calment la rue");
+        let highway = noise(PROFILE_EFFECT_RULES, RoadSpec::HIGHWAY);
+        assert!(noise(PROFILE_EFFECT_RULES, RoadSpec::HIGHWAY_NOISE) < highway, "le mur arrête le bruit");
     }
 
     fn road_world() -> World {

@@ -89,6 +89,8 @@ pub struct Trip {
     /// départ (identifiant ; `None` : la centrale).
     pub taxis: u32,
     pub taxi: Option<Option<u32>>,
+    /// Actifs qui y vont à vélo (règles 33), par les pistes cyclables.
+    pub cyclists: u32,
     /// Segments parcourus, dans l'ordre, avec le sens (`true` : de `a` vers `b`).
     pub route: Vec<(SegmentId, bool)>,
 }
@@ -167,6 +169,12 @@ impl Traffic {
         self.trips.iter().fold((0, 0), |(w, v), t| (w + u64::from(t.walkers), v + u64::from(t.vehicles)))
     }
 
+    /// Actifs à vélo au dernier balayage (règles 33).
+    #[must_use]
+    pub fn cyclists(&self) -> u64 {
+        self.trips.iter().map(|t| u64::from(t.cyclists)).sum()
+    }
+
     /// Actifs en bus au dernier balayage.
     #[must_use]
     pub fn riders(&self) -> u64 {
@@ -209,7 +217,15 @@ impl Traffic {
     #[must_use]
     pub fn saturation(&self, network: &RoadNetwork, segment: SegmentId) -> Fixed {
         let Some(seg) = network.segment(segment) else { return Fixed::ZERO };
-        let capacity = u32::from(seg.spec.total_lanes().max(1)) * LANE_CAPACITY_PER_HOUR;
+        // Voies de bus (règles 33) : une voie de moins par sens pour les
+        // voitures, s'il en reste une.
+        let lanes = if network.profile_effects() && seg.spec.features.has(crate::road::RoadFeatures::BUS) {
+            let less = |n: u8| if n > 1 { n - 1 } else { n };
+            less(seg.spec.forward_lanes) + less(seg.spec.backward_lanes)
+        } else {
+            seg.spec.total_lanes()
+        };
+        let capacity = u32::from(lanes.max(1)) * LANE_CAPACITY_PER_HOUR;
         Fixed::from_ratio(self.load(segment).min(i32::MAX as u32) as i32, capacity as i32)
     }
 
@@ -270,7 +286,8 @@ impl Traffic {
                         (Some(t), Some(a)) => self.taxi(t, network, &path, a, commuters - walkers - riders),
                         _ => (0, None),
                     };
-                    let vehicles = commuters - walkers - riders - taxis;
+                    let cyclists = cyclists(network, &path, commuters - walkers - riders - taxis);
+                    let vehicles = commuters - walkers - riders - taxis - cyclists;
                     for (segment, _) in &path {
                         if let Some(slot) = self.building_load.get_mut(segment.index()) {
                             *slot = slot.saturating_add(vehicles + taxis);
@@ -287,7 +304,7 @@ impl Traffic {
                             }
                         }
                     }
-                    self.building_trips.push(Trip { home, work, vehicles, walkers, riders, ride, taxis, taxi, route: path });
+                    self.building_trips.push(Trip { home, work, vehicles, walkers, riders, ride, taxis, taxi, cyclists, route: path });
                 }
                 None => self.unreachable += 1,
             }
@@ -437,7 +454,7 @@ impl Traffic {
         self.tiles(network, width, height, tile_size_m, |id| Fixed::from_ratio(self.walk_load(id).min(WALK_FULL_PER_HOUR) as i32, WALK_FULL_PER_HOUR as i32))
     }
 
-    fn tiles(&self, network: &RoadNetwork, width: u32, height: u32, tile_size_m: i32, value_of: impl Fn(SegmentId) -> Fixed) -> Grid<Fixed> {
+    pub(crate) fn tiles(&self, network: &RoadNetwork, width: u32, height: u32, tile_size_m: i32, value_of: impl Fn(SegmentId) -> Fixed) -> Grid<Fixed> {
         let mut grid = Grid::new_filled(width, height, Fixed::ZERO);
         let mut samples = Vec::new();
         for (id, seg) in network.segments() {
@@ -544,6 +561,32 @@ fn walkers(network: &RoadNetwork, path: &[(SegmentId, bool)], apart: Option<Fixe
     (u64::from(commuters) * walk_share_permille(lead_s) / 1000) as u32
 }
 
+/// Trajet le plus long fait à vélo (m).
+pub const BIKE_MAX_M: u64 = 4_000;
+
+/// Cyclistes parmi `drivers` (règles 33) : sur un trajet de moins de
+/// [`BIKE_MAX_M`] dont la moitié au moins suit des pistes cyclables, une
+/// part qui croît avec la part de piste (jusqu'à 30 %).
+fn cyclists(network: &RoadNetwork, path: &[(SegmentId, bool)], drivers: u32) -> u32 {
+    if !network.profile_effects() || drivers == 0 {
+        return 0;
+    }
+    let (mut meters, mut on_bike) = (0u64, 0u64);
+    for (segment, _) in path {
+        if let Some(seg) = network.segment(*segment) {
+            let m = seg.length_m.raw().max(0) as u64 >> crate::fixed::FRAC_BITS;
+            meters += m;
+            if seg.spec.features.has(crate::road::RoadFeatures::BIKE) {
+                on_bike += m;
+            }
+        }
+    }
+    if meters == 0 || meters > BIKE_MAX_M || on_bike * 2 < meters {
+        return 0;
+    }
+    (u64::from(drivers) * 300 * on_bike / meters / 1000) as u32
+}
+
 /// Part qui marche (‰) quand la voiture a `lead_s` secondes d'avance.
 fn walk_share_permille(lead_s: i64) -> u64 {
     share_permille(&WALK_SHARE, lead_s)
@@ -571,7 +614,15 @@ pub(crate) fn travel_ms(network: &RoadNetwork, segment: SegmentId) -> u64 {
     // Sur une autoroute (règles 31), on s'insère ou on sort par une voie
     // d'accélération ou de décélération : pas d'arrêt.
     let penalty = if network.free_merges() && seg.spec.class == RoadClass::Highway { 0 } else { JUNCTION_PENALTY_MS };
-    millimeters * 36 / (10 * u64::from(seg.spec.speed_kph.max(1))) + penalty
+    millimeters * 36 / (10 * u64::from(car_kph(network, seg.spec))) + penalty
+}
+
+/// Vitesse des voitures sur un type de route (km/h) : le stationnement
+/// la freine de 10 km/h (règles 33).
+#[must_use]
+pub fn car_kph(network: &RoadNetwork, spec: crate::road::RoadSpec) -> u16 {
+    let kph = spec.speed_kph.max(1);
+    if network.profile_effects() && spec.features.has(crate::road::RoadFeatures::PARKING) { kph.saturating_sub(10).max(20) } else { kph }
 }
 
 /// Itinéraire d'un logement à un lieu de travail : on quitte la parcelle
@@ -704,5 +755,32 @@ mod tests {
             last = share;
         }
         assert_eq!(share_permille(&RIDE_SHARE, 0), 450);
+    }
+
+    #[test]
+    fn street_profiles_slow_cars_take_lanes_and_bring_bikes() {
+        use crate::road::RoadSpec;
+        let mut network = RoadNetwork::new();
+        let node = |n: &mut RoadNetwork, x: i32| n.add_node(Point::new(Fixed::from_int(x), Fixed::ZERO));
+        let (a, b, c, d) = (node(&mut network, 0), node(&mut network, 1_000), node(&mut network, 2_000), node(&mut network, 3_000));
+        let parking = network.connect(a, b, RoadSpec::STREET_PARKING).expect("segment");
+        let bus = network.connect(b, c, RoadSpec::AVENUE_BUS).expect("segment");
+        let bike = network.connect(c, d, RoadSpec::STREET_BIKE).expect("segment");
+        let traffic = Traffic { load: vec![900; 3], ..Traffic::default() };
+        // Sans les règles 33 : rien ne change.
+        let slow = travel_ms(&network, parking);
+        let jam = traffic.saturation(&network, bus);
+        assert_eq!(cyclists(&network, &[(bike, true)], 1_000), 0);
+        network.set_profile_effects(true);
+        assert!(travel_ms(&network, parking) > slow, "le stationnement freine");
+        assert!(traffic.saturation(&network, bus) > jam, "une voie de moins pour les voitures");
+        // Sur 1 km de piste : 30 % à vélo ; la moitié du trajet : 15 %.
+        assert_eq!(cyclists(&network, &[(bike, true)], 1_000), 300);
+        assert_eq!(cyclists(&network, &[(bus, true), (bike, true)], 1_000), 150);
+        // Moins de la moitié en piste, ou trop loin : pas de vélo.
+        assert_eq!(cyclists(&network, &[(parking, true), (bus, true), (bike, true)], 1_000), 0);
+        let far = node(&mut network, 9_000);
+        let long = network.connect(d, far, RoadSpec::STREET_BIKE).expect("segment");
+        assert_eq!(cyclists(&network, &[(long, true)], 1_000), 0);
     }
 }
