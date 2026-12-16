@@ -23,6 +23,17 @@ use crate::territory::LandError;
 use crate::transmission::LineError;
 use crate::zoning::ZoneType;
 
+/// Une route courbe d'un geste à plusieurs routes ([`Command::BuildRoads`]) :
+/// mêmes champs que [`Command::BuildCurve`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoadPiece {
+    pub from: Point,
+    pub to: Point,
+    pub from_handle: Point,
+    pub to_handle: Point,
+    pub spec: RoadSpec,
+}
+
 /// Rectangle inclusif de tuiles, normalisé à la construction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -102,6 +113,10 @@ pub enum Command {
     /// Pose un quadrillage : des rues droites, un seul geste à annuler
     /// (règles 28 ; avant, chaque rue reste posée sans annulation).
     BuildRoadGrid { lines: Vec<(Point, Point)>, spec: RoadSpec },
+    /// Pose plusieurs routes courbes en un seul geste, dans l'ordre :
+    /// un échangeur (avenue puis bretelles), annulé d'un seul Ctrl+Z
+    /// (règles 30).
+    BuildRoads { pieces: Vec<RoadPiece> },
     /// Taux d'imposition (%) des habitants et des entreprises, bornés à
     /// `economy::MAX_TAX_PERCENT`.
     SetTaxes { residential_percent: u8, business_percent: u8 },

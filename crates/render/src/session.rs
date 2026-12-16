@@ -35,6 +35,7 @@ pub fn scenario_with_rules(name: &str, rules: u32) -> Option<World> {
         "block" => Some(scene::small_block()),
         "services" => Some(scene::service_parade()),
         "corners" => Some(scene::corner_district()),
+        "interchanges" => Some(scene::interchange_test()),
         _ => {
             let (map, seed, large, free) = parse_map(name)?;
             if !large {

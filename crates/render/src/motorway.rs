@@ -22,7 +22,8 @@
 //! Les géométries ne demandent ni sinus ni cosinus (rejeu identique d'une
 //! machine à l'autre) : les sections d'échangeur sont parallèles à l'axe X.
 
-use sim_core::{Command, Fixed, Point, RoadSpec, World};
+use sim_core::interchange::{Frame, Way, curve, path, point, ramp_nodes, way};
+use sim_core::{Command, RoadSpec, World};
 
 /// Écart entre deux colonnes de contrôle (tuiles).
 pub const COLUMN_TILES: u32 = 16;
@@ -33,32 +34,12 @@ const ROW_STEP: u32 = 2;
 /// Marge au nord et au sud du tracé (tuiles) : place pour les avenues.
 const MARGIN_TILES: u32 = 48;
 /// Axe → milieu de chaque chaussée (m).
-pub const CARRIAGEWAY_OFFSET_M: f64 = 10.5;
-/// Départ des bretelles : 15° vers l'extérieur (cos, sin).
-const DIVERGE: (f64, f64) = (0.966, 0.259);
-/// Poignée d'un quart de cercle de rayon 1 (Bézier).
+pub use sim_core::interchange::CARRIAGEWAY_OFFSET_M;
 /// Tracé candidat : rangée par colonne, coût, échangeurs (colonne, type).
 type Candidate = (Vec<u32>, f64, Vec<(u32, Kind)>);
 
-const KAPPA: f64 = 0.5523;
-
-/// Échangeur sur le tracé.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Cloverleaf,
-    Diamond,
-}
-
-impl Kind {
-    /// Demi-longueur le long de l'autoroute et demi-largeur de l'avenue
-    /// (m) occupées par l'échangeur.
-    const fn extent_m(self) -> (f64, f64) {
-        match self {
-            Self::Cloverleaf => (210.0, 300.0),
-            Self::Diamond => (190.0, 220.0),
-        }
-    }
-}
+/// Échangeur sur le tracé (géométrie partagée avec l'outil d'échangeur).
+pub use sim_core::interchange::InterchangeKind as Kind;
 
 /// Échangeur placé : centre (m) et rangée (tuiles).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -227,151 +208,6 @@ fn route(land: &Land, columns: u32, sites: &[(u32, Kind)]) -> Option<(Vec<u32>, 
     Some((path, best))
 }
 
-/// Point de passage : position (m) et direction (unitaire).
-#[derive(Clone, Copy, Debug)]
-struct Way {
-    p: (f64, f64),
-    d: (f64, f64),
-    /// Longueur des poignées (m) ; `None` : tiers de la corde.
-    handle: Option<f64>,
-}
-
-fn way(p: (f64, f64), d: (f64, f64)) -> Way {
-    Way { p, d, handle: None }
-}
-
-fn fixed(v: f64) -> Fixed {
-    Fixed::from_ratio((v * 100.0).round() as i32, 100)
-}
-
-fn point(p: (f64, f64)) -> Point {
-    Point::new(fixed(p.0), fixed(p.1))
-}
-
-/// Courbes d'un chemin, une commande par intervalle.
-fn path(ways: &[Way], spec: RoadSpec, out: &mut Vec<Command>) {
-    for w in ways.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let chord = ((b.p.0 - a.p.0).powi(2) + (b.p.1 - a.p.1).powi(2)).sqrt();
-        let len = b.handle.or(a.handle).unwrap_or(chord / 3.0);
-        out.push(Command::BuildCurve {
-            from: point(a.p),
-            to: point(b.p),
-            from_handle: point((a.d.0 * len, a.d.1 * len)),
-            to_handle: point((b.d.0 * len, b.d.1 * len)),
-            spec,
-        });
-    }
-}
-
-/// Repère local d'un échangeur : `u` vers l'est, `v` vers le sud.
-#[derive(Clone, Copy)]
-struct Frame {
-    x: f64,
-    y: f64,
-}
-
-impl Frame {
-    fn at(self, u: f64, v: f64) -> (f64, f64) {
-        (self.x + u, self.y + v)
-    }
-
-    /// Chemin local (u, v, du, dv, poignée) → points de passage.
-    fn ways(self, local: &[Local]) -> Vec<Way> {
-        local.iter().map(|l| Way { p: self.at(l.u, l.v), d: (l.du, l.dv), handle: l.handle }).collect()
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Local {
-    u: f64,
-    v: f64,
-    du: f64,
-    dv: f64,
-    handle: Option<f64>,
-}
-
-const fn local(u: f64, v: f64, du: f64, dv: f64) -> Local {
-    Local { u, v, du, dv, handle: None }
-}
-
-const fn round(u: f64, v: f64, du: f64, dv: f64, radius: f64) -> Local {
-    Local { u, v, du, dv, handle: Some(radius * KAPPA) }
-}
-
-/// Symétrique par rapport à l'avenue, parcouru à l'envers.
-fn mirror_reverse(path: &[Local]) -> Vec<Local> {
-    path.iter().rev().map(|l| Local { u: -l.u, v: l.v, du: l.du, dv: -l.dv, handle: l.handle }).collect()
-}
-
-/// Demi-tour autour du centre de l'échangeur (côté nord ↔ côté sud).
-fn rotate(path: &[Local]) -> Vec<Local> {
-    path.iter().map(|l| Local { u: -l.u, v: -l.v, du: -l.du, dv: -l.dv, handle: l.handle }).collect()
-}
-
-/// Échangeur en trèfle : bretelles (chemins locaux) et nœuds de l'avenue (v).
-fn cloverleaf() -> (Vec<Vec<Local>>, Vec<f64>) {
-    let d = CARRIAGEWAY_OFFSET_M;
-    let (r, u0, v_loop, l, v_direct) = (45.0, 75.0, 34.0, 200.0, 135.0);
-    // Boucle sud-est : chaussée est → avenue vers le nord (270° à droite).
-    let east_to_north = vec![
-        local(u0, d, DIVERGE.0, DIVERGE.1),
-        round(u0 + r, d + r, 0.0, 1.0, r),
-        round(u0, d + 2.0 * r, -1.0, 0.0, r),
-        round(u0 - r, d + r, 0.0, -1.0, r),
-        // Arrivée perpendiculaire à l'avenue (pas d'angle aigu au carrefour).
-        round(0.0, v_loop, -1.0, 0.0, u0 - r),
-    ];
-    // Bretelle directe sud-ouest : chaussée est → avenue vers le sud, par
-    // l'extérieur de la boucle.
-    let east_to_south = vec![
-        local(-l, d, DIVERGE.0, DIVERGE.1),
-        local(-u0 - r - 35.0, d + r, 0.0, 1.0),
-        local(-u0 - r + 10.0, v_direct, 1.0, 0.0),
-        local(0.0, v_direct, 1.0, 0.0),
-    ];
-    let south_to_east = mirror_reverse(&east_to_north); // boucle sud-ouest
-    let north_to_east = mirror_reverse(&east_to_south); // directe sud-est
-    let ramps = vec![
-        east_to_south.clone(),
-        south_to_east.clone(),
-        east_to_north.clone(),
-        north_to_east.clone(),
-        rotate(&east_to_south),
-        rotate(&south_to_east),
-        rotate(&east_to_north),
-        rotate(&north_to_east),
-    ];
-    (ramps, vec![v_loop, v_direct])
-}
-
-/// Échangeur en losange : quatre bretelles en S, deux carrefours.
-fn diamond() -> (Vec<Vec<Local>>, Vec<f64>) {
-    let d = CARRIAGEWAY_OFFSET_M;
-    let (l, v) = (180.0, 45.0);
-    let off = vec![local(-l, d, DIVERGE.0, DIVERGE.1), local(-60.0, v, 1.0, 0.0), local(0.0, v, 1.0, 0.0)];
-    let on = mirror_reverse(&off);
-    let ramps = vec![off.clone(), on.clone(), rotate(&off), rotate(&on)];
-    (ramps, vec![v])
-}
-
-/// Nœuds (u) des bretelles sur la chaussée est (au sud, `v > 0`).
-fn ramp_nodes(ramps: &[Vec<Local>]) -> (Vec<f64>, Vec<f64>) {
-    let d = CARRIAGEWAY_OFFSET_M;
-    let mut east = Vec::new();
-    let mut west = Vec::new();
-    for ramp in ramps {
-        for end in [ramp[0], ramp[ramp.len() - 1]] {
-            if (end.v - d).abs() < 0.01 {
-                east.push(end.u);
-            } else if (end.v + d).abs() < 0.01 {
-                west.push(end.u);
-            }
-        }
-    }
-    (east, west)
-}
-
 /// Avenue : du nord au sud tant qu'elle reste au sec, au moins jusqu'aux
 /// bretelles ; le tronçon sous l'autoroute d'abord.
 fn avenue(land: &Land, frame: Frame, stops: &[f64], reach: f64, out: &mut Vec<Command>) {
@@ -458,11 +294,8 @@ pub fn plan(world: &World) -> Option<Plan> {
     let mut avenues: Vec<(Frame, Vec<f64>, f64)> = Vec::new();
     for (column, kind) in &sites {
         let (x, y) = centers[*column as usize];
-        let frame = Frame { x, y };
-        let (ramps, stops) = match kind {
-            Kind::Cloverleaf => cloverleaf(),
-            Kind::Diamond => diamond(),
-        };
+        let frame = Frame::east(x, y);
+        let (ramps, stops) = kind.layout();
         let (east, west) = ramp_nodes(&ramps);
         extra_east.extend(east.iter().map(|u| (x + u, y)));
         extra_west.extend(west.iter().map(|u| (x + u, y)));
@@ -491,13 +324,13 @@ pub fn plan(world: &World) -> Option<Plan> {
         // Dans le sens de la marche : vers l'est au sud, vers l'ouest au nord.
         ways.sort_by(|a, b| (sign * a.p.0).total_cmp(&(sign * b.p.0)));
         ways.dedup_by(|a, b| (a.p.0 - b.p.0).abs() < 1.0);
-        path(&ways, RoadSpec::HIGHWAY_ONE_WAY, &mut commands);
+        commands.extend(path(&ways, RoadSpec::HIGHWAY_ONE_WAY).iter().map(curve));
     }
     for (frame, stops, reach) in &avenues {
         avenue(&land, *frame, stops, *reach, &mut commands);
     }
     for ramp in &ramp_paths {
-        path(ramp, RoadSpec::HIGHWAY_RAMP, &mut commands);
+        commands.extend(path(ramp, RoadSpec::HIGHWAY_RAMP).iter().map(curve));
     }
     Some(Plan { commands, interchanges, rows })
 }

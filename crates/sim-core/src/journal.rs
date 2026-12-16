@@ -23,7 +23,7 @@
 //! cmd 0 road 1234 5678 9012 3456 0 0 0 0 1 1 50 1
 //! ```
 
-use crate::command::{Command, Rect};
+use crate::command::{Command, Rect, RoadPiece};
 use crate::fixed::Fixed;
 use crate::ids::SegmentId;
 use crate::paint::{PaintStroke, Surface};
@@ -197,6 +197,18 @@ pub fn encode(command: &Command) -> String {
             let points = lines.iter().flat_map(|(a, b)| point_fields(*a).into_iter().chain(point_fields(*b)));
             join("road-grid", &spec_fields(*spec).into_iter().chain(points).collect::<Vec<_>>())
         }
+        Command::BuildRoads { pieces } => {
+            let fields: Vec<i64> = pieces
+                .iter()
+                .flat_map(|r| {
+                    [point_fields(r.from), point_fields(r.to), point_fields(r.from_handle), point_fields(r.to_handle)]
+                        .concat()
+                        .into_iter()
+                        .chain(spec_fields(r.spec))
+                })
+                .collect();
+            join("roads", &fields)
+        }
         Command::SetTaxes { residential_percent, business_percent } => join("taxes", &[i64::from(*residential_percent), i64::from(*business_percent)]),
         Command::Terraform { stroke } => {
             let kind = BrushKind::ALL.iter().position(|k| *k == stroke.kind).unwrap_or(0) as i64;
@@ -341,6 +353,24 @@ pub fn decode(text: &str) -> Result<Command, String> {
                 return Err(format!("road-grid : {} champs", f.len()));
             }
             Command::BuildRoadGrid { lines: f[4..].chunks_exact(4).map(|c| (point(&c[0..2]), point(&c[2..4]))).collect(), spec: spec(&f[0..4])? }
+        }
+        "roads" => {
+            if f.is_empty() || f.len() % 12 != 0 {
+                return Err(format!("roads : {} champs", f.len()));
+            }
+            let pieces = f
+                .chunks_exact(12)
+                .map(|c| {
+                    Ok(RoadPiece {
+                        from: point(&c[0..2]),
+                        to: point(&c[2..4]),
+                        from_handle: point(&c[4..6]),
+                        to_handle: point(&c[6..8]),
+                        spec: spec(&c[8..12])?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Command::BuildRoads { pieces }
         }
         "taxes" => {
             need(2)?;
@@ -549,6 +579,12 @@ mod tests {
                 elevation: [Fixed::from_int(-10), Fixed::from_ratio(15, 2)],
             },
             Command::BuildRoadGrid { lines: vec![(p(1, 2), p(3, 4)), (p(-5, 6), p(7, 65_536))], spec: RoadSpec::TWO_WAY },
+            Command::BuildRoads {
+                pieces: vec![
+                    RoadPiece { from: p(1, 2), to: p(3, 4), from_handle: p(5, -6), to_handle: p(-7, 8), spec: RoadSpec::HIGHWAY_RAMP },
+                    RoadPiece { from: p(9, 10), to: p(11, 12), from_handle: Point::default(), to_handle: Point::default(), spec: RoadSpec::AVENUE },
+                ],
+            },
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
             Command::SetProgression { enabled: true },

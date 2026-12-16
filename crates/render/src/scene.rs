@@ -1107,6 +1107,27 @@ pub fn service_parade() -> World {
     world
 }
 
+/// Côté de la carte des échangeurs (tuiles).
+pub const INTERCHANGE_TEST_TILES: u32 = 200;
+/// Axe de l'autoroute de cette carte (m, d'ouest en est).
+pub const INTERCHANGE_TEST_AXIS_M: f32 = 800.0;
+
+/// Une autoroute à chaussées séparées d'ouest en est sur un terrain plat :
+/// la place de poser les trois échangeurs (vérification visuelle).
+#[must_use]
+pub fn interchange_test() -> World {
+    let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
+    let config = SimConfig { road_construction: false, budget, ..SimConfig::default() };
+    let tiles = INTERCHANGE_TEST_TILES;
+    let mut world = World::new(config, 7, Terrain::at_altitude(tiles, tiles, 500));
+    let d = sim_core::interchange::CARRIAGEWAY_OFFSET_M;
+    let (axis, end) = (f64::from(INTERCHANGE_TEST_AXIS_M), f64::from(tiles * 8) - 20.0);
+    let at = |x: f64, y: f64| sim_core::interchange::point((x, y));
+    world.queue(Command::BuildRoad { from: at(20.0, axis + d), to: at(end, axis + d), spec: RoadSpec::HIGHWAY_ONE_WAY });
+    world.queue(Command::BuildRoad { from: at(end, axis - d), to: at(20.0, axis - d), spec: RoadSpec::HIGHWAY_ONE_WAY });
+    world
+}
+
 /// Quartier en damier, logements et commerces : des coins de rue à vérifier.
 #[must_use]
 pub fn corner_district() -> World {
