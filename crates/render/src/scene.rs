@@ -117,7 +117,7 @@ pub fn demo_city_with_rules(rules: u32) -> World {
     if freighted {
         budget.start_funds_cents += DEMO_FREIGHT.iter().map(|(kind, _)| kind.cost_cents()).sum::<i64>() + DEMO_FREIGHT_ALLOWANCE_CENTS;
     }
-    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, budget, ..SimConfig::default() };
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, road_prices: false, budget, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, WorldGenParams::default(), DEMO_MAP_TILES, DEMO_MAP_TILES);
     let mut plan = DemoPlan::default();
     let r_tiles = DEMO_ROUNDABOUT_RADIUS_M as f32 / TILE_M;
@@ -881,6 +881,7 @@ pub fn large_map_world_with_rules(map: MapType, seed: u64, rules: u32) -> World 
                 world.queue(command);
             }
             world.queue(Command::SetRoadConstruction { enabled: true });
+            world.queue(Command::SetRoadPrices { enabled: true });
             // Posées avant le territoire : l'autoroute le dépasse.
             world.tick();
             world.set_territory(Territory::starting(LARGE_MAP_TILES, LARGE_MAP_TILES, plan.interchanges[0].row));
@@ -897,14 +898,14 @@ pub fn large_map_world_with_rules(map: MapType, seed: u64, rules: u32) -> World 
 pub fn bare_large_map(map: MapType, seed: u64) -> World {
     let params = WorldGenParams::large_map(map, seed);
     let seed = params.seed;
-    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, road_prices: false, ..SimConfig::default() };
     World::generated(config, seed, params, LARGE_MAP_TILES, LARGE_MAP_TILES)
 }
 
 /// Monde généré avec son entrée d'autoroute, et la rangée de celle-ci.
 fn sized_map(params: WorldGenParams, tiles: u32) -> (World, u32) {
     let seed = params.seed;
-    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, road_prices: false, ..SimConfig::default() };
     let mut world = World::generated(config, seed, params, tiles, tiles);
     let entry = best_entry(&world);
     let at = |x: u32, y: u32| Point::new(tile_center_m(x as i32), tile_center_m(y as i32));
@@ -914,6 +915,7 @@ fn sized_map(params: WorldGenParams, tiles: u32) -> (World, u32) {
         world.queue(Command::BuildRoad { from: at(entry.x1, entry.y), to: at(entry.x1, y), spec: RoadSpec::TWO_WAY });
     }
     world.queue(Command::SetRoadConstruction { enabled: true });
+    world.queue(Command::SetRoadPrices { enabled: true });
     (world, entry.y)
 }
 
@@ -971,7 +973,7 @@ fn best_entry(world: &World) -> Entry {
 }
 
 fn new_map(params: WorldGenParams) -> World {
-    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, ..SimConfig::default() };
+    let config = SimConfig { road_access_radius_tiles: 3, road_construction: false, road_prices: false, ..SimConfig::default() };
     let mut world = World::generated(config, 0x0C17_CAFE, params, DEMO_MAP_TILES, DEMO_MAP_TILES);
     let max_slope = world.config().max_slope_cm;
     let dry = |world: &World, x: u32, y: u32| world.zoning().grid().tile_at(x, y).is_some_and(|tile| world.terrain().is_buildable(tile, max_slope));
@@ -993,6 +995,7 @@ fn new_map(params: WorldGenParams) -> World {
         world.queue(Command::BuildRoad { from: at(xe, hy), to: at(xe, ye), spec: RoadSpec::TWO_WAY });
     }
     world.queue(Command::SetRoadConstruction { enabled: true });
+    world.queue(Command::SetRoadPrices { enabled: true });
     world
 }
 
@@ -1052,6 +1055,7 @@ pub fn small_block() -> World {
     let config = SimConfig {
         road_access_radius_tiles: 3,
         road_construction: false,
+        road_prices: false,
         power_required: false,
         water_required: false,
         pollution: false,
@@ -1077,7 +1081,7 @@ pub fn service_parade() -> World {
     /// Entre deux rues (m) : deux parcelles dos à dos.
     const STREETS_M: i32 = 224;
     let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
-    let config = SimConfig { road_construction: false, budget, ..SimConfig::default() };
+    let config = SimConfig { road_construction: false, road_prices: false, budget, ..SimConfig::default() };
     let mut world = World::new(config, 7, Terrain::at_altitude(TILES, TILES, 500));
     // Vérification des modèles : tous posés sur une carte sèche, comme avant
     // les règles de l'eau (la station de pompage et la sortie d'égout
@@ -1145,7 +1149,7 @@ pub fn interchanges_built() -> World {
 #[must_use]
 pub fn interchange_test() -> World {
     let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
-    let config = SimConfig { road_construction: false, budget, ..SimConfig::default() };
+    let config = SimConfig { road_construction: false, road_prices: false, budget, ..SimConfig::default() };
     let tiles = INTERCHANGE_TEST_TILES;
     let mut world = World::new(config, 7, Terrain::at_altitude(tiles, tiles, 500));
     let d = sim_core::interchange::CARRIAGEWAY_OFFSET_M;
@@ -1172,7 +1176,15 @@ pub fn streets_test_row(i: usize) -> f32 {
 #[must_use]
 pub fn streets_test() -> World {
     let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
-    let config = SimConfig { road_construction: false, budget, power_required: false, water_required: false, pollution: false, ..SimConfig::default() };
+    let config = SimConfig {
+        road_construction: false,
+        road_prices: false,
+        budget,
+        power_required: false,
+        water_required: false,
+        pollution: false,
+        ..SimConfig::default()
+    };
     let mut world = World::new(config, 5, Terrain::at_altitude(200, 200, 500));
     let at = |x: f32, z: f32| Point::new(Fixed::from_int(x as i32), Fixed::from_int(z as i32));
     let mut last_street = 0.0f32;
@@ -1195,6 +1207,7 @@ pub fn corner_district() -> World {
     // Vérification visuelle : l'électricité, l'eau et la pollution n'y comptent pas.
     let config = SimConfig {
         road_construction: false,
+        road_prices: false,
         road_access_radius_tiles: 3,
         power_required: false,
         water_required: false,
@@ -1244,6 +1257,8 @@ pub fn demo_road_works(world: &mut World) {
             world.queue(Command::BuildRoad { from, to: at(x1), spec: RoadSpec::HIGHWAY });
         }
     }
+    // La démo est posée : à partir d'ici, les routes se paient.
+    world.queue(Command::SetRoadPrices { enabled: true });
 }
 
 /// Repères de la démo (pour le tour de captures) : nom et point visé (m).
@@ -1992,7 +2007,7 @@ mod tests {
     }
 
     fn demo() -> World {
-        let config = SimConfig { road_construction: false, ..SimConfig::default() };
+        let config = SimConfig { road_construction: false, road_prices: false, ..SimConfig::default() };
         let mut world = World::new(config, 21, Terrain::flat(32, 32));
         world.queue(Command::BuildRoad {
             from: Point::new(tile_center_m(2), tile_center_m(8)),

@@ -37,6 +37,7 @@ fn instant_roads() -> SimConfig {
     // la croissance seule.
     SimConfig {
         road_construction: false,
+        road_prices: false,
         building_construction: false,
         power_required: false,
         water_required: false,

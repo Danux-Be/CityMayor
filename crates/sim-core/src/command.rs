@@ -143,6 +143,8 @@ pub enum Command {
     /// Active ou coupe les chantiers routiers pour les routes tracées
     /// ensuite (scénarios : réseau initial livré ouvert, puis chantiers).
     SetRoadConstruction { enabled: bool },
+    /// Routes payantes (règles 36) ; coupé pendant la pose de la carte.
+    SetRoadPrices { enabled: bool },
     /// Active les paliers (règles 13 et plus) : la ville telle qu'elle est
     /// part de la fondation, et les routes, services et outils se débloquent
     /// palier après palier.

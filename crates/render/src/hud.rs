@@ -4728,7 +4728,7 @@ fn update_tooltip(
         }
         color.0 = if error { TEXT_ERROR } else { TEXT };
         let width = windows.iter().next().map_or(f32::MAX, Window::width);
-        node.left = Val::Px(if cursor.x > width - 320.0 { cursor.x - 300.0 } else { cursor.x + 18.0 });
+        place_tooltip(&mut node, cursor.x, width, &text.0);
         node.top = Val::Px((cursor.y - 44.0).max(0.0));
         node.display = Display::Flex;
         return;
@@ -4739,9 +4739,20 @@ fn update_tooltip(
     };
     let hint = texts.text(tools.controller.tool.hint_key(tools.controller.step()));
     let (message, error) = match &tools.ghost {
-        Some(Ghost::Road { spec, length_m, validity, angle_deg, slope_pct, elevation, .. }) => {
+        Some(Ghost::Road { from, to, spec, length_m, validity, angle_deg, slope_pct, elevation, .. }) => {
             let mut details =
                 texts.format("tool-road-details", &[("name", Arg::from(text::road_type(&texts, *spec))), ("length", Arg::from(length_m.round()))]);
+            // Règles 36 : le prix de la pose (estimé en ligne droite).
+            let mut broke = false;
+            if sim.world.road_prices_on() {
+                use city_ui::tools::point;
+                let fixed = |m: f32| sim_core::Fixed::from_ratio((m * 100.0).round() as i32, 100);
+                let curve = sim_core::BezierCubic::straight(point(*from), point(*to));
+                let cost = sim.world.road_price_cents(curve, fixed(*length_m), *spec, [fixed(elevation[0]), fixed(elevation[1])]);
+                details.push_str(" · ");
+                details.push_str(&texts.format("tool-road-cost", &[("cost", Arg::from(text::money(&texts, cost)))]));
+                broke = cost > sim.world.treasury().funds_cents;
+            }
             if *elevation != [0.0; 2] {
                 let meters = |e: f32| format!("{e:+}");
                 let heights =
@@ -4754,8 +4765,9 @@ fn update_tooltip(
                 details.push_str(&texts.format("tool-road-angle", &[("angle", Arg::from(angle.round()))]));
             }
             details.push_str(" · ");
-            details.push_str(&texts.format("tool-road-slope", &[("slope", Arg::from((slope_pct * 10.0).round() / 10.0))]));
+            details.push_str(&texts.format("tool-road-slope", &[("slope", Arg::from((f64::from(*slope_pct) * 10.0).round() / 10.0))]));
             match validity {
+                Ok(()) if broke => (format!("{details}\n{}", texts.text("error-insufficient-funds")), true),
                 Ok(()) => (format!("{details}\n{hint}"), false),
                 Err(key) => (format!("{details}\n{}", texts.text(key)), true),
             }
@@ -5038,9 +5050,18 @@ fn update_tooltip(
     color.0 = if error { TEXT_ERROR } else { TEXT };
     // Près du bord droit ou bas, l'infobulle passe de l'autre côté du curseur.
     let (width, height) = windows.iter().next().map_or((f32::MAX, f32::MAX), |w| (w.width(), w.height()));
-    node.left = Val::Px(if cursor.x > width - 320.0 { cursor.x - 300.0 } else { cursor.x + 18.0 });
+    place_tooltip(&mut node, cursor.x, width, &text.0);
     node.top = Val::Px(if cursor.y > height - 140.0 { cursor.y - 60.0 } else { cursor.y + 18.0 });
     node.display = Display::Flex;
+}
+
+/// Place la bulle à droite du curseur, ou à sa gauche si elle sortirait
+/// de l'écran : sa largeur s'estime d'après sa plus longue ligne.
+fn place_tooltip(node: &mut Node, x: f32, width: f32, message: &str) {
+    let chars = message.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+    let estimate = chars * 7.0 + 24.0;
+    let left = if x + 18.0 + estimate > width { (x - 18.0 - estimate).max(4.0) } else { x + 18.0 };
+    node.left = Val::Px(left);
 }
 
 /// « 3 · Village ».

@@ -80,7 +80,7 @@ coûte et s'use. Six lots, dans l'ordre fixé le 2026-12-02 (R1 à R6).
 | R3 (fait) | Autoroutes : échangeurs préfabriqués posables (trèfle, losange, demi-trèfle), voies d'accélération et de décélération | 30 | Un échangeur posé sur l'autoroute traversante |
 | R4 | Catalogue : asymétriques, ruelle, impasse à raquette, stationnement, arbres, trottoirs larges, cyclable, voie de bus, antibruit | 32-33 | Une rue de chaque type, vue de près |
 | R5 | Carrefours réglables : feux, stops, cédez, passages piétons, voies de tourne, interdictions, effet sur le trafic | 34-35 | Un carrefour encombré dégagé par des feux et une voie de tourne |
-| R6 | Économie : coût au mètre, entretien par type, usure, dépôt d'entretien | 36 | Budget de la démo comparé ; une avenue usée puis réparée |
+| R6 | Économie : coût au mètre, entretien par type, usure, dépôt d'entretien | 36-37 | Budget de la démo comparé ; une avenue usée puis réparée |
 
 Chaque lot qui change la simulation prend un numéro de règles. Les parties
 enregistrées avant gardent leur comportement au rejeu.
@@ -510,6 +510,40 @@ R5 se livre en deux parties :
   classement des virages, attentes, détour, règles 34 inchangées) ; le
   test d'outils `rues` ajoute `r92-gauche-interdite`,
   `r93-voies-de-tourne` et `r94-poche-2-1`.
+
+## Lot R6 en détail
+
+R6 se livre en deux parties :
+- **R6a** : prix au mètre et entretien au mètre (règles 36) ;
+- **R6b** : usure selon le trafic, dépôt d'entretien, chaussée usée
+  visible et plus lente (règles 37).
+
+## Ce que fait R6a : prix et entretien au mètre (règles 36)
+
+- **Prix au mètre.** `RoadSpec::cents_per_m` : selon la classe (chemin
+  3 $, rue 6 $, avenue 10 $, boulevard 14 $, autoroute 24 $), plus 2 $ par
+  voie et le profil en travers (arbres 2 $, stationnement 1 $, vélo 1,50 $,
+  bus 1 $, trottoirs larges 1,50 $, murs antibruit 8 $, ruelle −2 $). Une
+  rue à deux voies coûte 10 $ le mètre.
+- **Pont, tunnel.** `World::road_price_cents` regarde huit points le long
+  de la route : au-dessus de 4 m de hauteur voulue, ou au-dessus de
+  l'eau, le mètre coûte trois fois plus (pont) ; au-dessous de −4 m,
+  quatre fois plus (tunnel).
+- **Pose.** Chaque geste sur les routes (`road_gesture`) se paie : la
+  valeur des segments après le geste, moins celle d'avant. Démolir ou
+  déclasser ne rembourse rien ; prolonger ou couper une route ne coûte
+  que le neuf. Sans l'argent, le geste est défait et refusé
+  (`RoadError::InsufficientFunds`). L'annulation rend le prix payé.
+- **Entretien.** Le budget du mois compte 1 % du prix de chaque route
+  (`ROAD_UPKEEP_DIVISOR`), au lieu de 1,50 $ par segment.
+- **Routes de la carte.** L'autoroute des cartes, la démo et les cartes
+  de test sont posées sans payer (`SimConfig::road_prices`, commande
+  `SetRoadPrices`, comme `SetRoadConstruction`).
+- **Outil.** La bulle de pose donne le prix estimé, en rouge s'il dépasse
+  les fonds. Elle reste dans l'écran, quelle que soit sa largeur.
+- **Tests.** `roads_are_paid_by_the_metre_from_rules_36` (prix au sol et
+  en pont, entretien, annulation, refus faute d'argent, règles 35
+  inchangées).
 
 ## Points d'attention
 

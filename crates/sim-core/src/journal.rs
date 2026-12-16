@@ -232,6 +232,7 @@ pub fn encode(command: &Command) -> String {
         Command::RemovePowerLine { id } => join("remove-power-line", &[i64::from(*id)]),
         Command::Undo => "undo".to_owned(),
         Command::SetRoadConstruction { enabled } => join("road-works", &[i64::from(*enabled)]),
+        Command::SetRoadPrices { enabled } => join("road-prices", &[i64::from(*enabled)]),
         Command::SetProgression { enabled } => join("progression", &[i64::from(*enabled)]),
         Command::DevelopService { kind } => format!("develop-{}", kind.slug()),
         Command::DevelopUpgrade { upgrade } => format!("upgrade-{}", upgrade.slug()),
@@ -567,6 +568,10 @@ pub fn decode(text: &str) -> Result<Command, String> {
             need(1)?;
             Command::SetRoadConstruction { enabled: f[0] != 0 }
         }
+        "road-prices" => {
+            need(1)?;
+            Command::SetRoadPrices { enabled: f[0] != 0 }
+        }
         "progression" => {
             need(1)?;
             Command::SetProgression { enabled: f[0] != 0 }
@@ -608,6 +613,7 @@ mod tests {
             },
             Command::SetTaxes { residential_percent: 12, business_percent: 7 },
             Command::SetRoadConstruction { enabled: true },
+            Command::SetRoadPrices { enabled: false },
             Command::SetProgression { enabled: true },
             Command::DevelopService { kind: ServiceKind::NuclearPlant },
             Command::Terraform { stroke: TerrainStroke { kind: BrushKind::Slope, radius_m: 56, strength: 2, points: vec![p(1, -2), p(65_536, 9)] } },
