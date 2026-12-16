@@ -1198,6 +1198,28 @@ pub fn streets_test() -> World {
         }
     }
     world.queue(Command::BuildRoad { from: at(450.0, 60.0), to: at(450.0, last_street + 30.0), spec: RoadSpec::AVENUE });
+    // Usure (règles 37) : la rue (rangée 2) fissurée, l'avenue (rangée 9)
+    // abîmée, à l'ouest de l'avenue nord-sud.
+    world.tick();
+    let worn: Vec<(sim_core::SegmentId, u32)> = world
+        .roads()
+        .segments()
+        .filter_map(|(id, s)| {
+            let mid = s.curve.eval(Fixed::HALF);
+            let (x, z) = (mid.x.to_f32(), mid.y.to_f32());
+            let near = |row: usize| (z - streets_test_row(row)).abs() < 1.0 && x < 450.0;
+            if near(2) {
+                Some((id, 450_000))
+            } else if near(9) {
+                Some((id, 800_000))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (id, ppm) in worn {
+        world.set_road_wear(id, ppm);
+    }
     world
 }
 

@@ -545,6 +545,35 @@ R6 se livre en deux parties :
   en pont, entretien, annulation, refus faute d'argent, règles 35
   inchangées).
 
+## Ce que fait R6b : usure et dépôts d'entretien (règles 37)
+
+- **Usure.** Le réseau garde l'usure de chaque segment, en millionièmes
+  (`RoadNetwork::wear_ppm`). Toutes les 600 ticks (`wear::RoadWear`),
+  chaque segment vieillit de 0,04 % par jour et s'use de 0,6 % par jour à
+  pleine charge de trafic : une rue chargée est hors d'usage en un peu
+  plus de cinq mois, une rue vide en sept ans.
+- **Effets.** À partir de mi-usure, la chaussée ralentit les voitures et
+  les bus, jusqu'à 30 % hors d'usage (`traffic::car_kph`) : les
+  itinéraires l'évitent. La fiche d'une route donne son état et ce qu'il
+  coûte en vitesse.
+- **Coupes et remplacements.** Une route coupée par une autre garde son
+  usure dans ses morceaux ; une route neuve, ou remplacée par un autre
+  type, est à neuf.
+- **Dépôts.** Le dépôt d'entretien des routes (service existant) répare,
+  par la route jusqu'à 3 km, les segments usés à plus de 25 %, les plus
+  usés d'abord, dans la limite de 2 km de chaussée par jour (il garde
+  jusqu'à 4 km d'avance pour un long tronçon). Sans électricité, il ne
+  sort pas. Il coûte 2 500 $ par mois.
+- **Rendu.** Fissures à partir de 35 % d'usure, rapiéçages et fissures
+  plus serrées à partir de 65 %, tirés par segment (la même route se
+  dessine toujours pareil). La voirie se redessine quand un stade change
+  (`wear_key` dans la signature).
+- **Tests.** `roads_wear_with_age_and_traffic` et
+  `depots_repair_the_most_worn_roads_in_range` (module `wear`),
+  `roads_wear_from_rules_37_and_cut_pieces_keep_their_wear` (monde) ; la
+  carte « rues » use la rue (rangée 2) et l'avenue (rangée 9) pour les
+  captures `r03` et `r10`.
+
 ## Points d'attention
 
 - **Déterminisme.** Accroches et guides sont dans l'interface. La
