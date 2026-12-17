@@ -61,7 +61,7 @@ S5 leur ajoute seulement des clôtures et des annexes procédurales.
 | S1 | Générateur (`civic.rs`) et halls civiques : mairie, aide sociale, banque, poste (fait) | La carte « services » : les quatre dans deux quartiers |
 | S2 | Écoles : ailes, cour, préau, terrain ; campus universitaire (fait) | Les quatre écoles, de près et de loin |
 | S3 | Soins et secours (fait) | Hôpital, casernes, police, prison |
-| S4 | Dépôts et halles | Les onze dépôts et halles |
+| S4 | Dépôts et halles (fait) | Les onze dépôts et halles |
 | S5 | Annexes et clôtures autour des ouvrages gardés au catalogue | Centrales et stations, de près |
 
 ## Points d'attention
@@ -144,3 +144,28 @@ S5 leur ajoute seulement des clôtures et des annexes procédurales.
   orange, sirène sur le toit, parking derrière.
 - Hôpital, hôtel de police, prison, base d'hélicoptères et abri ont un toit
   plat dans tous les quartiers ; les autres prennent le toit du quartier.
+
+## Ce que fait S4
+
+- `Program::Depot` : dépôts de bus, de taxis et de trams, entretien des
+  routes et des parcs, tri postal, recyclage, parking à niveaux, parking
+  automatique, gare routière, station de métro.
+- Bureaux en tête sur rue (peau et toit du quartier, marquise de la
+  couleur du service), halle à droite jusqu'au fond. Halle de brique
+  industrielle à sheds vitrés dans le quartier de brique, enduite à deux
+  pans dans la pierre et l'enduit, bardée à toit plat dans le moderne.
+- Dépôt de bus : baies ouvertes, deux bus qui sortent, remisage peint
+  derrière les bureaux. Dépôt de trams : halle à voûte, voies au sol
+  jusqu'à la rue, rames à moitié sorties.
+- Gare routière : quais surélevés sous un grand abri, cars à quai.
+  Dépôt de taxis : carport et deux rangées de taxis.
+- Entretien des routes : portes orange, camion, dôme à sel. Entretien des
+  parcs : portes vertes, camion, serre.
+- Tri postal : longue façade de quais jaunes et camions à quai.
+  Recyclage : halle ouverte, cases à matériaux et leurs tas colorés.
+- Parking à niveaux : dalles en bandeau sur un cœur sombre, cage
+  d'escalier vitrée, voitures sur le toit. Parking automatique : tour
+  bardée à fente vitrée.
+- Station de métro : parvis pavé, édicule vitré, escalier à ciel ouvert et
+  son garde-corps, totem.
+- Les véhicules garés sont de simples volumes, dessinés de près seulement.
