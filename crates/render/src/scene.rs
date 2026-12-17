@@ -1122,40 +1122,44 @@ pub fn civic_parade() -> World {
     let config = SimConfig { road_construction: false, road_prices: false, budget, ..SimConfig::default() };
     let mut world = World::new(config, 7, Terrain::at_altitude(TILES, TILES, 500));
     let at = |x: i32, y: i32| Point::new(Fixed::from_int(x), Fixed::from_int(y));
-    let kinds: Vec<sim_core::ServiceKind> = sim_core::ServiceKind::ALL.iter().copied().filter(|k| crate::civic::Program::of(*k).is_some()).collect();
     let (left, right) = (60, TILES as i32 * 8 - 60);
-    let mut streets: Vec<(i32, i32)> = Vec::new();
-    for district in District::ALL {
-        // Première rue (tous les 96 m) dont une longueur suffisante, côté
-        // nord, tombe dans ce quartier.
+    // (rue, début, genres) : une rangée par quartier et par famille.
+    let mut rows: Vec<(i32, i32, Vec<sim_core::ServiceKind>)> = Vec::new();
+    for program in [crate::civic::Program::Hall, crate::civic::Program::School] {
+        let kinds: Vec<sim_core::ServiceKind> = sim_core::ServiceKind::ALL.iter().copied().filter(|k| crate::civic::Program::of(*k) == Some(program)).collect();
         let need: i32 = kinds.iter().map(|k| k.cells().0 * 8 + 8).sum();
-        'search: for street in (120..TILES as i32 * 8 - 120).step_by(96) {
-            if streets.iter().any(|(s, _)| (s - street).abs() < 90) {
-                continue;
-            }
-            let mut x = left;
-            while x + need < right {
-                let mut cursor = x;
-                let fits = kinds.iter().all(|k| {
-                    let (w, d) = (k.cells().0 * 8, k.cells().1 * 8);
-                    let centre = [(cursor + w / 2) as f32, (street - 6 - d / 2) as f32];
-                    cursor += w + 8;
-                    District::at(centre).0 == district
-                });
-                if fits {
-                    streets.push((street, x));
-                    break 'search;
+        for district in District::ALL {
+            // Première rue libre dont la rangée, côté nord, tombe toute dans
+            // ce quartier.
+            'search: for street in (130..TILES as i32 * 8 - 40).step_by(104) {
+                if rows.iter().any(|(s, ..)| (s - street).abs() < 100) {
+                    continue;
                 }
-                x += 16;
+                let mut x = left;
+                while x + need < right {
+                    let mut cursor = x;
+                    let fits = kinds.iter().all(|k| {
+                        let (w, d) = (k.cells().0 * 8, k.cells().1 * 8);
+                        let centre = [(cursor + w / 2) as f32, (street - 6 - d / 2) as f32];
+                        cursor += w + 8;
+                        District::at(centre).0 == district
+                    });
+                    if fits {
+                        rows.push((street, x, kinds.clone()));
+                        break 'search;
+                    }
+                    x += 16;
+                }
             }
         }
     }
-    for (street, x0) in streets {
-        world.queue(Command::BuildRoad { from: at(x0 - 30, street), to: at(x0 + 400, street), spec: RoadSpec::TWO_WAY });
+    for (street, x0, kinds) in rows {
+        let need: i32 = kinds.iter().map(|k| k.cells().0 * 8 + 8).sum();
+        world.queue(Command::BuildRoad { from: at(x0 - 30, street), to: at(x0 + need + 30, street), spec: RoadSpec::TWO_WAY });
         let mut x = x0;
         for kind in &kinds {
-            let width = kind.cells().0 * 8;
-            world.queue(Command::BuildService { kind: *kind, at: at(x + width / 2, street - 20) });
+            let (width, depth) = (kind.cells().0 * 8, kind.cells().1 * 8);
+            world.queue(Command::BuildService { kind: *kind, at: at(x + width / 2, street - 6 - depth / 2) });
             x += width + 8;
         }
     }
