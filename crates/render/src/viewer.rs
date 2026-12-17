@@ -3899,8 +3899,19 @@ impl Tour {
                 let yaw = lot.front[0].atan2(lot.front[1]) + 0.5;
                 let reach = lot.half_width + lot.back;
                 views.push((s.kind.slug().to_owned(), Vec3::new(x, nature::ground_altitude_m(world, x, z) + 4.0, z), yaw, 0.42, reach * 1.7 + 18.0));
+                // Carte civique : aussi de dos (cours, préaux, terrains).
+                if std::env::var("CITYMAYOR_SERVICES").as_deref() == Ok("civic") {
+                    let back = yaw + std::f32::consts::PI - 1.0;
+                    views.push((
+                        format!("{}-dos", s.kind.slug()),
+                        Vec3::new(x, nature::ground_altitude_m(world, x, z) + 4.0, z),
+                        back,
+                        0.6,
+                        reach * 1.6 + 14.0,
+                    ));
+                }
             }
-            views.retain(|v| sim_core::ServiceKind::from_slug(&v.0).is_some());
+            views.retain(|v| sim_core::ServiceKind::from_slug(v.0.trim_end_matches("-dos")).is_some());
         }
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {

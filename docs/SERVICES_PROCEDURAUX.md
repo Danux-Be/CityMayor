@@ -58,8 +58,8 @@ S5 leur ajoute seulement des clôtures et des annexes procédurales.
 
 | Lot | Contenu | On valide sur |
 |---|---|---|
-| S1 | Générateur (`civic.rs`) et halls civiques : mairie, aide sociale, banque, poste | La carte « services » : les quatre dans deux quartiers |
-| S2 | Écoles : ailes, cour, préau, terrain ; campus universitaire | Les quatre écoles, de près et de loin |
+| S1 | Générateur (`civic.rs`) et halls civiques : mairie, aide sociale, banque, poste (fait) | La carte « services » : les quatre dans deux quartiers |
+| S2 | Écoles : ailes, cour, préau, terrain ; campus universitaire (fait) | Les quatre écoles, de près et de loin |
 | S3 | Soins et secours | Hôpital, casernes, police, prison |
 | S4 | Dépôts et halles | Les onze dépôts et halles |
 | S5 | Annexes et clôtures autour des ouvrages gardés au catalogue | Centrales et stations, de près |
@@ -98,3 +98,22 @@ S5 leur ajoute seulement des clôtures et des annexes procédurales.
   (`tools/ui/make_thumbnails.sh`).
 - Test : `halls_fit_their_parcel_and_budget_in_every_district` (budgets de
   près et de loin, rien hors de la parcelle, quatre quartiers vus).
+
+## Ce que fait S2
+
+- `Program::School` : école, lycée, collège, université.
+- École : corps sur rue de deux niveaux, ailes en U d'un niveau autour
+  d'une cour goudronnée, terrain de basket peint et ses paniers, préau sur
+  poteaux contre le corps sur rue, marquise bleue.
+- Lycée et collège : le corps sur rue prend les trois cinquièmes de la
+  façade, une aile et un gymnase (soubassement de brique ou bardage,
+  bandeau vitré) entourent la cour, et le terrain de sport court sur toute
+  la profondeur à côté, avec sa piste, ses lignes et ses buts. Marquises
+  verte et rouge.
+- Université : corps sur rue à perron et portique (quartiers anciens),
+  deux pavillons latéraux détachés, bibliothèque au fond sous le toit du
+  quartier, avec un beffroi à horloges ; pelouse au milieu, allées en
+  croix, arbres aux coins.
+- Les arbres évitent désormais la cour, le terrain et les bâtiments.
+- Carte `CITYMAYOR_SERVICES=civic` : une rangée par quartier et par
+  famille, et une vue de dos de chaque bâtiment.
