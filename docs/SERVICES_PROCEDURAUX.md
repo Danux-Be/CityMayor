@@ -60,7 +60,7 @@ S5 leur ajoute seulement des clôtures et des annexes procédurales.
 |---|---|---|
 | S1 | Générateur (`civic.rs`) et halls civiques : mairie, aide sociale, banque, poste (fait) | La carte « services » : les quatre dans deux quartiers |
 | S2 | Écoles : ailes, cour, préau, terrain ; campus universitaire (fait) | Les quatre écoles, de près et de loin |
-| S3 | Soins et secours | Hôpital, casernes, police, prison |
+| S3 | Soins et secours (fait) | Hôpital, casernes, police, prison |
 | S4 | Dépôts et halles | Les onze dépôts et halles |
 | S5 | Annexes et clôtures autour des ouvrages gardés au catalogue | Centrales et stations, de près |
 
@@ -117,3 +117,30 @@ S5 leur ajoute seulement des clôtures et des annexes procédurales.
 - Les arbres évitent désormais la cour, le terrain et les bâtiments.
 - Carte `CITYMAYOR_SERVICES=civic` : une rangée par quartier et par
   famille, et une vue de dos de chaque bâtiment.
+
+## Ce que fait S3
+
+- `Program::Care` (cabinet médical, hôpital) et `Program::Rescue`
+  (casernes, base d'hélicoptères, commissariat, hôtel de police, prison,
+  abri d'urgence).
+- Cabinet médical : corps sur rue à marquise verte et croix, parking
+  derrière.
+- Hôpital : socle de deux niveaux sur toute la façade, barre haute de six
+  à huit niveaux au fond du socle, croix en façade et hélistation sur son
+  toit ; aile de soins et parking derrière ; auvent rouge des urgences au
+  bout de la façade, relié à la rue par une allée goudronnée.
+- Casernes : remise à grandes portes rouges et linteau sombre à gauche,
+  bureaux à droite, aire bétonnée devant les portes, tour de séchage des
+  tuyaux derrière les bureaux, cour de service au fond.
+- Base d'hélicoptères : bureaux sur rue, hangar à deux portes au fond, deux
+  hélistations sur une aire bétonnée.
+- Commissariat et hôtel de police : bandeau bleu au-dessus du
+  rez-de-chaussée, marquise bleue, antenne sur le toit, parking derrière ;
+  l'hôtel de police a un perron et un portique dans les quartiers anciens,
+  des ailes en U et son parking dans la cour.
+- Prison : bâtiment d'accueil sur rue, enceinte de six mètres et miradors
+  vitrés aux coins, bâtiments de cellules en T et deux cours de promenade.
+- Abri d'urgence : bureaux à toit plat, halle de stockage aux portes
+  orange, sirène sur le toit, parking derrière.
+- Hôpital, hôtel de police, prison, base d'hélicoptères et abri ont un toit
+  plat dans tous les quartiers ; les autres prennent le toit du quartier.

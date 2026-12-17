@@ -14,6 +14,12 @@
 //! lycée et le collège ; campus de quatre corps autour d'une pelouse pour
 //! l'université.
 //!
+//! Lot S3 : soins et secours. Hôpital à socle et barre haute, hélistation
+//! sur le toit, auvent des urgences ; casernes à remise aux portes rouges et
+//! tour de séchage ; base d'hélicoptères (hangar et aires) ; commissariats
+//! à bandeau bleu et parking ; prison dans son enceinte à miradors ; abri
+//! d'urgence et sa sirène.
+//!
 //! # Déterminisme
 //! Tout se tire du genre et de la parcelle (son centre) : rien à
 //! sauvegarder, et le fantôme montre le bâtiment qui sera posé.
@@ -33,6 +39,9 @@ const PAVING: (Layer, [f32; 3]) = (Layer::Sidewalk, [0.93, 0.92, 0.89]);
 const YARD: (Layer, [f32; 3]) = (Layer::Concrete, [0.82, 0.82, 0.8]);
 
 /// Cases de la planche des pictogrammes de services (`ServiceSigns`).
+const SHIELD: u32 = 0;
+const FLAME: u32 = 1;
+const CROSS: u32 = 2;
 const CAP: u32 = 3;
 const MAIL: u32 = 4;
 const TEMPLE: u32 = 11;
@@ -45,6 +54,10 @@ pub enum Program {
     Hall,
     /// École, lycée, collège, université.
     School,
+    /// Cabinet médical, hôpital.
+    Care,
+    /// Casernes, base d'hélicoptères, police, prison, abri d'urgence.
+    Rescue,
 }
 
 impl Program {
@@ -54,6 +67,14 @@ impl Program {
         match kind {
             ServiceKind::CityHall | ServiceKind::WelfareOffice | ServiceKind::CentralBank | ServiceKind::PostOffice => Some(Self::Hall),
             ServiceKind::ElementarySchool | ServiceKind::HighSchool | ServiceKind::College | ServiceKind::University => Some(Self::School),
+            ServiceKind::MedicalClinic | ServiceKind::Hospital => Some(Self::Care),
+            ServiceKind::FireHouse
+            | ServiceKind::FireStation
+            | ServiceKind::FireHelicopterDepot
+            | ServiceKind::PoliceStation
+            | ServiceKind::PoliceHeadquarters
+            | ServiceKind::Prison
+            | ServiceKind::EmergencyShelter => Some(Self::Rescue),
             _ => None,
         }
     }
@@ -84,6 +105,50 @@ struct Grounds {
     gym: Option<(Footprint, f32)>,
     /// Pelouse du campus, traversée d'allées.
     quad: Option<Footprint>,
+}
+
+/// Remise ou hangar : grandes portes sur sa face avant (`f1`).
+#[derive(Clone, Copy, Debug)]
+struct Garage {
+    fp: Footprint,
+    height: f32,
+    doors: u32,
+    tint: [f32; 3],
+    cladding: Skin,
+}
+
+/// Hélistation : centre, rayon ; sur un toit, la hauteur de sa dalle
+/// au-dessus du plancher.
+#[derive(Clone, Copy, Debug)]
+struct Pad {
+    at: [f32; 2],
+    radius: f32,
+    roof: Option<f32>,
+}
+
+/// Soins et secours (repère de la parcelle).
+#[derive(Clone, Debug, Default)]
+struct Rescue {
+    /// Barre haute de l'hôpital, au fond du socle, et sa hauteur.
+    slab: Option<(Footprint, f32)>,
+    pads: Vec<Pad>,
+    garage: Option<Garage>,
+    /// Tour de séchage des tuyaux et sa hauteur.
+    hose: Option<(Footprint, f32)>,
+    /// Aires bétonnées : devant les portes, autour des hélistations.
+    aprons: Vec<Footprint>,
+    /// Parking aux places peintes.
+    parking: Option<Footprint>,
+    /// Enceinte de la prison et hauteur du mur ; miradors aux coins.
+    enclosure: Option<(Footprint, f32)>,
+    /// Cours de promenade goudronnées.
+    yards: Vec<Footprint>,
+    /// Bandeau de couleur au-dessus du rez-de-chaussée.
+    stripe: Option<[f32; 3]>,
+    /// Auvent des urgences ; une allée goudronnée le relie à la rue.
+    emergency: Option<Footprint>,
+    /// Mât sur le toit (antenne, sirène) : position et hauteur.
+    mast: Option<([f32; 2], f32)>,
 }
 
 /// Un bâtiment civique entièrement décrit.
@@ -119,6 +184,7 @@ pub struct Civic {
     grounds: Grounds,
     /// Axe de l'entrée (droite, m).
     axis: f32,
+    rescue: Rescue,
 }
 
 impl Civic {
@@ -137,7 +203,18 @@ impl Civic {
         let mut dice = Dice(seed);
         let (district, _) = District::at(lot.center);
         let classic = district != District::Modern;
-        let grand = matches!(kind, ServiceKind::CityHall | ServiceKind::CentralBank | ServiceKind::University);
+        let grand = matches!(kind, ServiceKind::CityHall | ServiceKind::CentralBank | ServiceKind::University | ServiceKind::PoliceHeadquarters);
+        let aid = matches!(program, Program::Care | Program::Rescue);
+        // Grands volumes à toit plat, quel que soit le quartier.
+        let flat = matches!(
+            kind,
+            ServiceKind::Hospital | ServiceKind::PoliceHeadquarters | ServiceKind::Prison | ServiceKind::FireHelicopterDepot | ServiceKind::EmergencyShelter
+        );
+        let doors = match kind {
+            ServiceKind::FireHouse => 2,
+            ServiceKind::FireStation => 4,
+            _ => 0,
+        };
         // Peau : celle du quartier, avec un avant-corps de pierre ou de verre.
         let (facade, blind, accent) = match district {
             District::Brick => {
@@ -158,7 +235,7 @@ impl Civic {
                 (facade, (Layer::Concrete, [0.9, 0.9, 0.88]), (Layer::CurtainWall, [0.85, 0.87, 0.9]))
             }
         };
-        let roof = classic.then(|| {
+        let roof = (classic && !flat).then(|| {
             let (layer, tint) = district.roofing(seed);
             let tint = if layer == Layer::Slate { [0.5, 0.54, 0.62] } else { tint };
             ((layer, tint), dice.range(0.42, 0.58))
@@ -168,12 +245,19 @@ impl Civic {
             ServiceKind::WelfareOffice => 2 + u32::from(dice.chance(0.5)),
             ServiceKind::HighSchool | ServiceKind::College => 3,
             ServiceKind::University => 3 + u32::from(dice.chance(0.4)),
+            ServiceKind::PoliceStation => 2 + u32::from(dice.chance(0.5)),
+            ServiceKind::PoliceHeadquarters => 4,
             _ => 2,
         };
         let height = floors as f32 * FLOOR_M;
         let raise = if classic && grand { 1.2 } else { 0.0 };
         let (hw, depth) = (lot.half_width, lot.depth());
-        let setback = if grand {
+        let setback = if doors > 0 {
+            // Les camions sortent sur une aire devant les portes.
+            (depth * 0.25).clamp(8.0, 12.0)
+        } else if kind == ServiceKind::Hospital {
+            (depth * 0.16).clamp(7.0, 10.0)
+        } else if grand {
             (depth * 0.22).clamp(5.0, 10.0)
         } else if school {
             (depth * 0.15).clamp(5.0, 8.0)
@@ -182,12 +266,32 @@ impl Civic {
         };
         let margin = (hw * 0.14).clamp(2.5, 6.0);
         let front = lot.ahead - setback;
-        let body_depth = if school { (depth * 0.25).clamp(10.0, 14.0) } else { ((depth - setback) * 0.55).clamp(10.0, 18.0) };
+        let body_depth = match kind {
+            _ if school => (depth * 0.25).clamp(10.0, 14.0),
+            ServiceKind::Hospital => (depth * 0.4).clamp(16.0, 24.0),
+            ServiceKind::Prison | ServiceKind::FireHouse => 12.0,
+            ServiceKind::FireStation => 14.0,
+            ServiceKind::FireHelicopterDepot => 10.0,
+            _ => ((depth - setback) * 0.55).clamp(10.0, 18.0),
+        };
         let mut body = Footprint { r0: -hw + margin, r1: hw - margin, f0: front - body_depth, f1: front };
         // Lycée, collège : le terrain de sport prend la droite de la parcelle.
         let sporty = matches!(kind, ServiceKind::HighSchool | ServiceKind::College);
         if sporty {
             body.r1 = body.r0 + body.width() * 0.62;
+        }
+        // Casernes : la remise à gauche, les bureaux à droite.
+        let mut rescue = Rescue::default();
+        if doors > 0 {
+            let fp = Footprint { r0: body.r0, r1: body.r0 + doors as f32 * 4.4 + 1.0, f0: front - body_depth - 4.0, f1: front };
+            body.r0 = fp.r1;
+            rescue.garage = Some(Garage { fp, height: 6.4, doors, tint: [0.8, 0.14, 0.12], cladding: blind });
+        }
+        match kind {
+            ServiceKind::FireHelicopterDepot => body.r1 = body.r0 + body.width() * 0.45,
+            ServiceKind::EmergencyShelter => body.r1 = body.r0 + body.width() * 0.5,
+            ServiceKind::Prison => (body.r0, body.r1) = (-hw * 0.3, hw * 0.3),
+            _ => {}
         }
         let axis = (body.r0 + body.r1) * 0.5;
         // Avant-corps : un nombre entier de travées de sa façade.
@@ -203,6 +307,11 @@ impl Civic {
             columns: ((width - 1.2) / 2.6).round().max(4.0) as u32,
         });
         let canopy = match kind {
+            ServiceKind::MedicalClinic => Some([0.18, 0.6, 0.55]),
+            ServiceKind::Hospital => Some([0.92, 0.93, 0.95]),
+            ServiceKind::FireHouse | ServiceKind::FireStation | ServiceKind::FireHelicopterDepot => Some([0.8, 0.16, 0.14]),
+            ServiceKind::PoliceStation => Some([0.16, 0.24, 0.52]),
+            ServiceKind::EmergencyShelter => Some([0.95, 0.55, 0.15]),
             ServiceKind::PostOffice => Some([0.95, 0.74, 0.12]),
             ServiceKind::WelfareOffice => Some([0.92, 0.5, 0.2]),
             ServiceKind::ElementarySchool => Some([0.25, 0.58, 0.86]),
@@ -253,6 +362,8 @@ impl Civic {
             if sporty {
                 grounds.field = Some(Footprint { r0: body.r1 + 4.0, r1: hw - 2.5, f0: -lot.back + 2.5, f1: lot.ahead - 3.0 });
             }
+        } else if aid {
+            Self::aid_layout(kind, lot, &body, height, classic, &mut dice, &mut wings, &mut rescue);
         } else if grand && body.f0 - rear > 8.0 {
             let wing_height = height - FLOOR_M;
             let w = (body.width() * 0.2).clamp(7.0, 11.0);
@@ -275,11 +386,16 @@ impl Civic {
             ServiceKind::CityHall | ServiceKind::University => 3,
             ServiceKind::ElementarySchool | ServiceKind::HighSchool | ServiceKind::College => 1,
             ServiceKind::CentralBank | ServiceKind::WelfareOffice => 1,
+            ServiceKind::PoliceStation | ServiceKind::Prison | ServiceKind::FireStation => 1,
+            ServiceKind::PoliceHeadquarters => 2,
             _ => 0,
         };
         let icon = match kind {
             ServiceKind::PostOffice => MAIL,
-            ServiceKind::WelfareOffice => SHELTER,
+            ServiceKind::WelfareOffice | ServiceKind::EmergencyShelter => SHELTER,
+            ServiceKind::MedicalClinic | ServiceKind::Hospital => CROSS,
+            ServiceKind::FireHouse | ServiceKind::FireStation | ServiceKind::FireHelicopterDepot => FLAME,
+            ServiceKind::PoliceStation | ServiceKind::PoliceHeadquarters | ServiceKind::Prison => SHIELD,
             _ if school => CAP,
             _ => TEMPLE,
         };
@@ -300,12 +416,117 @@ impl Civic {
             canopy,
             wings,
             tower,
-            yard: kind == ServiceKind::PostOffice,
+            yard: kind == ServiceKind::PostOffice || (aid && !matches!(kind, ServiceKind::MedicalClinic | ServiceKind::Hospital)),
             flags,
             icon,
             grounds,
             axis,
+            rescue,
         })
+    }
+
+    /// Soins et secours : ce qui s'ajoute au corps sur rue.
+    #[allow(clippy::too_many_arguments)]
+    fn aid_layout(
+        kind: ServiceKind,
+        lot: &Lot,
+        body: &Footprint,
+        height: f32,
+        classic: bool,
+        dice: &mut Dice,
+        wings: &mut Vec<(Footprint, f32)>,
+        rescue: &mut Rescue,
+    ) {
+        let hw = lot.half_width;
+        let rear = -lot.back + 3.0;
+        // Parking derrière, s'il y a la place d'une rangée.
+        let parking = |r0: f32, r1: f32| {
+            let fp = Footprint { r0, r1, f0: -lot.back + 2.0, f1: body.f0 - 2.0 };
+            (fp.depth() >= 5.5 && fp.width() >= 8.0).then_some(fp)
+        };
+        match kind {
+            ServiceKind::Hospital => {
+                // Barre haute au fond du socle, hélistation sur son toit.
+                let slab = Footprint { r0: -hw * 0.5, r1: hw * 0.5, f0: body.f0, f1: body.f0 + (body.depth() * 0.6).min(14.0) };
+                let top = FLOOR_M * (6.0 + dice.range(0.0, 2.99).floor());
+                rescue.slab = Some((slab, top));
+                rescue.pads.push(Pad { at: [0.0, (slab.f0 + slab.f1) * 0.5], radius: (slab.depth() * 0.42).min(5.5), roof: Some(top) });
+                // Aile de soins derrière, parking à côté.
+                if body.f0 - rear > 10.0 {
+                    wings.push((Footprint { r0: hw * 0.15, r1: body.r1, f0: rear, f1: body.f0 + 0.5 }, height + FLOOR_M));
+                }
+                rescue.parking = parking(body.r0, hw * 0.15 - 3.0);
+                // Urgences : auvent au bout de la façade.
+                let depth = (lot.ahead - body.f1 - 1.0).min(6.0);
+                rescue.emergency = Some(Footprint { r0: body.r1 - 11.0, r1: body.r1 - 1.0, f0: body.f1, f1: body.f1 + depth });
+            }
+            ServiceKind::EmergencyShelter => {
+                // Halle de stockage à côté des bureaux, sirène sur le toit.
+                let fp = Footprint { r0: body.r1 + 1.5, r1: hw - 2.5, f0: body.f0 + 1.0, f1: body.f1 - 2.0 };
+                rescue.garage = Some(Garage { fp, height: 6.5, doors: 2, tint: [0.95, 0.55, 0.15], cladding: (Layer::Sandwich, [0.88, 0.89, 0.9]) });
+                rescue.aprons.push(Footprint { r0: fp.r0, r1: fp.r1, f0: fp.f1, f1: lot.ahead });
+                rescue.parking = parking(-hw + 2.0, hw - 2.0);
+                rescue.mast = Some(([body.r0 + 2.5, body.f0 + 2.5], 5.0));
+            }
+            ServiceKind::MedicalClinic | ServiceKind::PoliceStation => {
+                rescue.parking = parking(-hw + 2.0, hw - 2.0);
+                if kind == ServiceKind::PoliceStation {
+                    rescue.stripe = Some([0.16, 0.24, 0.52]);
+                    rescue.mast = Some(([body.r1 - 2.0, body.f0 + 2.0], 7.0));
+                }
+            }
+            ServiceKind::PoliceHeadquarters => {
+                // Ailes en U, parking dans la cour.
+                let w = (body.width() * 0.2).clamp(7.0, 11.0);
+                if body.f0 - rear > 8.0 {
+                    let wing = height - FLOOR_M;
+                    wings.push((Footprint { r0: body.r0, r1: body.r0 + w, f0: rear, f1: body.f0 + 0.5 }, wing));
+                    wings.push((Footprint { r0: body.r1 - w, r1: body.r1, f0: rear, f1: body.f0 + 0.5 }, wing));
+                }
+                rescue.parking = parking(body.r0 + w + 2.0, body.r1 - w - 2.0);
+                rescue.stripe = Some([0.16, 0.24, 0.52]);
+                rescue.mast = Some(([body.r1 - 3.0, (body.f0 + body.f1) * 0.5], 12.0));
+            }
+            ServiceKind::FireHouse | ServiceKind::FireStation => {
+                let Some(garage) = rescue.garage else { return };
+                // Aire devant les portes, tour de séchage derrière les bureaux.
+                rescue.aprons.push(Footprint { r0: garage.fp.r0, r1: garage.fp.r1, f0: garage.fp.f1, f1: lot.ahead });
+                let side = if kind == ServiceKind::FireHouse { 3.6 } else { 4.2 };
+                let fp = Footprint { r0: body.r1 - side, r1: body.r1, f0: body.f0 - side, f1: body.f0 };
+                if fp.f0 > -lot.back + 1.5 {
+                    rescue.hose = Some((fp, height + dice.range(7.0, 10.0)));
+                }
+            }
+            ServiceKind::FireHelicopterDepot => {
+                // Hangar au fond à gauche, deux aires à droite.
+                let fp = Footprint { r0: body.r0, r1: 2.0, f0: rear, f1: (rear + 18.0).min(body.f0 - 8.0) };
+                rescue.garage = Some(Garage { fp, height: 9.0, doors: 2, tint: [0.8, 0.14, 0.12], cladding: (Layer::Sandwich, [0.88, 0.89, 0.9]) });
+                rescue.aprons.push(Footprint { r0: fp.r0, r1: fp.r1, f0: fp.f1, f1: body.f0 - 1.0 });
+                let zone = Footprint { r0: 3.0, r1: hw - 2.0, f0: -lot.back + 2.0, f1: lot.ahead - 3.0 };
+                rescue.aprons.push(zone);
+                let radius = (zone.width() * 0.42).min(7.0);
+                let r = (zone.r0 + zone.r1) * 0.5;
+                for f in [zone.f1 - radius - 1.0, zone.f0 + radius + 1.0] {
+                    rescue.pads.push(Pad { at: [r, f], radius, roof: None });
+                }
+            }
+            ServiceKind::Prison => {
+                // Enceinte derrière le bâtiment d'accueil ; bâtiments de
+                // cellules en T, cours de promenade de part et d'autre.
+                let wall = Footprint { r0: -hw + 3.0, r1: hw - 3.0, f0: -lot.back + 3.0, f1: body.f0 };
+                rescue.enclosure = Some((wall, 6.0));
+                let inner = grow(&wall, -6.0);
+                let cells = FLOOR_M * if classic { 3.0 } else { 4.0 };
+                let bar = Footprint { r0: inner.r0 + 4.0, r1: inner.r1 - 4.0, f0: inner.f0, f1: inner.f0 + 12.0 };
+                let stem = Footprint { r0: -6.0, r1: 6.0, f0: bar.f1 - 0.5, f1: (bar.f1 + 18.0).min(inner.f1 - 4.0) };
+                wings.push((bar, cells));
+                wings.push((stem, cells));
+                for (r0, r1) in [(inner.r0, stem.r0 - 4.0), (stem.r1 + 4.0, inner.r1)] {
+                    rescue.yards.push(Footprint { r0, r1, f0: bar.f1 + 4.0, f1: inner.f1 });
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Arbres plantés sur la parcelle : droite et avant depuis le bord de la
@@ -340,10 +561,14 @@ impl Civic {
         }
         // Rien sur la cour, le terrain, ni dans un bâtiment.
         let g = &self.grounds;
+        let a = &self.rescue;
+        let emergency = a.emergency.map(|e| Footprint { f1: lot.ahead, ..e });
         let taken: Vec<Footprint> = [Some(self.body), Some(self.centre), g.playground, g.field, g.gym.map(|x| x.0), g.porch]
             .into_iter()
+            .chain([a.garage.map(|x| x.fp), a.slab.map(|x| x.0), a.hose.map(|x| x.0), a.parking, a.enclosure.map(|x| x.0), emergency])
             .flatten()
             .chain(self.wings.iter().map(|w| w.0))
+            .chain(a.aprons.iter().copied())
             .map(|fp| grow(&fp, 1.5))
             .collect();
         spots
@@ -405,9 +630,10 @@ impl Civic {
             self.portico(mesh, lot, &p, floor, level, near);
         }
         if let Some((fp, h)) = self.tower {
-            self.tower(mesh, lot, &fp, (eave, level + h), level, near);
+            self.tower(mesh, lot, &fp, (eave, level + h), level, near, true);
         }
         self.school_buildings(world, mesh, lot, floor, near);
+        self.aid_buildings(world, mesh, lot, floor, level, near);
         if !near {
             return;
         }
@@ -437,7 +663,7 @@ impl Civic {
         // Bancs et jardinières sur le parvis.
         let kit = Kit::get();
         let spare = lot.ahead - landing - self.raise / 0.4 * 0.45;
-        if spare > 3.5 {
+        if spare > 3.5 && self.rescue.garage.is_none() && self.rescue.emergency.is_none() && (x.abs() + 8.0) < lot.half_width {
             let f = landing + self.raise / 0.4 * 0.45 + spare * 0.45;
             for s in [-1.0f32, 1.0] {
                 place(mesh, lot, kit.part("sol.bac"), &Spot::ground([x + s * 5.5, f], [0.0, 1.0], floor - 0.3), None);
@@ -464,6 +690,7 @@ impl Civic {
         }
         patch(world, mesh, lot, Footprint { r0: -hw, r1: hw, f0: -lot.back, f1: front }, back, 0.09);
         self.school_grounds(world, mesh, lot);
+        self.aid_grounds(world, mesh, lot);
     }
 
     /// Murs d'un bloc ; `gap` : morceau de la façade avant caché par
@@ -533,7 +760,8 @@ impl Civic {
     }
 
     /// Beffroi : fût, horloges, toit en pavillon (ou plat, moderne).
-    fn tower(&self, mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, (y0, y1): (f32, f32), base: f32, near: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn tower(&self, mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, (y0, y1): (f32, f32), base: f32, near: bool, clocks: bool) {
         let stone = self.blind_of_accent();
         self.block(mesh, lot, fp, (y0, y1), base, stone, None, false);
         let cap = grow(fp, 0.3);
@@ -542,7 +770,7 @@ impl Civic {
             Some(((layer, tint), _)) => pitched_roof(mesh, lot, &grow(fp, 0.1), y1 + 0.5, 1.05, true, layer, tint, stone.0, stone.1, base),
             None => flat_roof(mesh, lot, fp, y1 + 0.5, None),
         }
-        if !near {
+        if !near || !clocks {
             return;
         }
         // Une horloge par face, sous la corniche.
@@ -643,6 +871,158 @@ impl Civic {
         }
     }
 
+    /// Aires, parking, allée des urgences, hélistations au sol, cours de
+    /// promenade.
+    fn aid_grounds(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
+        let a = &self.rescue;
+        let near = !lot.far;
+        for fp in &a.aprons {
+            patch(world, mesh, lot, *fp, (Layer::Concrete, [0.78, 0.78, 0.76]), 0.12);
+        }
+        if let Some(fp) = a.parking {
+            patch(world, mesh, lot, fp, (Layer::Asphalt, [0.74, 0.74, 0.76]), 0.12);
+            if near {
+                stalls(world, mesh, lot, &fp);
+            }
+        }
+        if let Some(e) = a.emergency {
+            patch(world, mesh, lot, Footprint { r0: e.r0, r1: e.r1, f0: e.f0, f1: lot.ahead }, (Layer::Asphalt, [0.74, 0.74, 0.76]), 0.12);
+        }
+        for y in &a.yards {
+            patch(world, mesh, lot, *y, (Layer::Asphalt, [0.8, 0.8, 0.82]), 0.12);
+            if near && y.width() > 17.0 && y.depth() > 10.0 {
+                let (cr, cf) = ((y.r0 + y.r1) * 0.5, (y.f0 + y.f1) * 0.5);
+                lines(world, mesh, lot, &Footprint { r0: cr - 7.5, r1: cr + 7.5, f0: cf - 4.0, f1: cf + 4.0 }, 0.15);
+            }
+        }
+        for pad in a.pads.iter().filter(|p| p.roof.is_none()) {
+            let c = lot.at(pad.at[0], pad.at[1]);
+            let y = crate::nature::ground_altitude_m(world, c[0], c[1]).max(service_floor(world, lot) - 0.3) + 0.16;
+            helipad(mesh, lot, pad, y, near);
+        }
+    }
+
+    /// Remise, barre de l'hôpital, tour de séchage, hélistation du toit,
+    /// enceinte et miradors, bandeau, urgences, mât.
+    #[allow(clippy::too_many_lines)]
+    fn aid_buildings(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, floor: f32, level: f32, near: bool) {
+        let a = &self.rescue;
+        if let Some(g) = a.garage {
+            plinth(world, mesh, lot, &g.fp, floor);
+            self.block(mesh, lot, &g.fp, (floor, floor + g.height), floor, g.cladding, None, false);
+            flat_roof(mesh, lot, &g.fp, floor + g.height, None);
+            if near {
+                // Portes sectionnelles, linteau sombre au-dessus.
+                let pitch = (g.fp.width() - 0.6) / g.doors as f32;
+                let high = (g.height - 1.4).min(if g.height > 8.0 { 6.5 } else { 4.4 });
+                for k in 0..g.doors {
+                    let r0 = g.fp.r0 + 0.3 + pitch * k as f32 + 0.35;
+                    let door = Footprint { r0, r1: r0 + pitch - 0.7, f0: g.fp.f1, f1: g.fp.f1 + 0.06 };
+                    cuboid(mesh, lot, &door, floor, floor + high, Layer::Siding, Layer::Siding, g.tint);
+                }
+                let lintel = Footprint { r0: g.fp.r0, r1: g.fp.r1, f0: g.fp.f1, f1: g.fp.f1 + 0.1 };
+                cuboid(mesh, lot, &lintel, floor + high + 0.3, floor + high + 0.75, Layer::Plaster, Layer::Plaster, [0.3, 0.32, 0.35]);
+            }
+        }
+        if let Some((fp, h)) = a.slab {
+            self.block(mesh, lot, &fp, (level, level + h), level, self.facade, None, near);
+            flat_roof(mesh, lot, &fp, level + h, None);
+            if near {
+                badge(mesh, lot, (fp.r0 + fp.r1) * 0.5 + fp.width() * 0.3, fp.f1 + 0.12, level + h - 3.6, 2.6, CROSS);
+            }
+        }
+        for pad in &a.pads {
+            let Some(h) = pad.roof else { continue };
+            // Plateforme au-dessus de l'acrotère.
+            let r = pad.radius;
+            let deck = Footprint { r0: pad.at[0] - r, r1: pad.at[0] + r, f0: pad.at[1] - r, f1: pad.at[1] + r };
+            cuboid(mesh, lot, &deck, level + h, level + h + 1.1, Layer::Concrete, Layer::Concrete, [0.62, 0.63, 0.64]);
+            helipad(mesh, lot, pad, level + h + 1.1, near);
+        }
+        if let Some((fp, h)) = a.hose {
+            plinth(world, mesh, lot, &fp, floor);
+            self.tower(mesh, lot, &fp, (floor, floor + h), floor, near, false);
+        }
+        if let Some((wall, h)) = a.enclosure {
+            self.enclosure(mesh, lot, &wall, h, floor, near);
+        }
+        if !near {
+            return;
+        }
+        if let Some(tint) = a.stripe {
+            // Bandeau au-dessus du rez-de-chaussée, de part et d'autre de l'avant-corps.
+            for (r0, r1) in [(self.body.r0, self.centre.r0), (self.centre.r1, self.body.r1)] {
+                let band = Footprint { r0, r1, f0: self.body.f1, f1: self.body.f1 + 0.08 };
+                cuboid(mesh, lot, &band, level + FLOOR_M - 0.2, level + FLOOR_M + 0.25, Layer::Plaster, Layer::Plaster, tint);
+            }
+        }
+        if let Some(e) = a.emergency {
+            let roof = Footprint { r0: e.r0, r1: e.r1, f0: e.f0, f1: e.f1 };
+            cuboid(mesh, lot, &roof, level + 4.0, level + 4.5, Layer::Plaster, Layer::FlatRoof, [0.8, 0.16, 0.14]);
+            let under: Vec<[f32; 3]> = roof.corners(lot).iter().map(|p| [p[0], level + 4.0, p[1]]).collect();
+            mesh.surface(&under, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Plaster, [0.9, 0.9, 0.9], [0.0, -1.0, 0.0]);
+            for r in [e.r0 + 0.4, e.r1 - 0.4] {
+                let p = lot.at(r, e.f1 - 0.4);
+                tube(mesh, [p[0], floor - 0.3, p[1]], [p[0], level + 4.0, p[1]], 0.12, Layer::Concrete, [0.85, 0.86, 0.88]);
+            }
+            badge(mesh, lot, (e.r0 + e.r1) * 0.5, e.f1 + 0.17, level + 4.55, 1.1, CROSS);
+            for r in [(e.r0 + e.r1) * 0.5 - 1.2, (e.r0 + e.r1) * 0.5 + 1.2] {
+                front_door(mesh, lot, r, self.body.f1, level);
+            }
+        }
+        if let Some((at, h)) = a.mast {
+            let top = self.roof.map_or(level + self.height + 0.7, |_| level + self.height + 2.0);
+            let p = lot.at(at[0], at[1]);
+            let grey = [0.7, 0.72, 0.75];
+            tube(mesh, [p[0], level + self.height, p[1]], [p[0], top + h, p[1]], 0.09, Layer::Concrete, grey);
+            if self.kind == ServiceKind::EmergencyShelter {
+                // Sirène : deux pavillons sur une tête.
+                let head = Footprint { r0: at[0] - 0.35, r1: at[0] + 0.35, f0: at[1] - 0.35, f1: at[1] + 0.35 };
+                cuboid(mesh, lot, &head, top + h, top + h + 0.6, Layer::Concrete, Layer::Concrete, [0.9, 0.9, 0.88]);
+                for s in [-1.0f32, 1.0] {
+                    let horn = Footprint { r0: at[0] - 0.25, r1: at[0] + 0.25, f0: at[1] + s * 0.35 - 0.25, f1: at[1] + s * 0.35 + 0.25 };
+                    cuboid(mesh, lot, &horn, top + h + 0.05, top + h + 0.55, Layer::Concrete, Layer::Concrete, [0.85, 0.85, 0.82]);
+                }
+            } else {
+                // Antenne : deux barres et une parabole.
+                for (y, w) in [(top + h * 0.6, 1.2f32), (top + h * 0.85, 0.8)] {
+                    let (q0, q1) = (lot.at(at[0] - w, at[1]), lot.at(at[0] + w, at[1]));
+                    tube(mesh, [q0[0], y, q0[1]], [q1[0], y, q1[1]], 0.05, Layer::Concrete, grey);
+                }
+                let dish = Footprint { r0: at[0] - 0.6, r1: at[0] + 0.6, f0: at[1] + 0.1, f1: at[1] + 0.25 };
+                cuboid(mesh, lot, &dish, top + h * 0.4, top + h * 0.4 + 1.2, Layer::Plaster, Layer::Plaster, [0.92, 0.92, 0.9]);
+            }
+        }
+    }
+
+    /// Mur d'enceinte (ouvert derrière le bâtiment d'accueil) et miradors.
+    #[allow(clippy::too_many_arguments)]
+    fn enclosure(&self, mesh: &mut UrbanMesh, lot: &Lot, wall: &Footprint, h: f32, floor: f32, near: bool) {
+        let t = 0.5;
+        let grey = [0.8, 0.79, 0.76];
+        let sides = [
+            Footprint { r0: wall.r0, r1: wall.r1, f0: wall.f0, f1: wall.f0 + t },
+            Footprint { r0: wall.r0, r1: wall.r0 + t, f0: wall.f0, f1: wall.f1 },
+            Footprint { r0: wall.r1 - t, r1: wall.r1, f0: wall.f0, f1: wall.f1 },
+            Footprint { r0: wall.r0, r1: self.body.r0, f0: wall.f1 - t, f1: wall.f1 },
+            Footprint { r0: self.body.r1, r1: wall.r1, f0: wall.f1 - t, f1: wall.f1 },
+        ];
+        // Sol de service plat : pas de socle sous les murs.
+        for side in &sides {
+            cuboid(mesh, lot, side, floor - 0.3, floor + h, Layer::Concrete, Layer::Concrete, grey);
+        }
+        for (r, f) in [(wall.r0, wall.f0), (wall.r1, wall.f0), (wall.r0, wall.f1), (wall.r1, wall.f1)] {
+            let shaft = Footprint { r0: r - 1.3, r1: r + 1.3, f0: f - 1.3, f1: f + 1.3 };
+            let cabin = h + 4.0;
+            cuboid(mesh, lot, &shaft, floor, floor + cabin, Layer::Concrete, Layer::Concrete, grey);
+            if near {
+                let glass = grow(&shaft, 0.6);
+                cuboid(mesh, lot, &glass, floor + cabin, floor + cabin + 2.2, Layer::CurtainWall, Layer::Concrete, [0.75, 0.8, 0.86]);
+                cuboid(mesh, lot, &grow(&glass, 0.3), floor + cabin + 2.2, floor + cabin + 2.55, Layer::Concrete, Layer::FlatRoof, [0.4, 0.42, 0.45]);
+            }
+        }
+    }
+
     /// Mâts à drapeaux en bord de parvis.
     fn flags(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, floor: f32) {
         if self.flags == 0 {
@@ -702,6 +1082,50 @@ fn lines(world: &World, mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, lift: f
     ];
     for strip in strips {
         ground_patch(world, mesh, lot, &strip, white.0, white.1, lift);
+    }
+}
+
+/// Places de parking peintes le long des deux grands bords.
+fn stalls(world: &World, mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint) {
+    let white = [0.95, 0.95, 0.95];
+    let rows: &[(f32, f32)] = if fp.depth() >= 12.0 { &[(fp.f0 + 0.3, fp.f0 + 5.0), (fp.f1 - 5.0, fp.f1 - 0.3)] } else { &[(fp.f1 - 5.0, fp.f1 - 0.3)] };
+    let n = ((fp.width() - 1.0) / 2.6).floor() as u32;
+    for &(f0, f1) in rows {
+        for k in 0..=n {
+            let r = fp.r0 + 0.5 + 2.6 * k as f32;
+            ground_patch(world, mesh, lot, &Footprint { r0: r - 0.06, r1: r + 0.06, f0, f1 }, Layer::Plaster, white, 0.15);
+        }
+    }
+}
+
+/// Hélistation : anneau jaune, disque sombre, « H » blanc, à la hauteur `y`.
+fn helipad(mesh: &mut UrbanMesh, lot: &Lot, pad: &Pad, y: f32, near: bool) {
+    let up = [0.0, 1.0, 0.0];
+    let disc = |radius: f32, lift: f32| -> Vec<[f32; 3]> {
+        (0..12)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / 12.0;
+                let q = lot.at(pad.at[0] + radius * a.cos(), pad.at[1] + radius * a.sin());
+                [q[0], y + lift, q[1]]
+            })
+            .collect()
+    };
+    let r = pad.radius;
+    mesh.polygon(&disc(r * 0.95, 0.01), &[[0.5, 0.5]; 12], Layer::Plaster, [0.95, 0.78, 0.15], up);
+    mesh.polygon(&disc(r * 0.85, 0.02), &[[0.5, 0.5]; 12], Layer::Plaster, [0.3, 0.32, 0.34], up);
+    if !near {
+        return;
+    }
+    let (cr, cf) = (pad.at[0], pad.at[1]);
+    let (w, hh) = (r * 0.12, r * 0.42);
+    let bars = [
+        Footprint { r0: cr - hh * 0.7 - w, r1: cr - hh * 0.7, f0: cf - hh, f1: cf + hh },
+        Footprint { r0: cr + hh * 0.7, r1: cr + hh * 0.7 + w, f0: cf - hh, f1: cf + hh },
+        Footprint { r0: cr - hh * 0.7, r1: cr + hh * 0.7, f0: cf - w * 0.5, f1: cf + w * 0.5 },
+    ];
+    for b in bars {
+        let pts: Vec<[f32; 3]> = b.corners(lot).iter().map(|q| [q[0], y + 0.03, q[1]]).collect();
+        mesh.polygon(&pts, &[[0.5, 0.5]; 4], Layer::Plaster, WHITE, up);
     }
 }
 
@@ -848,8 +1272,8 @@ mod tests {
     }
 
     #[test]
-    fn halls_and_schools_are_procedural_for_now() {
+    fn halls_schools_care_and_rescue_are_procedural_for_now() {
         let procedural: Vec<_> = ServiceKind::ALL.iter().filter(|k| Program::of(**k).is_some()).collect();
-        assert_eq!(procedural.len(), 8);
+        assert_eq!(procedural.len(), 17);
     }
 }
