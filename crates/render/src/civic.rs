@@ -1366,6 +1366,26 @@ impl Civic {
     }
 
     /// Le bâtiment seul (fantôme, vignettes, cible de démolition).
+    /// Hélistations (lot A6a) : centre du marquage (monde, hauteur de
+    /// l'aire), comme les dessine `aid_buildings`.
+    #[must_use]
+    pub fn helipads(&self, world: &World, lot: &Lot) -> Vec<[f32; 3]> {
+        let floor = service_floor(world, lot);
+        let level = floor + self.raise;
+        self.annex
+            .pads
+            .iter()
+            .map(|pad| {
+                let c = lot.at(pad.at[0], pad.at[1]);
+                let y = match pad.roof {
+                    Some(h) => level + h + 1.1,
+                    None => crate::nature::ground_altitude_m(world, c[0], c[1]).max(floor - 0.3) + 0.16,
+                };
+                [c[0], y + 0.03, c[1]]
+            })
+            .collect()
+    }
+
     pub fn push_building(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot) {
         let near = !lot.far;
         let mut dice = Dice(self.seed ^ 0xC1C1);

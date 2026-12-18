@@ -167,6 +167,7 @@ avec la fiche.
 | **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
 | **A4** Réseaux et transports (fait) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
 | **A5** Extensions (fait) | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
+| **A6** Hélicoptères (A6a fait) | appareil modélisé et animé ; hélistations, missions sans route | 41 |
 
 A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
 A4 et A5 peuvent attendre ou changer d'ordre selon ce que la ville réclame
@@ -217,6 +218,49 @@ le plus.
 | **A4a** Simulation (fait) | sept modules, règles 39 ; effets et fiche |
 | **A4b** Rendu procédural (fait) | pompes, cuves, conteneurs, remises, garages d'engins dessinés sur les dépôts et les petits ouvrages |
 | **A4c** Annexes du catalogue (fait) | filtres des centrales, bassins de l'épuration, garages de bennes et four du crématorium, sur les modèles Blender |
+
+## Découpage de A6
+
+| Lot | Contenu | Règles |
+|---|---|---|
+| **A6a** Appareil et vol (fait) | hélicoptère modélisé dans Blender (trois livrées, rotors qui tournent, seau des pompiers), sorties visuelles depuis les hélistations existantes (hôpital, base d'hélicoptères des pompiers) | — |
+| **A6b** Simulation | hélistation achetable (police, caserne) ; missions sans route : évacuations sanitaires, largages sur les incendies, patrouilles ; les sorties suivent les missions | 41 |
+
+## Ce que fait A6a
+
+- **Modèle** (`tools/blender/make_helicopters.py`) : bimoteur léger de
+  secours, silhouette générique et sans marque. Il a une cabine vitrée
+  bombée, un capot moteur à grilles et tuyères, une poutre fine, un rotor
+  de queue caréné dans la dérive, un stabilisateur à plaques et des patins
+  à traverses arquées. Le fuselage est un loft de sections en
+  super-ellipse. Pare-brise, vitres de menton, vitres des portes, livrée et
+  joints sont des pièces posées exactement sur la peau, à bords nets.
+  Trois livrées inventées :
+  - santé : blanc, bas rouge, filet jaune, treuil ;
+  - police : blanc, bas bleu nuit, filet bleu clair, boule caméra et phare ;
+  - pompiers : rouge, filet blanc, saumon jaune, crochet.
+
+  Le rotor principal (quatre pales vrillées, extrémités en flèche), les pales
+  du rotor de queue et le seau sous élingue sont des fichiers à part,
+  origine sur leur axe.
+- **Vol** (`crates/render/src/helicopters.rs`) : un appareil par
+  hélistation, soit l'hôpital (toit de la barre haute) et la base des
+  pompiers (deux aires au sol). Une sortie enchaîne :
+  1. mise en route du rotor ;
+  2. montée verticale à 9 m et virage sur place vers la cible ;
+  3. transit nez bas, en trapèze de vitesse jusqu'à 42 m/s ; montée à 140 m
+     au-dessus du plus haut sol du trajet ;
+  4. arrondi cabré, puis vol stationnaire à 55 m en balayant le cap ;
+  5. retour, posé nez vers la rue au milieu du « H », arrêt du rotor.
+
+  Les sorties se suivent après 40 à 100 s au sol, vers les autres services
+  de la ville. Le seau pend sous le bombardier d'eau en vol. Les rotors
+  tournent sans effet stroboscopique à l'envers : leur pas par image est
+  borné.
+- Présentation seulement : la simulation ne change pas (pas de règles).
+  Les cibles deviennent de vraies missions en A6b.
+- `CITYMAYOR_HELICOS=fire|medical` suit un appareil à chaque étape d'une
+  sortie (captures).
 
 ## Découpage de A5
 
@@ -496,4 +540,4 @@ l'extension prolonge clôtures, murs et allées de la parcelle d'origine.
 
 | Lot | Contenu | Règles |
 |---|---|---|
-| **A6** Hélicoptères | hélistations de l'hôpital, de la police et des pompiers ; hélicoptères dans la simulation (couverture rapide sans route) et animés | à fixer |
+| **A6** Hélicoptères | hélistations de l'hôpital, de la police et des pompiers ; hélicoptères dans la simulation (couverture rapide sans route) et animés ; découpé en A6a (appareil et vol, fait) et A6b (simulation, règles 41) | 41 |

@@ -370,6 +370,7 @@ pub fn run() {
         .insert_resource(Subway::default())
         .insert_resource(Fleet::default())
         .insert_resource(Aircraft::default())
+        .insert_resource(Rotorcraft::default())
         .insert_resource(Tour::inactive())
         .init_resource::<Graphics>()
         .init_resource::<CurrentSky>()
@@ -392,7 +393,7 @@ pub fn run() {
                 refresh_city,
                 (trial_dam, trial_paint, trial_road, trial_lines, stream_rivers, refresh_power_lines, refresh_bus_stops, refresh_rails).chain(),
                 run_trains,
-                (run_boats, run_planes).chain(),
+                (run_boats, run_planes, run_helicopters).chain(),
                 (refresh_metro, run_metro).chain(),
                 animate_traffic,
                 signal_clock,
@@ -1535,6 +1536,91 @@ fn run_planes(
         for entity in &pool[used[k]..] {
             if let Ok((_, mut v)) = transforms.get_mut(*entity) {
                 *v = Visibility::Hidden;
+            }
+        }
+    }
+}
+
+/// Hélicoptères affichés (lot A6a) : vols, maillages (trois livrées, rotor,
+/// rotor de queue, seau), entités en service.
+#[derive(Resource, Default)]
+struct Rotorcraft {
+    helicopters: crate::helicopters::Helicopters,
+    /// Livrées, puis rotor, rotor de queue et seau.
+    meshes: Vec<Handle<Mesh>>,
+    /// Par hélicoptère : fuselage, rotor, rotor de queue, seau.
+    pool: Vec<[Entity; 4]>,
+}
+
+/// Hélicoptères : décollages, transits, vols stationnaires, posés.
+fn run_helicopters(
+    time: Res<Time>,
+    sim: Res<Sim>,
+    handles: Res<Handles>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut craft: ResMut<Rotorcraft>,
+    mut transforms: Query<(&mut Transform, &mut Visibility)>,
+) {
+    use crate::helicopters::{HOOK, HUB, TAIL};
+    let craft = &mut *craft;
+    craft.helicopters.refresh(&sim.world);
+    craft.helicopters.step(&sim.world, time.delta_secs().min(0.1) * time_factor(&sim));
+    if craft.meshes.is_empty() {
+        if craft.helicopters.poses().is_empty() {
+            return;
+        }
+        let models = crate::helicopters::models();
+        craft.meshes = models
+            .bodies
+            .iter()
+            .chain([&models.rotor, &models.tail, &models.bucket])
+            .map(|model| {
+                let mut data = urban::UrbanMesh::default();
+                crate::site::push_prop(&mut data, model, [0.0; 3], 0.0);
+                meshes.add(urban_mesh(data, RenderAssetUsages::RENDER_WORLD))
+            })
+            .collect();
+    }
+    let poses = craft.helicopters.poses().to_vec();
+    while craft.pool.len() < poses.len() {
+        let spawn = |commands: &mut Commands, mesh: &Handle<Mesh>| {
+            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(handles.urban.clone()), Transform::default(), Visibility::Hidden)).id()
+        };
+        let kind = poses[craft.pool.len()].kind;
+        let set = [
+            spawn(&mut commands, &craft.meshes[kind]),
+            spawn(&mut commands, &craft.meshes[3]),
+            spawn(&mut commands, &craft.meshes[4]),
+            spawn(&mut commands, &craft.meshes[5]),
+        ];
+        craft.pool.push(set);
+    }
+    for (k, set) in craft.pool.iter().enumerate() {
+        let Some(pose) = poses.get(k) else {
+            for entity in set {
+                if let Ok((_, mut v)) = transforms.get_mut(*entity) {
+                    *v = Visibility::Hidden;
+                }
+            }
+            continue;
+        };
+        // Cap autour de Y (`-yaw`, comme `push_prop`), assiette autour de
+        // l'axe des patins (Z du modèle), inclinaison autour du nez (X).
+        let rotation = Quat::from_rotation_y(-pose.yaw) * Quat::from_rotation_z(pose.pitch) * Quat::from_rotation_x(pose.roll);
+        let body = Transform::from_translation(Vec3::from_array(pose.position)).with_rotation(rotation);
+        let rotor = body * Transform::from_translation(Vec3::from_array(HUB)).with_rotation(Quat::from_rotation_y(-pose.rotor));
+        let tail = body * Transform::from_translation(Vec3::from_array(TAIL)).with_rotation(Quat::from_rotation_z(pose.tail));
+        // Le seau pend à la verticale du crochet.
+        let hook = body.transform_point(Vec3::from_array(HOOK));
+        let bucket = Transform::from_translation(hook).with_rotation(Quat::from_rotation_y(-pose.yaw));
+        for (entity, (transform, shown)) in set.iter().zip([(body, true), (rotor, true), (tail, true), (bucket, pose.bucket)]) {
+            let visibility = if shown { Visibility::Inherited } else { Visibility::Hidden };
+            if let Ok((mut t, mut v)) = transforms.get_mut(*entity) {
+                *t = transform;
+                *v = visibility;
+            } else {
+                commands.entity(*entity).insert((transform, visibility));
             }
         }
     }
@@ -3924,6 +4010,15 @@ impl Tour {
             }
             views.retain(|v| sim_core::ServiceKind::from_slug(v.0.trim_end_matches("-dos").trim_end_matches("-cour")).is_some());
         }
+        // `CITYMAYOR_HELICOS=fire|medical` : un hélicoptère suivi à chaque
+        // étape d'une sortie (« helico-étape-pour-cent-nom »).
+        if let Ok(kind) = std::env::var("CITYMAYOR_HELICOS") {
+            views.clear();
+            let livery = if kind == "medical" { "sante" } else { "pompiers" };
+            for (leg, percent, label, yaw, pitch, distance) in HELICOPTER_VIEWS {
+                views.push((format!("helico-{leg}-{percent}-{label}-{livery}"), Vec3::ZERO, yaw, pitch, distance));
+            }
+        }
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {
             let key = match name {
@@ -3952,6 +4047,21 @@ impl Tour {
     }
 }
 
+/// Vues d'une sortie d'hélicoptère : étape, avancement (%), nom, lacet,
+/// inclinaison, distance.
+const HELICOPTER_VIEWS: [(usize, u32, &str, f32, f32, f32); 10] = [
+    (0, 20, "au-repos", 0.9, 0.3, 24.0),
+    (1, 60, "decollage", 1.3, 0.22, 28.0),
+    (2, 50, "virage", 2.2, 0.25, 30.0),
+    (3, 6, "depart", 2.6, 0.25, 34.0),
+    (3, 50, "croisiere", 1.9, 0.3, 36.0),
+    (3, 50, "croisiere-loin", 2.3, 0.5, 260.0),
+    (5, 30, "stationnaire", 0.7, 0.3, 42.0),
+    (7, 96, "arrondi", 2.0, 0.25, 34.0),
+    (9, 50, "pose", 1.1, 0.28, 28.0),
+    (10, 40, "arret", 0.5, 0.35, 22.0),
+];
+
 /// (nom, point visé relatif au centre (x, z), lacet, inclinaison, distance).
 const TOUR_VIEWS: [(&str, f32, f32, f32, f32, f32); 10] = [
     ("ville", 0.0, 0.0, 0.8, 0.55, 900.0),
@@ -3977,6 +4087,7 @@ fn tour_step(
     railway: Option<Res<Railway>>,
     subway: Option<Res<Subway>>,
     mut sim: ResMut<Sim>,
+    mut craft: ResMut<Rotorcraft>,
 ) {
     if !tour.active {
         return;
@@ -4023,6 +4134,30 @@ fn tour_step(
         for mut camera in &mut cameras {
             // Saut direct : pas d'interpolation entre deux vues du tour.
             camera.look_at(focus, yaw, pitch, distance);
+        }
+        // Vues « helico-… » : la sortie mise à l'étape voulue.
+        let parts: Vec<&str> = name.split('-').collect();
+        if parts.len() > 3 && parts[0] == "helico" {
+            let kind = if name.ends_with("-sante") { crate::helicopters::MEDICAL } else { crate::helicopters::FIRE };
+            if let (Ok(leg), Ok(percent)) = (parts[1].parse::<usize>(), parts[2].parse::<f32>()) {
+                craft.helicopters.seek(&sim.world, kind, leg, percent / 100.0);
+            }
+        }
+    }
+    if name.starts_with("helico-") {
+        let kind = if name.ends_with("-sante") { crate::helicopters::MEDICAL } else { crate::helicopters::FIRE };
+        if let Some(pose) = craft.helicopters.poses().iter().find(|p| p.kind == kind) {
+            // La visée reste au sol : on la prend sur la droite qui va de
+            // l'œil voulu à l'appareil, là où elle touche le sol.
+            let [x, y, z] = pose.position;
+            let aim = Vec3::new(x, y + 2.0, z);
+            let ground = nature::surface_altitude_m(&sim.world, x, z);
+            let below = ((aim.y - ground) / pitch.sin().max(0.05)).max(0.0);
+            let horizontal = Vec3::new(yaw.sin(), 0.0, yaw.cos()) * pitch.cos();
+            let dir = horizontal + Vec3::Y * pitch.sin();
+            for mut camera in &mut cameras {
+                camera.look_at(aim - dir * below, yaw, pitch, distance + below);
+            }
         }
     }
     // Vues « benne », « ambulance », « corbillard » : la caméra suit le
