@@ -228,6 +228,8 @@ pub fn encode(command: &Command) -> String {
         // Le genre est un nom : la liste peut changer d'ordre sans casser les parties.
         Command::BuildService { kind, at } => join(&format!("service-{}", kind.slug()), &point_fields(*at)),
         Command::RemoveService { id } => join("remove-service", &[i64::from(*id)]),
+        Command::BuildModule { service, module } => join(&format!("module-{}", module.slug()), &[i64::from(*service)]),
+        Command::RemoveModule { service, module } => join(&format!("remove-module-{}", module.slug()), &[i64::from(*service)]),
         Command::BuildPowerLine { from, to } => join("power-line", &[&point_fields(*from)[..], &point_fields(*to)[..]].concat()),
         Command::RemovePowerLine { id } => join("remove-power-line", &[i64::from(*id)]),
         Command::Undo => "undo".to_owned(),
@@ -554,6 +556,13 @@ pub fn decode(text: &str) -> Result<Command, String> {
             let slug = &develop["develop-".len()..];
             Command::DevelopService { kind: ServiceKind::from_slug(slug).ok_or_else(|| format!("service inconnu : {slug}"))? }
         }
+        module if module.starts_with("module-") || module.starts_with("remove-module-") => {
+            need(1)?;
+            let slug = module.trim_start_matches("remove-").trim_start_matches("module-");
+            let parsed = crate::module::ServiceModule::from_slug(slug).ok_or_else(|| format!("module inconnu : {slug}"))?;
+            let service = u32_of(f[0])?;
+            if module.starts_with("remove-") { Command::RemoveModule { service, module: parsed } } else { Command::BuildModule { service, module: parsed } }
+        }
         service if service.starts_with("service-") => {
             need(2)?;
             let slug = &service["service-".len()..];
@@ -624,6 +633,8 @@ mod tests {
             Command::RemoveDam { id: 2 },
             Command::BuildService { kind: ServiceKind::FireStation, at: p(5, -6) },
             Command::RemoveService { id: 3 },
+            Command::BuildModule { service: 3, module: crate::module::ServiceModule::WardWing },
+            Command::RemoveModule { service: 7, module: crate::module::ServiceModule::GarbageGarage },
             Command::BuildPowerLine { from: p(7, 8), to: p(-9, 10) },
             Command::RemovePowerLine { id: 4 },
             Command::Undo,

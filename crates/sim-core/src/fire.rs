@@ -341,7 +341,7 @@ impl Fire {
             let Some(options) = self.options.get(&slot) else { continue };
             for (cost, index) in options {
                 let index = *index as usize;
-                let trucks = input.services.get(index).map_or(0, |s| s.kind.fire_trucks());
+                let trucks = input.services.get(index).map_or(0, Service::fire_trucks);
                 if (self.returns[index].len() as u32) < trucks {
                     let drive = cost.div_ceil(ms_per_tick);
                     let arrives = Tick::new(tick + drive);
@@ -390,7 +390,7 @@ impl Fire {
         self.burning = self.blazes.len() as u32;
         self.fires_today = self.starts.len() as u32;
         self.destroyed_today = self.losses.len() as u32;
-        self.trucks = input.services.iter().map(|s| s.kind.fire_trucks()).sum();
+        self.trucks = input.services.iter().map(Service::fire_trucks).sum();
         self.trucks_out = self.returns.iter().map(|r| r.len() as u32).sum();
         self.last_round = Some(now);
         report

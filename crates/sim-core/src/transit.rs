@@ -1432,6 +1432,7 @@ mod tests {
             id: 0,
             kind: ServiceKind::BusDepot,
             plot: crate::service::Plot { center: at(-50, -50), front: at(0, 1), half_width: Fixed::from_int(20), half_depth: Fixed::from_int(20) },
+            modules: crate::module::Modules::default(),
         }]
     }
 
@@ -1576,6 +1577,7 @@ mod tests {
             id: 3,
             kind: ServiceKind::TaxiDepot,
             plot: crate::service::Plot { center: at(-50, -50), front: at(0, 1), half_width: Fixed::from_int(20), half_depth: Fixed::from_int(20) },
+            modules: crate::module::Modules::default(),
         }];
         let mut t = Transit::default();
         let place = t.plan_stop(&n, at(200, 6)).expect("station");

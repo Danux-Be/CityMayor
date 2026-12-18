@@ -252,7 +252,7 @@ impl Education {
             if !input.powered.get(index).copied().unwrap_or(false) {
                 continue;
             }
-            room[index] = service.kind.school_places();
+            room[index] = service.school_places();
             #[cfg(test)]
             if let Some(cap) = self.cap {
                 room[index] = room[index].min(cap);

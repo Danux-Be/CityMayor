@@ -252,6 +252,7 @@ info-lanes-value = { $forward } → · { $backward } ←
 info-open = Open to traffic
 info-percent = { $percent }%
 info-upkeep = Upkeep
+info-modules = Upgrades
 info-per-month = { $value } / month
 info-powered = Powered
 info-unpowered = No power

@@ -134,6 +134,10 @@ pub enum Command {
     BuildService { kind: ServiceKind, at: Point },
     /// Démolit un service.
     RemoveService { id: u32 },
+    /// Construit un module sur un service (règles 38 et plus).
+    BuildModule { service: u32, module: crate::module::ServiceModule },
+    /// Démolit un module : une part du prix est rendue selon son âge.
+    RemoveModule { service: u32, module: crate::module::ServiceModule },
     /// Ligne haute tension droite entre deux pylônes.
     BuildPowerLine { from: Point, to: Point },
     /// Démolit une ligne haute tension.
@@ -243,6 +247,8 @@ pub enum CommandError {
     Metro(crate::rail::RailError),
     /// Forme de zone refusée.
     Zone(crate::zone_shape::ZoneError),
+    /// Module de service refusé.
+    Module(crate::module::ModuleError),
 }
 
 impl CommandError {
@@ -266,6 +272,7 @@ impl CommandError {
             CommandError::Rail(inner) => inner.message_key(),
             CommandError::Metro(inner) => inner.metro_message_key(),
             CommandError::Zone(inner) => inner.message_key(),
+            CommandError::Module(inner) => inner.message_key(),
         }
     }
 }
@@ -288,6 +295,7 @@ impl core::fmt::Display for CommandError {
             CommandError::Rail(inner) => write!(f, "voie ferrée : {inner:?}"),
             CommandError::Metro(inner) => write!(f, "métro : {inner:?}"),
             CommandError::Zone(inner) => write!(f, "zonage refusé : {inner:?}"),
+            CommandError::Module(inner) => write!(f, "module refusé : {inner:?}"),
         }
     }
 }

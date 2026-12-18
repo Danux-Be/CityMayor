@@ -263,7 +263,7 @@ impl Garbage {
             if kind.garbage_trucks() == 0 || (kind.garbage_needs_power() && !input.powered.get(index).copied().unwrap_or(false)) {
                 continue;
             }
-            let mut budget = share(kind.collect_kg_day() * 1_000);
+            let mut budget = share(service.collect_kg_day() * 1_000);
             let room = kind.landfill_capacity_kg();
             if room > 0 {
                 let stored = self.stored_kg(service.id);
@@ -273,7 +273,7 @@ impl Garbage {
                 }
                 budget = budget.min((room - stored) * 1_000);
             }
-            capacity += kind.collect_kg_day();
+            capacity += service.collect_kg_day();
             let taken = crate::coverage::sweep(&mut self.stock_g, self.reach.get(index).map_or(&[][..], Vec::as_slice), budget);
             self.rates[index] = taken * per_day / ROUND_TICKS / 1_000;
             if room > 0 {

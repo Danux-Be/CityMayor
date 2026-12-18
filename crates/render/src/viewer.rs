@@ -2933,6 +2933,8 @@ fn step_simulation(time: Res<Time>, mut sim: ResMut<Sim>, texts: Res<Texts>, mut
                     | E::PowerLineRemoved
                     | E::ServiceBuilt { .. }
                     | E::ServiceRemoved { .. }
+                    | E::ModuleBuilt { .. }
+                    | E::ModuleRemoved { .. }
                     | E::Undone { .. }
                     | E::BudgetSettled { .. }
                     | E::RoadsRemoved { .. }

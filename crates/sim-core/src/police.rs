@@ -280,10 +280,10 @@ impl Police {
                 *h -= draw(*h, release, ROUND_TICKS, per_day, (tick << 24) ^ u64::from(service.id) ^ 0xA5A5).min(*h);
             }
         }
-        let prisons: Vec<u32> = input.services.iter().filter(|s| s.kind == ServiceKind::Prison).map(|s| s.id).collect();
+        let prisons: Vec<(u32, u64)> = input.services.iter().filter(|s| s.kind == ServiceKind::Prison).map(|s| (s.id, s.jail_places())).collect();
         let mut full_prisons = 0;
-        for prison in &prisons {
-            let mut room = ServiceKind::Prison.jail_places().saturating_sub(self.held(*prison));
+        for (prison, places) in &prisons {
+            let mut room = places.saturating_sub(self.held(*prison));
             for s in input.services.iter().filter(|s| s.kind.patrol_cars() > 0) {
                 let moved = self.held(s.id).min(room);
                 if moved > 0 {
@@ -303,19 +303,20 @@ impl Police {
             if kind.patrol_cars() == 0 || !input.powered.get(index).copied().unwrap_or(false) {
                 continue;
             }
-            let room = kind.jail_places().saturating_sub(self.held(service.id));
+            let room = service.jail_places().saturating_sub(self.held(service.id));
             if room == 0 {
                 full += 1;
                 continue;
             }
-            capacity += kind.cases_per_day();
+            let cases = service.cases_per_day();
+            capacity += cases;
             let carry = &mut self.service_carry[index];
-            *carry += kind.cases_per_day() * ROUND_TICKS;
+            *carry += cases * ROUND_TICKS;
             let budget = (*carry / per_day).min(room);
             *carry %= per_day;
             let solved = sweep(&mut self.cases, self.reach.round(index), budget);
             *self.held.entry(service.id).or_default() += solved;
-            self.rates[index] = (solved * per_day / ROUND_TICKS).min(kind.cases_per_day());
+            self.rates[index] = (solved * per_day / ROUND_TICKS).min(cases);
         }
 
         // --- bilan.

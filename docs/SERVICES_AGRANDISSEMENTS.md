@@ -47,8 +47,8 @@ voit sur le bâtiment, et le joueur choisit lequel acheter.
   étude.
 - On l'achète depuis la **fiche du service**, qui montre ce qu'elle apporte
   avant l'achat (avant / après) et pourquoi elle est grisée (pas assez
-  d'argent, palier, place). On peut la **démolir** ; comme pour un service,
-  rien n'est remboursé.
+  d'argent, palier, place). On peut la **démolir** : une part du prix est
+  rendue selon son âge (voir « Décisions »).
 - Elle se **voit** : nouvelle aile de l'école, portes de garage en plus,
   pompe dans la cour, conteneurs de batteries supplémentaires.
 - La simulation reste **bit-exacte** : un service sans amélioration garde
@@ -76,15 +76,14 @@ exprimés par rapport au service de base.
 | Famille | Service | Module | Effet | Sorte |
 |---|---|---|---|---|
 | Éducation | école primaire, lycée | Aile de classes | places +50 % | aménagement |
-| | école primaire, lycée | Garage de bus scolaires | bus +2 | aménagement |
 | | collège, université | Bâtiment d'enseignement | places +40 % | aménagement |
 | Santé | dispensaire | Aile de consultations | patients par jour +50 % | aménagement |
-| | dispensaire, hôpital | Garage d'ambulances | ambulances +2 / +5 | aménagement |
+| | dispensaire, hôpital | Garage d'ambulances | ambulances +2 / +5, patients au prorata | aménagement |
 | | hôpital | Aile d'hospitalisation | patients par jour +50 % | aménagement |
 | | crématorium | Four supplémentaire | défunts par jour +50 % | aménagement |
 | | cimetière | Nouveau carré | tombes +100 % | extension |
 | Pompiers | petite caserne, caserne | Travée de garage | camions +1 / +2 | aménagement |
-| Police | commissariat, hôtel de police | Garage de patrouille | voitures +2 / +5 | aménagement |
+| Police | commissariat, hôtel de police | Garage de patrouille | voitures +2 / +5, affaires au prorata | aménagement |
 | | commissariat | Bloc de cellules | détention +50 % | aménagement |
 | | prison | Aile de détention | détention +50 % | extension |
 | Déchets | décharge, incinérateur, recyclage | Garage de bennes | bennes +2 / +4 | aménagement |
@@ -98,14 +97,19 @@ exprimés par rapport au service de base.
 | Transports | dépôts de bus, de taxis, de trams | Remise supplémentaire | flotte +50 % | aménagement |
 | Voirie | entretien des routes | Garage d'engins | mètres réparés par jour +50 % | aménagement |
 
+Ambulances, voitures de patrouille et bus scolaires ne sont que dessinés :
+seul le débit par jour compte dans la simulation. Un garage ajoute donc des
+véhicules **et** le débit au prorata de la flotte (deux ambulances de plus
+sur quatre : +50 % de patients). Un garage de bus scolaires n'aurait aucun
+effet : il attend que les trajets d'école en tiennent compte.
+
 L'administration, les communications et les parcs n'ont pas d'amélioration
 dans cette étude : leurs effets sont encore peu simulés.
 
-L'entretien d'un module vaut à peu près la même part de l'entretien du
-service que ce qu'il ajoute (une aile qui donne +50 % de places coûte
-environ +40 % d'entretien) : agrandir reste un peu moins cher que
-construire à côté, mais pas gratuit. Son prix suit la même règle par
-rapport au prix du service.
+Le prix et l'entretien d'un module valent **80 % de la part qu'il ajoute**
+(une aile qui donne +50 % de places coûte 40 % du prix de l'école et ajoute
+40 % de son entretien) : agrandir reste un peu moins cher que construire à
+côté, mais pas gratuit.
 
 Certains modules demandent un **palier** de progression ou un nœud de
 l'arbre (les filtres des centrales, par exemple) : c'est fixé au lot A2,
@@ -113,9 +117,12 @@ avec la fiche.
 
 ## Ce que l'on change dans la simulation
 
-- `Service` reçoit `upgrades: Upgrades`, un petit ensemble de bits (un par
-  module) ; vide pour tout service posé avant les règles 38.
-- `enum Upgrade` décrit les modules : genres concernés, prix, entretien,
+- `Service` reçoit `modules: Modules`, une petite liste fixe (copiable) de
+  modules construits, chacun avec son tick de construction et son prix
+  payé ; vide pour tout service posé avant les règles 38.
+- `enum ServiceModule` (`sim-core/src/module.rs`) décrit les modules (le nom
+  `Upgrade` est déjà pris par les améliorations de l'arbre, comme les bus
+  articulés) : genres concernés, prix, entretien,
   effets, sorte. Les tables restent en entiers (`Fixed`, pourcentages en
   millièmes), sans flottant.
 - Les grandeurs par genre deviennent des méthodes de `Service` qui partent
@@ -124,13 +131,16 @@ avec la fiche.
   restent pour le menu de pose et les vignettes. Les ~60 appels changent
   mécaniquement, et un test vérifie que les deux donnent la même chose sans
   module.
-- Nouvelles commandes : `Command::UpgradeService { id, upgrade }` et
-  `Command::RemoveUpgrade { id, upgrade }`. Refus : module étranger au
+- Nouvelles commandes : `Command::BuildModule { service, module }` et
+  `Command::RemoveModule { service, module }` (journal : `module-<nom>` et
+  `remove-module-<nom>`). Refus : module étranger au
   genre, déjà construit, pas assez d'argent, palier non atteint, règles
   trop anciennes ; pour une extension, les refus de la pose (`Blocked`,
   `TooSteep`, `NotOwned`…).
-- Événements `SimEvent::ServiceUpgraded` et `ServiceUpgradeRemoved` (toast,
-  son). L'annulation générique (`Command::Undo`) couvre l'achat.
+- Événements `SimEvent::ModuleBuilt` et `ModuleRemoved` (toast, son), avec
+  le prix payé ou la somme rendue. L'annulation générique (`Command::Undo`)
+  ne couvre pas les services : la démolition et son remboursement en tiennent
+  lieu.
 - Les sauvegardes rejouent le journal : la commande y est enregistrée, rien
   d'autre à sauver.
 
@@ -152,7 +162,7 @@ avec la fiche.
 
 | Lot | Contenu | Règles |
 |---|---|---|
-| **A1** Socle | `Upgrade`, `Service::upgrades`, commandes d'achat et de démolition, prix et entretien au budget, effets sur l'éducation, la santé, les pompiers, la police et les déchets ; tests bit-exacts sans module | 38 |
+| **A1** Socle (fait) | `ServiceModule`, `Service::modules`, commandes d'achat et de démolition, prix et entretien au budget, effets sur l'éducation, la santé, les pompiers, la police et les déchets ; tests bit-exacts sans module | 38 |
 | **A2** Fiche | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
 | **A3** Rendu procédural | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
 | **A4** Réseaux et transports | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
@@ -162,13 +172,136 @@ A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
 A4 et A5 peuvent attendre ou changer d'ordre selon ce que la ville réclame
 le plus.
 
-## Questions ouvertes
+## Ce que fait A1
 
-- **Remboursement** : aucun à la démolition d'un module, comme pour un
-  service. Une part (la moitié ?) serait plus douce, mais il faudrait le
-  faire aussi pour les services.
-- **Extensions** : agrandir une parcelle déjà entourée de routes ou de
-  bâtiments sera souvent refusé. On peut aussi proposer de démolir ce qui
-  gêne, mais ce serait un outil à part.
-- **Héliports** (hôpital, police, pompiers) : ils demandent des véhicules
-  volants dans la simulation. Ils restent hors de cette étude.
+- `sim-core/src/module.rs` : dix modules (aile de classes, bâtiment
+  d'enseignement, aile de consultations, aile d'hospitalisation, garage
+  d'ambulances, four de crématorium, travée de caserne, garage de
+  patrouille, bloc de cellules, garage de bennes), leurs effets, leur prix,
+  leur entretien et le barème de remboursement.
+- `Service::modules` (au plus quatre) et les grandeurs par service
+  (`school_places`, `patients_per_day`, `fire_trucks`, `cases_per_day`,
+  `jail_places`, `collect_kg_day`, entretiens…), lues par l'éducation, la
+  santé, les pompiers, la police, les déchets, le budget, la fiche et les
+  véhicules.
+- `Command::BuildModule` et `RemoveModule`, refus `ModuleError`, événements
+  `ModuleBuilt` et `ModuleRemoved` dans le fil des messages, journal
+  (`module-<nom>`, `remove-module-<nom>`), **règles 38**.
+- La fiche du service liste ses modules ; elle compte aussi, désormais,
+  l'entretien des écoles (oublié jusqu'ici).
+- Tests : sans module, toutes les grandeurs restent celles du genre ; effets,
+  prix et entretien ; un exemplaire par module ; barème de remboursement ;
+  achat, refus, démolition et règles 37 de bout en bout.
+
+## Décisions (2026-12-18)
+
+- **Remboursement d'un module démoli**, selon son âge :
+
+  | Démoli | Rendu | Perte |
+  |---|---|---|
+  | dans le mois de sa construction | 90 % | 10 % |
+  | dans l'année (12 mois de jeu) | 70 % | 30 % |
+  | chaque année de plus | −10 points (60 %, 50 %…) | jusqu'à 100 % |
+
+  À partir de sept ans, plus rien n'est rendu. Démolir le service entier ne rend
+  toujours rien, modules compris.
+- **Conflits d'extension** (lot A5) : quand une route ou un bâtiment est
+  posé sur la parcelle d'une extension, le jeu ne refuse pas sèchement. Il
+  propose au joueur de **démolir l'extension** (au remboursement ci-dessus)
+  ou d'**annuler** la pose de la route ou du bâtiment. Le même choix est
+  proposé dans l'autre sens : agrandir sur une route ou un bâtiment propose
+  de les démolir ou d'annuler l'extension.
+- **Hélicoptères** (hôpital, police, pompiers) : plus tard, dans un lot à
+  part (A6), avec des véhicules volants dans la simulation. Le rendu garde
+  dès maintenant la place de leurs hélistations.
+
+## Génération procédurale
+
+Tout module doit se dessiner sans modèle Blender, dans chaque quartier, sur
+chaque taille de parcelle, et dans **toutes les combinaisons** de modules
+d'un même service. Le bâtiment de base ne bouge pas quand on ajoute ou
+retire un module : un achat ajoute un volume, il ne redessine pas le reste.
+
+### Principes
+
+- **Réserves** : `Civic::of` calcule une fois, pour le genre et la
+  parcelle, l'emplacement de **chaque** module possible (une emprise
+  réservée par module). Les cours, parkings, arbres et équipements de base
+  évitent ces réserves ; tant que le module n'est pas construit, sa réserve
+  reste du sol ordinaire de la parcelle (pelouse, gravier, enrobé) avec ses
+  arbres en moins. L'ordre des tirages ne dépend pas des modules
+  construits : même graine, même bâtiment.
+- **Peau du quartier** : une aile ou un garage prend la peau, les fenêtres
+  creusées, le toit et le socle du corps principal (`massing::Block`,
+  `Garage`, `HallRoof`) ; un équipement technique (pompe, bassin, filtre,
+  conteneur) garde ses couleurs d'ouvrage, comme au lot S5.
+- **Raccords** : une aile touche le corps par un joint en retrait (pas de
+  murs qui se chevauchent) ; une galerie ou un couloir vitré relie un
+  volume détaché. Les portes de garage donnent sur une aire bétonnée reliée
+  à la rue.
+- **Budgets** : 5 000 sommets de près, 400 de loin, **tous modules
+  compris**. De loin, un module n'est qu'un volume et son toit.
+- **Fantôme** : le survol d'un module dans la fiche dessine le service avec
+  ce module, en transparence ; la réserve se colore si le module est
+  impossible.
+- **Vignettes et menu** : le menu montre le service de base ; la fiche
+  montre une petite icône par module.
+- **Tests** : pour chaque genre, chaque quartier et **chaque sous-ensemble**
+  de ses modules (au plus 2⁴ = 16 combinaisons), le bâtiment tient dans sa
+  parcelle et dans les budgets, et les réserves ne se chevauchent pas.
+
+### Services procéduraux (`civic.rs`)
+
+| Programme | Service | Module | Réserve | Dessin |
+|---|---|---|---|---|
+| École | primaire, lycée | Aile de classes | dans le prolongement du corps, côté opposé au préau | volume d'un ou deux niveaux de la peau du quartier, rangées de fenêtres de classe, joint en retrait |
+| | primaire, lycée | Garage de bus scolaires | fond de cour, contre la clôture latérale | `Garage` de deux portes, aire et bus jaunes garés de près |
+| | collège, université | Bâtiment d'enseignement | autre côté du parvis, ou au fond du campus | corps détaché à cour intérieure ou en barre, relié par une galerie vitrée |
+| Soins | dispensaire | Aile de consultations | côté du corps opposé à l'entrée des ambulances | aile basse d'un niveau, auvent d'entrée vitré |
+| | dispensaire, hôpital | Garage d'ambulances | côté des urgences | `Garage` à portes blanches et bande rouge, ambulances garées |
+| | hôpital | Aile d'hospitalisation | derrière le socle, parallèle à la barre haute | seconde barre de 4 à 6 niveaux, rangées de fenêtres de chambres, passerelle |
+| | hôpital (A6) | Hélistation | toit de la barre haute | plate-forme et marquage « H » ; réservée dès A3 |
+| Secours | petite caserne, caserne | Travée de garage | dans le prolongement des portes rouges | une ou deux portes rouges de plus sous le même toit, aire élargie |
+| | commissariat, hôtel de police | Garage de patrouille | côté ou fond de parcelle | `Garage` bleu foncé, voitures de patrouille garées |
+| | commissariat | Bloc de cellules | derrière le corps | volume aveugle à fenêtres étroites et barreaudées, cour grillagée |
+| | prison | Aile de détention (A5) | parcelle agrandie, dans l'enceinte prolongée | barre de cellules, cour de promenade, mur d'enceinte et miradors repoussés |
+| | caserne, police (A6) | Hélistation | toit ou aire au sol | plate-forme et marquage ; réservée dès A3 |
+| Dépôts | dépôts de bus, de taxis, de trams (A4) | Remise supplémentaire | prolongement de la halle vers le fond ou le côté | travées de halle de plus (même toit : sheds, deux pans, voûte ou plat), portes, véhicules |
+| | entretien des routes (A4) | Garage d'engins | côté de la cour | `Garage` à portes orange, engins garés, tas de sel ou de sable |
+| Ouvrages | station de pompage, puits (A4) | Pompe supplémentaire | dans la clôture, près du local | second local ou tête de puits, conduites bleues jusqu'au local |
+| | château d'eau (A4) | Seconde cuve | à côté de la tour | seconde tour plus basse, ou réservoir cylindrique au sol |
+| | batteries (A4) | Rangée de conteneurs | rangée suivante dans la clôture | conteneurs blancs à grilles, câbles |
+
+### Services du catalogue (modèles Blender)
+
+Les grandes installations gardent leur modèle ; leurs modules sont des
+**annexes procédurales** posées dans la part libre de leur parcelle (le
+modèle remplit souvent sa parcelle : la réserve se prend alors sur une
+extension, au lot A5).
+
+| Service | Module | Dessin |
+|---|---|---|
+| station d'épuration | Bassin supplémentaire | bassin circulaire ou rectangulaire, eau sombre, passerelle et pont racleur |
+| centrales charbon et gaz | Filtres | bâtiment d'épuration des fumées, gaine jusqu'à la cheminée |
+| décharge, incinérateur, recyclage | Garage de bennes | `Garage` à portes vertes, bennes garées |
+| crématorium | Four supplémentaire | petit volume accolé et seconde cheminée |
+| dépôts du catalogue | Remise supplémentaire | halle procédurale accolée, même couleur de bardage |
+
+### Extensions (lot A5)
+
+| Service | Extension | Dessin |
+|---|---|---|
+| cimetière | Nouveau carré | allées, rangées de tombes, haies, arbres, mur et portail prolongés |
+| décharge | Nouvelle alvéole | fosse bâchée, talus, piste, clôture prolongée |
+| champ solaire | Champ supplémentaire | rangées de panneaux (`Layer::Solar`), onduleurs, clôture prolongée |
+| prison | Aile de détention | voir plus haut |
+
+La parcelle agrandie est une seconde emprise accolée au fond (ou sur le
+côté quand le fond est pris), mise à plat comme à la pose. Le dessin de
+l'extension prolonge clôtures, murs et allées de la parcelle d'origine.
+
+## Lots ajoutés
+
+| Lot | Contenu | Règles |
+|---|---|---|
+| **A6** Hélicoptères | hélistations de l'hôpital, de la police et des pompiers ; hélicoptères dans la simulation (couverture rapide sans route) et animés | à fixer |

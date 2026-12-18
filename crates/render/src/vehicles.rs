@@ -1730,14 +1730,14 @@ impl TrafficView {
                     service: i,
                     duty: Duty::Garbage,
                     served,
-                    busy: busy(g.rate_kg_day(i), sim_core::garbage::TRUCK_KG_DAY, kind.garbage_trucks()),
+                    busy: busy(g.rate_kg_day(i), sim_core::garbage::TRUCK_KG_DAY, service.garbage_trucks()),
                 });
             }
             if let Some(h) = health.filter(|h| h.rate_per_day(i) > 0) {
-                let (duty, fleet, per_day) = if kind.ambulances() > 0 {
-                    (Duty::Ambulance, kind.ambulances(), kind.patients_per_day())
+                let (duty, fleet, per_day) = if service.ambulances() > 0 {
+                    (Duty::Ambulance, service.ambulances(), service.patients_per_day())
                 } else {
-                    (Duty::Hearse, kind.hearses(), kind.bodies_per_day())
+                    (Duty::Hearse, kind.hearses(), service.bodies_per_day())
                 };
                 let served = ids(h.round_of(i), &|slot| if duty == Duty::Ambulance { h.sick_at(slot) > 0 } else { h.bodies_at(slot) > 0 });
                 let per_vehicle = per_day / u64::from(fleet.max(1));
@@ -1746,10 +1746,10 @@ impl TrafficView {
             // Patrouilles : vers les bâtiments qui ont des affaires ouvertes,
             // au moins deux voitures dehors (elles patrouillent aussi sans
             // affaire).
-            if let Some(p) = police.filter(|_| kind.patrol_cars() > 0) {
+            if let Some(p) = police.filter(|_| service.patrol_cars() > 0) {
                 let served = ids(p.round_of(i), &|slot| p.cases_at(slot) > 0);
-                let fleet = kind.patrol_cars();
-                let per_vehicle = kind.cases_per_day() / u64::from(fleet.max(1));
+                let fleet = service.patrol_cars();
+                let per_vehicle = service.cases_per_day() / u64::from(fleet.max(1));
                 let busy = busy(p.rate_per_day(i), per_vehicle, fleet).max(2.min(fleet as usize));
                 self.rounds.push(ServiceRound { service: i, duty: Duty::Police, served, busy });
             }
@@ -1766,11 +1766,11 @@ impl TrafficView {
             }
             // Pompiers : vers les feux où cette caserne a envoyé un camion,
             // autant que de camions dehors.
-            if let Some(f) = fire.filter(|_| kind.fire_trucks() > 0) {
+            if let Some(f) = fire.filter(|_| service.fire_trucks() > 0) {
                 let served: Vec<BuildingId> =
                     f.blazes().filter(|(_, b)| b.truck.is_some_and(|(station, _)| station == i)).map(|(slot, _)| BuildingId::new(slot as u32)).collect();
                 if !served.is_empty() {
-                    let busy = served.len().min(kind.fire_trucks() as usize);
+                    let busy = served.len().min(service.fire_trucks() as usize);
                     self.rounds.push(ServiceRound { service: i, duty: Duty::Fire, served, busy });
                 }
             }
