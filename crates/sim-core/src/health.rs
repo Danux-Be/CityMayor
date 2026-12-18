@@ -321,7 +321,8 @@ impl Health {
         let (mut care, mut funeral, mut full) = (0u64, 0u64, 0u32);
         for (index, service) in input.services.iter().enumerate() {
             let kind = service.kind;
-            let per = kind.patients_per_day() + kind.bodies_per_day();
+            let (patients, bodies) = (service.patients_per_day(), service.bodies_per_day());
+            let per = patients + bodies;
             if per == 0 || (kind.health_needs_power() && !input.powered.get(index).copied().unwrap_or(false)) {
                 continue;
             }
@@ -338,10 +339,10 @@ impl Health {
                 budget = budget.min(room - self.graves_used(service.id));
             }
             let taken = if kind.ambulances() > 0 {
-                care += kind.patients_per_day();
+                care += patients;
                 sweep(&mut self.sick, self.care.round(index), budget)
             } else {
-                funeral += kind.bodies_per_day();
+                funeral += bodies;
                 sweep(&mut self.bodies, self.funeral.round(index), budget)
             };
             self.rates[index] = (taken * per_day / ROUND_TICKS).min(per);

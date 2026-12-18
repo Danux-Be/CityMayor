@@ -166,6 +166,22 @@ pub fn event(loc: &Localizer, event: &SimEvent, month: u32) -> Option<String> {
             loc.format("event-service-built", &[("name", Arg::from(loc.text(kind.message_key()))), ("cost", Arg::from(money(loc, *cost_cents)))])
         }
         SimEvent::ServiceRemoved { kind } => loc.format("event-service-removed", &[("name", Arg::from(loc.text(kind.message_key())))]),
+        SimEvent::ModuleBuilt { kind, module, cost_cents } => loc.format(
+            "event-module-built",
+            &[
+                ("module", Arg::from(loc.text(module.message_key()))),
+                ("name", Arg::from(loc.text(kind.message_key()))),
+                ("cost", Arg::from(money(loc, *cost_cents))),
+            ],
+        ),
+        SimEvent::ModuleRemoved { kind, module, refund_cents } => loc.format(
+            "event-module-removed",
+            &[
+                ("module", Arg::from(loc.text(module.message_key()))),
+                ("name", Arg::from(loc.text(kind.message_key()))),
+                ("refund", Arg::from(money(loc, *refund_cents))),
+            ],
+        ),
         SimEvent::DamRemoved => loc.text("event-dam-removed"),
         SimEvent::PowerLineBuilt { cost_cents } => loc.format("event-power-line-built", &[("cost", Arg::from(money(loc, *cost_cents)))]),
         SimEvent::PowerLineRemoved => loc.text("event-power-line-removed"),
@@ -254,6 +270,9 @@ mod tests {
         keys.extend(sim_core::ServiceGroup::ALL.iter().map(|g| g.message_key()));
         keys.extend(sim_core::ServiceError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::DamError::ALL.iter().map(|e| e.message_key()));
+        keys.extend(sim_core::ModuleError::ALL.iter().map(|e| e.message_key()));
+        keys.extend(sim_core::ServiceModule::ALL.iter().map(|m| m.message_key()));
+        keys.extend(["event-module-built", "event-module-removed", "info-modules"]);
         keys.push(CommandError::NotOwned.message_key());
         keys.push(CommandError::Locked { milestone: 1 }.message_key());
         keys.push(CommandError::Undeveloped { kind: sim_core::ServiceKind::College }.message_key());

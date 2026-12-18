@@ -323,6 +323,18 @@ pub enum SimEvent {
     ServiceRemoved {
         kind: ServiceKind,
     },
+    /// Module construit sur un service.
+    ModuleBuilt {
+        kind: ServiceKind,
+        module: crate::module::ServiceModule,
+        cost_cents: i64,
+    },
+    /// Module démoli : `refund_cents` rendus.
+    ModuleRemoved {
+        kind: ServiceKind,
+        module: crate::module::ServiceModule,
+        refund_cents: i64,
+    },
     /// Des chantiers de route se sont achevés : les routes sont ouvertes.
     RoadsOpened {
         count: u32,
@@ -700,7 +712,11 @@ pub struct World {
 /// 37. Usure des routes : chaque segment s'use avec l'âge et le trafic,
 ///     ralentit à partir de mi-usure ; les dépôts d'entretien des routes
 ///     réparent les plus usés à leur portée.
-pub const RULES: u32 = 37;
+/// 38. Modules des services : ailes, garages, cellules, fours à acheter sur
+///     un service posé ; ils augmentent places, débits et flottes et
+///     ajoutent de l'entretien ; démolis, ils rendent une part de leur prix
+///     selon leur âge.
+pub const RULES: u32 = 38;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -721,6 +737,9 @@ pub const PROFILE_RULES: u32 = 32;
 
 /// Premières règles où les routes s'usent.
 pub const WEAR_RULES: u32 = 37;
+
+/// Premières règles des modules de services.
+pub const MODULE_RULES: u32 = 38;
 
 /// Premières règles où les routes se paient au mètre.
 pub const ROAD_PRICE_RULES: u32 = 36;
@@ -1213,11 +1232,11 @@ impl World {
         let power_upkeep: i64 = if self.rules >= POWER_RULES { self.services.iter().map(|s| s.kind.upkeep_cents()).sum() } else { 0 };
         let water_upkeep: i64 = if self.rules >= WATER_RULES { self.services.iter().map(|s| s.kind.water_upkeep_cents()).sum() } else { 0 };
         let line_upkeep: i64 = if self.rules >= TRANSMISSION_RULES { self.power_lines.iter().map(PowerLine::upkeep_cents).sum() } else { 0 };
-        let garbage_upkeep: i64 = if self.rules >= GARBAGE_RULES { self.services.iter().map(|s| s.kind.garbage_upkeep_cents()).sum() } else { 0 };
-        let health_upkeep: i64 = if self.rules >= HEALTH_RULES { self.services.iter().map(|s| s.kind.health_upkeep_cents()).sum() } else { 0 };
-        let police_upkeep: i64 = if self.rules >= POLICE_RULES { self.services.iter().map(|s| s.kind.police_upkeep_cents()).sum() } else { 0 };
-        let fire_upkeep: i64 = if self.rules >= FIRE_RULES { self.services.iter().map(|s| s.kind.fire_upkeep_cents()).sum() } else { 0 };
-        let education_upkeep: i64 = if self.rules >= EDUCATION_RULES { self.services.iter().map(|s| s.kind.education_upkeep_cents()).sum() } else { 0 };
+        let garbage_upkeep: i64 = if self.rules >= GARBAGE_RULES { self.services.iter().map(|s| s.garbage_upkeep_cents()).sum() } else { 0 };
+        let health_upkeep: i64 = if self.rules >= HEALTH_RULES { self.services.iter().map(|s| s.health_upkeep_cents()).sum() } else { 0 };
+        let police_upkeep: i64 = if self.rules >= POLICE_RULES { self.services.iter().map(|s| s.police_upkeep_cents()).sum() } else { 0 };
+        let fire_upkeep: i64 = if self.rules >= FIRE_RULES { self.services.iter().map(|s| s.fire_upkeep_cents()).sum() } else { 0 };
+        let education_upkeep: i64 = if self.rules >= EDUCATION_RULES { self.services.iter().map(|s| s.education_upkeep_cents()).sum() } else { 0 };
         let depot_upkeep: i64 = if self.wear_on() {
             self.services.iter().filter(|s| s.kind == crate::service::ServiceKind::RoadMaintenance).count() as i64 * crate::wear::DEPOT_UPKEEP_CENTS
         } else {
@@ -1805,6 +1824,8 @@ impl World {
                 Command::RemoveDam { id } => self.remove_dam(id),
                 Command::BuildService { kind, at } => self.build_service(kind, at),
                 Command::RemoveService { id } => self.remove_service(id),
+                Command::BuildModule { service, module } => self.build_module(service, module),
+                Command::RemoveModule { service, module } => self.remove_module(service, module),
                 Command::BuildPowerLine { from, to } => match self.plan_power_line(from, to) {
                     Ok(line) => {
                         self.treasury.pay_works(line.cost_cents);
@@ -3628,7 +3649,7 @@ impl World {
                     self.relief_changed(&plan.changes);
                 }
                 let id = self.next_service;
-                self.services.push(Service { id, kind, plot: plan.plot });
+                self.services.push(Service { id, kind, plot: plan.plot, modules: crate::module::Modules::default() });
                 self.next_service += 1;
                 if kind == ServiceKind::TrainStation && self.rails_on() {
                     self.lay_station_track(Net::Train, id);
@@ -3661,6 +3682,84 @@ impl World {
             }
             Err((error, _)) => self.events.push(SimEvent::CommandRejected { error: CommandError::Service(error) }),
         }
+    }
+
+    /// Les modules de services s'achètent-ils (règles 38) ?
+    #[must_use]
+    pub const fn modules_on(&self) -> bool {
+        self.rules >= MODULE_RULES
+    }
+
+    /// Prix d'un module sur un service, ou pourquoi il est refusé.
+    ///
+    /// # Errors
+    /// Règles trop anciennes, service absent, module étranger à ce genre,
+    /// déjà construit, ou pas assez d'argent.
+    pub fn plan_module(&self, service: u32, module: crate::module::ServiceModule) -> Result<i64, crate::module::ModuleError> {
+        use crate::module::ModuleError as E;
+        if !self.modules_on() {
+            return Err(E::Unavailable);
+        }
+        let s = self.services.iter().find(|s| s.id == service).ok_or(E::NoService)?;
+        if !module.fits(s.kind) {
+            return Err(E::NotForService);
+        }
+        if s.modules.has(module) {
+            return Err(E::AlreadyBuilt);
+        }
+        let cost = module.cost_cents(s.kind);
+        if cost > self.treasury.funds_cents {
+            return Err(E::InsufficientFunds);
+        }
+        Ok(cost)
+    }
+
+    /// Somme rendue si l'on démolissait ce module maintenant.
+    #[must_use]
+    pub fn module_refund_cents(&self, service: u32, module: crate::module::ServiceModule) -> Option<i64> {
+        let built = self.services.iter().find(|s| s.id == service)?.modules.get(module)?;
+        let age = self.tick.elapsed_since(built.built);
+        let permille = crate::module::refund_permille(age, self.calendar.ticks_per_month());
+        Some(built.paid_cents.saturating_mul(permille as i64) / 1_000)
+    }
+
+    fn build_module(&mut self, service: u32, module: crate::module::ServiceModule) {
+        match self.plan_module(service, module) {
+            Ok(cost_cents) => {
+                let tick = self.tick;
+                let Some(s) = self.services.iter_mut().find(|s| s.id == service) else { return };
+                if !s.modules.insert(crate::module::BuiltModule { module, built: tick, paid_cents: cost_cents }) {
+                    return;
+                }
+                let kind = s.kind;
+                self.treasury.pay_works(cost_cents);
+                self.events.push(SimEvent::ModuleBuilt { kind, module, cost_cents });
+            }
+            Err(error) => self.events.push(SimEvent::CommandRejected { error: CommandError::Module(error) }),
+        }
+    }
+
+    fn remove_module(&mut self, service: u32, module: crate::module::ServiceModule) {
+        use crate::module::ModuleError as E;
+        let error = if !self.modules_on() {
+            Some(E::Unavailable)
+        } else {
+            match self.services.iter().find(|s| s.id == service) {
+                None => Some(E::NoService),
+                Some(s) if !s.modules.has(module) => Some(E::NotBuilt),
+                Some(_) => None,
+            }
+        };
+        if let Some(error) = error {
+            self.events.push(SimEvent::CommandRejected { error: CommandError::Module(error) });
+            return;
+        }
+        let refund_cents = self.module_refund_cents(service, module).unwrap_or(0);
+        let Some(s) = self.services.iter_mut().find(|s| s.id == service) else { return };
+        s.modules.remove(module);
+        let kind = s.kind;
+        self.treasury.pay_works(-refund_cents);
+        self.events.push(SimEvent::ModuleRemoved { kind, module, refund_cents });
     }
 
     fn remove_service(&mut self, id: u32) {
@@ -5613,6 +5712,51 @@ mod tests {
         assert!(
             schooled.nature_budget().service_upkeep_cents
                 >= ServiceKind::ElementarySchool.education_upkeep_cents() + ServiceKind::HighSchool.education_upkeep_cents()
+        );
+    }
+
+    #[test]
+    fn a_classroom_wing_adds_places_and_upkeep_and_refunds_by_age() {
+        use crate::module::{ModuleError, ServiceModule};
+        let mut town = school_town(&[(ServiceKind::ElementarySchool, 45)]);
+        live(&mut town, 2);
+        let id = town.services()[0].id;
+        let upkeep = town.nature_budget().service_upkeep_cents;
+        let wing = Command::BuildModule { service: id, module: ServiceModule::ClassroomWing };
+        town.queue(wing.clone());
+        let built = SimEvent::ModuleBuilt { kind: ServiceKind::ElementarySchool, module: ServiceModule::ClassroomWing, cost_cents: 320_000 };
+        assert!(town.tick().events.contains(&built));
+        assert_eq!(town.services()[0].school_places(), 1_800);
+        assert_eq!(town.nature_budget().service_upkeep_cents, upkeep + 60_000);
+        let day = town.config().ticks_per_day as u32;
+        live(&mut town, day);
+        assert_eq!(town.education().unwrap().places[0], 1_800);
+        // Refus : déjà là, étranger à l'école, service inconnu.
+        assert_eq!(rejects(&mut town, wing), [CommandError::Module(ModuleError::AlreadyBuilt)]);
+        assert_eq!(
+            rejects(&mut town, Command::BuildModule { service: id, module: ServiceModule::FireBay }),
+            [CommandError::Module(ModuleError::NotForService)]
+        );
+        assert_eq!(
+            rejects(&mut town, Command::RemoveModule { service: 99, module: ServiceModule::ClassroomWing }),
+            [CommandError::Module(ModuleError::NoService)]
+        );
+        // Démoli dans le mois : 90 % rendus.
+        town.queue(Command::RemoveModule { service: id, module: ServiceModule::ClassroomWing });
+        let removed = SimEvent::ModuleRemoved { kind: ServiceKind::ElementarySchool, module: ServiceModule::ClassroomWing, refund_cents: 288_000 };
+        assert!(town.tick().events.contains(&removed));
+        assert_eq!(town.services()[0].school_places(), 1_200);
+        assert_eq!(
+            rejects(&mut town, Command::RemoveModule { service: id, module: ServiceModule::ClassroomWing }),
+            [CommandError::Module(ModuleError::NotBuilt)]
+        );
+        // Avant les règles 38 : refusé.
+        let mut old = smog_town(MODULE_RULES - 1, &[(ServiceKind::ElementarySchool, 45)]);
+        old.tick();
+        let id = old.services()[0].id;
+        assert_eq!(
+            rejects(&mut old, Command::BuildModule { service: id, module: ServiceModule::ClassroomWing }),
+            [CommandError::Module(ModuleError::Unavailable)]
         );
     }
 

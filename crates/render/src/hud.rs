@@ -3002,12 +3002,17 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
     }
     let upkeep = kind.upkeep_cents()
         + kind.water_upkeep_cents()
-        + kind.garbage_upkeep_cents()
-        + kind.health_upkeep_cents()
-        + kind.police_upkeep_cents()
-        + kind.fire_upkeep_cents();
+        + service.garbage_upkeep_cents()
+        + service.health_upkeep_cents()
+        + service.police_upkeep_cents()
+        + service.fire_upkeep_cents()
+        + service.education_upkeep_cents();
     if upkeep > 0 {
         rows.push((texts.text("info-upkeep"), per_month(upkeep)));
+    }
+    if !service.modules.is_empty() {
+        let names: Vec<String> = service.modules.iter().map(|b| texts.text(b.module.message_key())).collect();
+        rows.push((texts.text("info-modules"), names.join(", ")));
     }
     let peak = kind.power_peak_kw();
     if peak > 0 {
@@ -3052,24 +3057,24 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
             texts.format("info-air-value", &[("percent", Arg::from(f64::from(air) / 10.0)), ("meters", Arg::from(meters))]),
         ));
     }
-    if kind.garbage_trucks() > 0 {
+    if service.garbage_trucks() > 0 {
         let t = |kg: u64| Arg::from((kg as f64 / 100.0).round() / 10.0);
         let rate = world.garbage().map_or(0, |g| g.rate_kg_day(index));
-        rows.push((texts.text("info-trucks"), kind.garbage_trucks().to_string()));
-        rows.push((texts.text("info-garbage-collection"), texts.format("info-tonnes-day-value", &[("now", t(rate)), ("peak", t(kind.collect_kg_day()))])));
+        rows.push((texts.text("info-trucks"), service.garbage_trucks().to_string()));
+        rows.push((texts.text("info-garbage-collection"), texts.format("info-tonnes-day-value", &[("now", t(rate)), ("peak", t(service.collect_kg_day()))])));
         let room = kind.landfill_capacity_kg();
         if room > 0 {
             let stored = world.garbage().map_or(0, |g| g.stored_kg(id));
             rows.push((texts.text("info-landfill"), texts.format("info-tonnes-value", &[("now", t(stored)), ("peak", t(room))])));
         }
     }
-    let vehicles = kind.ambulances() + kind.hearses();
+    let vehicles = service.ambulances() + kind.hearses();
     if vehicles > 0 {
         let rate = world.health().map_or(0, |h| h.rate_per_day(index));
-        let (label, value, peak) = if kind.ambulances() > 0 {
-            ("info-ambulances", "info-patients-value", kind.patients_per_day())
+        let (label, value, peak) = if service.ambulances() > 0 {
+            ("info-ambulances", "info-patients-value", service.patients_per_day())
         } else {
-            ("info-hearses", "info-bodies-value", kind.bodies_per_day())
+            ("info-hearses", "info-bodies-value", service.bodies_per_day())
         };
         rows.push((texts.text(label), vehicles.to_string()));
         rows.push((texts.text("info-health-service"), texts.format(value, &[("now", Arg::from(rate)), ("peak", Arg::from(peak))])));
@@ -3078,34 +3083,37 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
             rows.push((texts.text("info-graves"), texts.format("info-graves-value", &[("now", Arg::from(used)), ("peak", Arg::from(kind.graves()))])));
         }
     }
-    if kind.fire_trucks() > 0 {
+    if service.fire_trucks() > 0 {
         let fire = world.fire();
         let out = fire.map_or(0, |f| f.out_of(index, world.current_tick()));
         rows.push((
             texts.text("info-fire-trucks"),
-            texts.format("info-trucks-out-value", &[("out", Arg::from(out)), ("total", Arg::from(kind.fire_trucks()))]),
+            texts.format("info-trucks-out-value", &[("out", Arg::from(out)), ("total", Arg::from(service.fire_trucks()))]),
         ));
         rows.push((texts.text("info-fires-put-out"), fire.map_or(0, |f| f.put_out_today(index)).to_string()));
     }
-    if kind.school_places() > 0 {
+    if service.school_places() > 0 {
         let students = world.education().map_or(0, |e| e.students(index));
-        rows.push((texts.text("info-students"), texts.format("info-graves-value", &[("now", Arg::from(students)), ("peak", Arg::from(kind.school_places()))])));
+        rows.push((
+            texts.text("info-students"),
+            texts.format("info-graves-value", &[("now", Arg::from(students)), ("peak", Arg::from(service.school_places()))]),
+        ));
         if kind.school_buses() > 0 {
             rows.push((texts.text("info-school-buses"), kind.school_buses().to_string()));
         }
     }
-    if kind.patrol_cars() > 0 {
-        rows.push((texts.text("info-patrol-cars"), kind.patrol_cars().to_string()));
+    if service.patrol_cars() > 0 {
+        rows.push((texts.text("info-patrol-cars"), service.patrol_cars().to_string()));
         let rate = world.police().map_or(0, |p| p.rate_per_day(index));
         rows.push((
             texts.text("info-health-service"),
-            texts.format("info-cases-value", &[("now", Arg::from(rate)), ("peak", Arg::from(kind.cases_per_day()))]),
+            texts.format("info-cases-value", &[("now", Arg::from(rate)), ("peak", Arg::from(service.cases_per_day()))]),
         ));
     }
-    if kind.jail_places() > 0 {
+    if service.jail_places() > 0 {
         let held = world.police().map_or(0, |p| p.held(id));
         let label = if kind == sim_core::ServiceKind::Prison { "info-inmates" } else { "info-cells" };
-        rows.push((texts.text(label), texts.format("info-graves-value", &[("now", Arg::from(held)), ("peak", Arg::from(kind.jail_places()))])));
+        rows.push((texts.text(label), texts.format("info-graves-value", &[("now", Arg::from(held)), ("peak", Arg::from(service.jail_places()))])));
     }
     let ground = kind.ground_emission();
     if ground > 0 {

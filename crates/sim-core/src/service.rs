@@ -352,6 +352,8 @@ pub struct Service {
     pub id: u32,
     pub kind: ServiceKind,
     pub plot: Plot,
+    /// Modules construits (règles 38 et plus, voir [`crate::module`]).
+    pub modules: crate::module::Modules,
 }
 
 /// Ce que donnerait une pose.
