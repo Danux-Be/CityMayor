@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use crate::building::Buildings;
 use crate::coverage::{Reach, sweep};
 use crate::fixed::Fixed;
+use crate::heli::{AIR_PATIENTS_PER_DAY, SORTIES_PER_ROUND, SortieKind, sweep_slots};
 use crate::ids::BuildingId;
 use crate::lots::LotLayer;
 use crate::road::RoadNetwork;
@@ -136,6 +137,8 @@ pub struct HealthInputs<'a> {
     pub risk_bp: &'a [u32],
     pub ticks_per_day: u64,
     pub now: Tick,
+    /// Évacuations par hélicoptère (règles 41).
+    pub air: bool,
 }
 
 /// État de la santé de la ville.
@@ -171,6 +174,14 @@ pub struct Health {
     pub funeral_capacity: u64,
     /// Cimetières pleins.
     pub full_cemeteries: u32,
+    /// Règles 41 : logements hors de portée des ambulances que les
+    /// hélicoptères atteignent, par service ; report de leur capacité.
+    air_rounds: Vec<Vec<u32>>,
+    air_carry: Vec<u64>,
+    /// Évacuations de la dernière tournée : service (indice), logement.
+    sorties: Vec<(usize, u32)>,
+    /// Patients que les hélicoptères évacuent par jour, au plus.
+    pub air_capacity: u64,
     last_round: Option<Tick>,
     dirty: bool,
     complete_seen: usize,
@@ -182,6 +193,12 @@ fn draw(n: u64, bp: u64, per_day: u64, seed: u64) -> u64 {
 }
 
 impl Health {
+    /// Évacuations de la dernière tournée : service (indice), logement.
+    #[must_use]
+    pub fn sorties(&self) -> &[(usize, u32)] {
+        &self.sorties
+    }
+
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
     }
@@ -270,12 +287,21 @@ impl Health {
             let (roads, lots, buildings, services, now) = (input.roads, input.lots, input.buildings, input.services, input.now);
             self.care = Reach::compute(roads, lots, buildings, services, now, CARE_RANGE_MS, |k| k.ambulances() > 0);
             self.funeral = Reach::compute(roads, lots, buildings, services, now, CARE_RANGE_MS, |k| k.hearses() > 0);
+            self.air_rounds = if input.air {
+                crate::heli::air_rounds(lots, buildings, services, &self.care, |s| s.kind.air_mission() == Some(SortieKind::Medical), |b| b.is_household())
+            } else {
+                Vec::new()
+            };
             self.dirty = false;
             self.complete_seen = complete;
         }
         if self.service_carry.len() != input.services.len() {
             self.service_carry = vec![0; input.services.len()];
         }
+        if input.air && self.air_carry.len() != input.services.len() {
+            self.air_carry = vec![0; input.services.len()];
+        }
+        self.sorties.clear();
 
         // --- maladie, guérison et décès, logement par logement.
         let mut live = vec![false; slots];
@@ -318,7 +344,7 @@ impl Health {
         // --- soins, puis corbillards, installation par installation.
         self.rates = vec![0; input.services.len()];
         self.graves.retain(|id, _| input.services.iter().any(|s| s.id == *id));
-        let (mut care, mut funeral, mut full) = (0u64, 0u64, 0u32);
+        let (mut care, mut funeral, mut full, mut air_care) = (0u64, 0u64, 0u32, 0u64);
         for (index, service) in input.services.iter().enumerate() {
             let kind = service.kind;
             let (patients, bodies) = (service.patients_per_day(), service.bodies_per_day());
@@ -346,6 +372,17 @@ impl Health {
                 sweep(&mut self.bodies, self.funeral.round(index), budget)
             };
             self.rates[index] = (taken * per_day / ROUND_TICKS).min(per);
+            // Hélicoptère : malades hors de portée des ambulances.
+            if let Some(round) = self.air_rounds.get(index).filter(|r| !r.is_empty()) {
+                let per_air = AIR_PATIENTS_PER_DAY * u64::from(service.helicopters());
+                air_care += per_air;
+                let carry = &mut self.air_carry[index];
+                *carry += per_air * ROUND_TICKS;
+                let budget = *carry / per_day;
+                *carry %= per_day;
+                let (_, served) = sweep_slots(&mut self.sick, round, budget, SORTIES_PER_ROUND);
+                self.sorties.extend(served.into_iter().map(|slot| (index, slot)));
+            }
             if room > 0 {
                 *self.graves.entry(service.id).or_default() += taken;
             }
@@ -356,6 +393,7 @@ impl Health {
             *w = if self.bodies[slot] > 0 { w.saturating_add(1) } else { 0 };
         }
         self.care_capacity = care;
+        self.air_capacity = air_care;
         self.funeral_capacity = funeral;
         self.full_cemeteries = full;
         self.deaths_per_day = died * per_day / ROUND_TICKS;

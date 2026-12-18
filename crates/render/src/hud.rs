@@ -5707,6 +5707,7 @@ fn module_hint(world: &World, texts: &Texts, id: u32, module: sim_core::ServiceM
         Gain::Graves(_) => lines.push(line("module-gain-graves", service.graves(), after.graves())),
         Gain::Room(_) => lines.push(line("module-gain-landfill", service.landfill_capacity_kg() / 1_000, after.landfill_capacity_kg() / 1_000)),
         Gain::Output(_) => lines.push(line("module-gain-output", u64::from(service.power_peak_kw() / 1_000), u64::from(after.power_peak_kw() / 1_000))),
+        Gain::Helicopters(_) => lines.push(line("module-gain-helicopters", service.helicopters().into(), after.helicopters().into())),
     }
     let upkeep = sim_core::Service::total_upkeep_cents;
     lines.push(texts.format(

@@ -279,6 +279,7 @@ conflict-cancel = Cancel
 module-gain-graves = Graves: { $before } → { $after }
 module-gain-landfill = Landfill room: { $before } → { $after } t
 module-gain-output = Peak output: { $before } → { $after } MW
+module-gain-helicopters = Helicopters: { $before } → { $after }
 module-cost = Costs { $cost }, upkeep +{ $upkeep } per month
 module-refund = Demolishing refunds { $refund } ({ $percent } % of the { $paid } paid)
 info-per-month = { $value } / month

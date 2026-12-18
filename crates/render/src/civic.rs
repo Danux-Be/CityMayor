@@ -291,6 +291,8 @@ enum Extra {
     Tank { at: [f32; 2], radius: f32, height: f32 },
     /// Conteneurs de batteries.
     Containers(Vec<Footprint>),
+    /// Hélistation sur le toit : socle depuis l'égout, plate-forme, « H ».
+    Pad(Pad),
 }
 
 /// Soins et secours (repère de la parcelle).
@@ -655,6 +657,17 @@ impl Civic {
             }
         } else if aid {
             Self::aid_layout(kind, lot, &body, height, classic, &mut dice, &mut wings, &mut annex);
+            // Hélistation (règles 41) : plate-forme sur le toit du corps,
+            // vers la gauche (le mât est à droite), au-dessus du faîte.
+            if matches!(kind, ServiceKind::PoliceStation | ServiceKind::PoliceHeadquarters | ServiceKind::FireStation) {
+                let radius = (body.width().min(body.depth()) * 0.42).clamp(3.5, 5.5);
+                let r = if body.width() > 2.0 * radius + 8.0 { body.r0 + radius + 1.0 } else { (body.r0 + body.r1) * 0.5 };
+                let f = (body.f0 + body.f1) * 0.5;
+                let rise = roof.map_or(0.0, |(_, pitch)| body.depth() * 0.5 * pitch.tan());
+                let pad = Pad { at: [r, f], radius, roof: Some(height + rise) };
+                let fp = Footprint { r0: r - radius, r1: r + radius, f0: f - radius, f1: f + radius };
+                annex.reserves.push(Reserve { module: ServiceModule::Helipad, fp, extra: Extra::Pad(pad) });
+            }
         } else if works {
             Self::works_layout(kind, lot, &body, &mut dice, &mut annex);
         } else if depot {
@@ -1369,12 +1382,14 @@ impl Civic {
     /// Hélistations (lot A6a) : centre du marquage (monde, hauteur de
     /// l'aire), comme les dessine `aid_buildings`.
     #[must_use]
-    pub fn helipads(&self, world: &World, lot: &Lot) -> Vec<[f32; 3]> {
+    pub fn helipads(&self, world: &World, lot: &Lot, modules: &sim_core::Modules) -> Vec<[f32; 3]> {
         let floor = service_floor(world, lot);
         let level = floor + self.raise;
+        let bought = self.built(modules).filter_map(|r| if let Extra::Pad(pad) = &r.extra { Some(pad) } else { None });
         self.annex
             .pads
             .iter()
+            .chain(bought)
             .map(|pad| {
                 let c = lot.at(pad.at[0], pad.at[1]);
                 let y = match pad.roof {
@@ -1850,6 +1865,7 @@ impl Civic {
                         cuboid(mesh, lot, u, floor - 0.3, floor + 2.6, Layer::Concrete, Layer::FlatRoof, [0.92, 0.92, 0.9]);
                     }
                 }
+                Extra::Pad(pad) => self.roof_pad(mesh, lot, pad, level, false),
                 _ => {}
             }
             return;
@@ -1944,7 +1960,24 @@ impl Civic {
                     walls_only(mesh, lot, &grow(u, 0.02), floor + 1.7, floor + 2.2, [0.3, 0.32, 0.36]);
                 }
             }
+            Extra::Pad(pad) => self.roof_pad(mesh, lot, pad, level, true),
         }
+    }
+
+    /// Hélistation de toit : socle de béton depuis l'égout (il traverse un
+    /// toit en pente), plate-forme, garde-corps, marquage.
+    fn roof_pad(&self, mesh: &mut UrbanMesh, lot: &Lot, pad: &Pad, level: f32, near: bool) {
+        // Même hauteur que `helipads` : 1,1 m au-dessus de `roof`.
+        let top = level + pad.roof.unwrap_or(self.height) + 1.1;
+        let r = pad.radius;
+        let deck = Footprint { r0: pad.at[0] - r, r1: pad.at[0] + r, f0: pad.at[1] - r, f1: pad.at[1] + r };
+        let core = grow(&deck, -r * 0.45);
+        cuboid(mesh, lot, &core, level + self.height - 0.5, top - 0.3, Layer::Concrete, Layer::Concrete, [0.7, 0.71, 0.72]);
+        cuboid(mesh, lot, &deck, top - 0.3, top, Layer::Concrete, Layer::Concrete, [0.62, 0.63, 0.64]);
+        if near {
+            walls_only(mesh, lot, &grow(&deck, 0.05), top, top + 0.25, [0.85, 0.75, 0.2]);
+        }
+        helipad(mesh, lot, pad, top, near);
     }
 
     /// Remise, barre de l'hôpital, tour de séchage, hélistation du toit,
@@ -3341,6 +3374,14 @@ mod tests {
                             "{kind:?} : {m:?} hors de la parcelle {fp:?}"
                         );
                         assert!(fp.width() > 2.5 && fp.depth() > 2.5, "{kind:?} : {m:?} trop petit {fp:?}");
+                        // Hélistation de toit : au-dessus du corps, par construction.
+                        if matches!(r.extra, Extra::Pad(_)) {
+                            assert!(
+                                base.iter().any(|b| b.r0 <= fp.r0 + 0.01 && fp.r1 <= b.r1 + 0.01 && b.f0 <= fp.f0 + 0.01 && fp.f1 <= b.f1 + 0.01),
+                                "{kind:?} : hélistation hors du toit"
+                            );
+                            continue;
+                        }
                         for b in &base {
                             assert!(!overlap(&fp, b), "{kind:?} : {m:?} {fp:?} chevauche {b:?}");
                         }

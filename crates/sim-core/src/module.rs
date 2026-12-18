@@ -28,6 +28,8 @@ use crate::time::Tick;
 pub const MAX_MODULES: usize = 4;
 /// Prix et entretien d'un module, en millièmes de la part qu'il ajoute.
 const PRICE_OF_GAIN_PERMILLE: u64 = 800;
+/// Part d'une hélistation (prix et entretien), en millièmes du service.
+const HELIPAD_SHARE_PERMILLE: u64 = 300;
 /// Mois de jeu dans une année, pour le remboursement.
 const MONTHS_PER_YEAR: u64 = 12;
 
@@ -76,6 +78,9 @@ pub enum ServiceModule {
     ExtraField,
     /// Aile de détention (prison, extension) : détention +50 %.
     DetentionWing,
+    /// Hélistation (commissariat, hôtel de police, caserne ; règles 41) :
+    /// un hélicoptère.
+    Helipad,
 }
 
 /// Ce qu'un module change.
@@ -113,10 +118,12 @@ pub enum Gain {
     Room(u64),
     /// Production d'une centrale, en millièmes de plus.
     Output(u64),
+    /// Hélicoptères de plus.
+    Helicopters(u32),
 }
 
 impl ServiceModule {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::ClassroomWing,
         Self::TeachingBuilding,
         Self::ConsultationWing,
@@ -138,6 +145,7 @@ impl ServiceModule {
         Self::NewCell,
         Self::ExtraField,
         Self::DetentionWing,
+        Self::Helipad,
     ];
 
     /// Nom stable (sauvegardes).
@@ -165,6 +173,7 @@ impl ServiceModule {
             Self::NewCell => "new_cell",
             Self::ExtraField => "extra_field",
             Self::DetentionWing => "detention_wing",
+            Self::Helipad => "helipad",
         }
     }
 
@@ -197,6 +206,7 @@ impl ServiceModule {
             Self::NewCell => "module-new-cell",
             Self::ExtraField => "module-extra-field",
             Self::DetentionWing => "module-detention-wing",
+            Self::Helipad => "module-helipad",
         }
     }
 
@@ -208,6 +218,7 @@ impl ServiceModule {
                 crate::world::NETWORK_MODULE_RULES
             }
             Self::NewSection | Self::NewCell | Self::ExtraField | Self::DetentionWing => crate::world::EXTENSION_RULES,
+            Self::Helipad => crate::world::HELICOPTER_RULES,
             _ => crate::world::MODULE_RULES,
         }
     }
@@ -263,6 +274,7 @@ impl ServiceModule {
             (Self::NewCell, K::Landfill) => Gain::Room(1_000),
             (Self::ExtraField, K::SolarStation) => Gain::Output(500),
             (Self::DetentionWing, K::Prison) => Gain::Jail(500),
+            (Self::Helipad, K::PoliceStation | K::PoliceHeadquarters | K::FireStation) => Gain::Helicopters(1),
             _ => return None,
         })
     }
@@ -309,6 +321,8 @@ impl ServiceModule {
             Some(Gain::FireTrucks(n)) => ratio(n, kind.fire_trucks()),
             Some(Gain::PatrolCars(n)) => ratio(n, kind.patrol_cars()),
             Some(Gain::GarbageTrucks(n)) => ratio(n, kind.garbage_trucks()),
+            // Un appareil et sa plate-forme : 30 % du service.
+            Some(Gain::Helicopters(_)) => HELIPAD_SHARE_PERMILLE,
             None => 0,
         }
     }
@@ -607,6 +621,13 @@ impl Service {
     #[must_use]
     pub fn fire_trucks(&self) -> u32 {
         self.kind.fire_trucks() + self.gains().map(|(_, g)| if let Gain::FireTrucks(n) = g { n } else { 0 }).sum::<u32>()
+    }
+
+    /// Hélicoptères (règles 41 : l'hôpital, la base des pompiers, les
+    /// hélistations achetées).
+    #[must_use]
+    pub fn helicopters(&self) -> u32 {
+        self.kind.helicopters() + self.gains().map(|(_, g)| if let Gain::Helicopters(n) = g { n } else { 0 }).sum::<u32>()
     }
 
     /// Voitures de patrouille.

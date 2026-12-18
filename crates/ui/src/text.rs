@@ -301,6 +301,7 @@ mod tests {
             "error-extension-under-road",
             "module-gain-landfill",
             "module-gain-output",
+            "module-gain-helicopters",
             "module-cost",
             "module-refund",
         ]);

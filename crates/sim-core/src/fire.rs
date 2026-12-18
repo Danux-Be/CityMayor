@@ -20,12 +20,15 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::building::{Building, BuildingKind, Buildings};
 use crate::coverage::{Reach, draw};
 use crate::fixed::Fixed;
+use crate::heli::{self, SortieKind};
 use crate::ids::{BuildingId, TileId};
 use crate::lots::LotLayer;
 use crate::road::RoadNetwork;
 use crate::service::{Service, ServiceKind};
 use crate::time::Tick;
 
+/// Extinction par un hélicoptère seul (ticks).
+pub const AIR_EXTINGUISH_TICKS: u64 = 2 * EXTINGUISH_TICKS;
 /// Intervalle entre deux tournées (ticks : 4 min de jeu).
 pub const ROUND_TICKS: u64 = 20;
 /// Temps de route maximal d'un camion de pompiers (ms : 10 min).
@@ -93,6 +96,8 @@ pub struct Blaze {
     pub damage: u32,
     /// Caserne qui intervient (indice de service) et arrivée du camion.
     pub truck: Option<(usize, Tick)>,
+    /// Hélicoptère qui largue de l'eau (règles 41) : base et arrivée.
+    pub air: Option<(usize, Tick)>,
 }
 
 impl Blaze {
@@ -100,6 +105,12 @@ impl Blaze {
     #[must_use]
     pub fn fighting(&self, now: Tick) -> bool {
         self.truck.is_some_and(|(_, at)| now >= at)
+    }
+
+    /// L'hélicoptère largue-t-il de l'eau ?
+    #[must_use]
+    pub fn bombing(&self, now: Tick) -> bool {
+        self.air.is_some_and(|(_, at)| now >= at)
     }
 }
 
@@ -119,6 +130,8 @@ pub struct FireInputs<'a> {
     pub weather_permille: u64,
     pub ticks_per_day: u64,
     pub now: Tick,
+    /// Hélicoptères bombardiers d'eau (règles 41).
+    pub air: bool,
 }
 
 /// Ce qu'une tournée a changé dans la ville.
@@ -128,6 +141,8 @@ pub struct FireReport {
     pub ignited: Vec<BuildingId>,
     /// Bâtiments détruits par le feu (à retirer).
     pub destroyed: Vec<BuildingId>,
+    /// Hélicoptères partis : base (indice de service), bâtiment, arrivée.
+    pub sorties: Vec<(usize, BuildingId, Tick)>,
 }
 
 /// Incendies et casernes.
@@ -156,9 +171,55 @@ pub struct Fire {
     /// Camions de toutes les casernes, et ceux qui sont dehors.
     pub trucks: u32,
     pub trucks_out: u32,
+    /// Bombardiers d'eau des bases, et ceux qui sont dehors.
+    pub helicopters: u32,
+    pub helicopters_out: u32,
+    /// Par base : retour des hélicoptères partis.
+    air_returns: Vec<Vec<Tick>>,
     last_round: Option<Tick>,
     dirty: bool,
     complete_seen: usize,
+}
+
+impl Fire {
+    /// Envoie les bombardiers d'eau libres sur les feux qu'aucun camion
+    /// n'atteint avant eux.
+    fn dispatch_air(&mut self, input: &FireInputs<'_>, ms_per_tick: u64, report: &mut FireReport) {
+        let now = input.now;
+        let bases: Vec<(usize, u32)> = input
+            .services
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind.air_mission() == Some(SortieKind::Fire))
+            .map(|(i, s)| (i, s.helicopters()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        if bases.is_empty() {
+            return;
+        }
+        let mut waiting: Vec<(Tick, u32)> = self.blazes.iter().filter(|(_, b)| b.air.is_none()).map(|(slot, b)| (b.started, *slot)).collect();
+        waiting.sort_unstable();
+        for (_, slot) in waiting {
+            let id = BuildingId::new(slot);
+            let Some(target) = input.buildings.get(id).and_then(|b| input.lots.at(b.tile)).map(|l| l.center) else { continue };
+            let best = bases
+                .iter()
+                .filter(|(i, n)| (self.air_returns[*i].len() as u32) < *n)
+                .map(|(i, _)| (heli::distance_m(heli::base_point(&input.services[*i]), target), *i))
+                .filter(|(d, _)| *d <= heli::AIR_RANGE_M)
+                .min();
+            let Some((_, index)) = best else { continue };
+            let flight = heli::flight_ms(heli::base_point(&input.services[index]), target).div_ceil(ms_per_tick);
+            let arrives = Tick::new(now.raw() + flight);
+            let Some(blaze) = self.blazes.get_mut(&slot) else { continue };
+            if blaze.truck.is_some_and(|(_, at)| at <= arrives) {
+                continue;
+            }
+            blaze.air = Some((index, arrives));
+            self.air_returns[index].push(Tick::new(arrives.raw() + AIR_EXTINGUISH_TICKS + flight));
+            report.sorties.push((index, id, arrives));
+        }
+    }
 }
 
 /// Bâtiments livrés dont la parcelle touche presque celle de `id` : centres
@@ -260,7 +321,7 @@ impl Fire {
     /// Met le feu à la case `slot` (tests et visites guidées).
     pub fn ignite(&mut self, slot: usize, now: Tick) {
         if let std::collections::btree_map::Entry::Vacant(e) = self.blazes.entry(slot as u32) {
-            e.insert(Blaze { started: now, damage: 0, truck: None });
+            e.insert(Blaze { started: now, damage: 0, truck: None, air: None });
             self.starts.push_back(now);
         }
     }
@@ -291,7 +352,10 @@ impl Fire {
             self.returns = vec![Vec::new(); input.services.len()];
             self.put_out = vec![VecDeque::new(); input.services.len()];
         }
-        for r in &mut self.returns {
+        if self.air_returns.len() != input.services.len() {
+            self.air_returns = vec![Vec::new(); input.services.len()];
+        }
+        for r in self.returns.iter_mut().chain(self.air_returns.iter_mut()) {
             r.retain(|t| *t > now);
         }
 
@@ -309,7 +373,7 @@ impl Fire {
                 bp /= 2;
             }
             if draw(1, bp, ROUND_TICKS, per_day, (tick << 24) ^ ((slot as u64) << 3) ^ 0xF1) > 0 {
-                self.blazes.insert(slot as u32, Blaze { started: now, damage: 0, truck: None });
+                self.blazes.insert(slot as u32, Blaze { started: now, damage: 0, truck: None, air: None });
                 report.ignited.push(id);
             }
         }
@@ -317,7 +381,7 @@ impl Fire {
         // --- propagation aux voisins (feux avancés, pompiers pas encore là).
         let mut spread = Vec::new();
         for (slot, blaze) in &self.blazes {
-            if blaze.damage < SPREAD_FROM_PERMILLE || blaze.fighting(now) {
+            if blaze.damage < SPREAD_FROM_PERMILLE || blaze.fighting(now) || blaze.bombing(now) {
                 continue;
             }
             for id in neighbours(input, BuildingId::new(*slot)) {
@@ -328,7 +392,7 @@ impl Fire {
         }
         for id in spread {
             if let std::collections::btree_map::Entry::Vacant(e) = self.blazes.entry(id.raw()) {
-                e.insert(Blaze { started: now, damage: 0, truck: None });
+                e.insert(Blaze { started: now, damage: 0, truck: None, air: None });
                 report.ignited.push(id);
             }
         }
@@ -354,6 +418,12 @@ impl Fire {
             }
         }
 
+        // --- hélicoptères (règles 41) : un par feu, quand il y est avant le
+        // camion ; la base libre la plus proche à vol d'oiseau.
+        if input.air {
+            self.dispatch_air(input, ms_per_tick, &mut report);
+        }
+
         // --- dégâts, extinction, destruction.
         let burn = (1_000 * ROUND_TICKS / BURN_TICKS) as u32;
         let mut out = Vec::new();
@@ -368,7 +438,19 @@ impl Fire {
                         continue;
                     }
                 }
-                _ => blaze.damage += burn,
+                _ => match blaze.air {
+                    // Seul, le largage freine le feu de deux tiers et
+                    // l'éteint en deux fois le temps d'un camion.
+                    Some((index, at)) if now >= at => {
+                        blaze.damage += burn / 3;
+                        if tick >= at.raw() + AIR_EXTINGUISH_TICKS && blaze.damage < 1_000 {
+                            out.push(*slot);
+                            self.put_out[index].push_back(now);
+                            continue;
+                        }
+                    }
+                    _ => blaze.damage += burn,
+                },
             }
             if blaze.damage >= 1_000 {
                 out.push(*slot);
@@ -392,6 +474,9 @@ impl Fire {
         self.destroyed_today = self.losses.len() as u32;
         self.trucks = input.services.iter().map(Service::fire_trucks).sum();
         self.trucks_out = self.returns.iter().map(|r| r.len() as u32).sum();
+        self.helicopters =
+            if input.air { input.services.iter().filter(|s| s.kind.air_mission() == Some(SortieKind::Fire)).map(Service::helicopters).sum() } else { 0 };
+        self.helicopters_out = self.air_returns.iter().map(|r| r.len() as u32).sum();
         self.last_round = Some(now);
         report
     }

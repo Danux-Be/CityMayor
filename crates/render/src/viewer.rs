@@ -4014,7 +4014,11 @@ impl Tour {
         // étape d'une sortie (« helico-étape-pour-cent-nom »).
         if let Ok(kind) = std::env::var("CITYMAYOR_HELICOS") {
             views.clear();
-            let livery = if kind == "medical" { "sante" } else { "pompiers" };
+            let livery = match kind.as_str() {
+                "medical" => "sante",
+                "police" => "police",
+                _ => "pompiers",
+            };
             for (leg, percent, label, yaw, pitch, distance) in HELICOPTER_VIEWS {
                 views.push((format!("helico-{leg}-{percent}-{label}-{livery}"), Vec3::ZERO, yaw, pitch, distance));
             }
@@ -4044,6 +4048,17 @@ impl Tour {
             views.retain(|v| only.split(',').any(|n| n.strip_suffix('*').map_or(n == v.0, |p| v.0.starts_with(p))));
         }
         Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views, times: Vec::new() }
+    }
+}
+
+/// Livrée suivie par une vue « helico-… ».
+fn helicopter_of_view(name: &str) -> usize {
+    if name.ends_with("-sante") {
+        crate::helicopters::MEDICAL
+    } else if name.ends_with("-police") {
+        crate::helicopters::POLICE
+    } else {
+        crate::helicopters::FIRE
     }
 }
 
@@ -4138,14 +4153,14 @@ fn tour_step(
         // Vues « helico-… » : la sortie mise à l'étape voulue.
         let parts: Vec<&str> = name.split('-').collect();
         if parts.len() > 3 && parts[0] == "helico" {
-            let kind = if name.ends_with("-sante") { crate::helicopters::MEDICAL } else { crate::helicopters::FIRE };
+            let kind = helicopter_of_view(&name);
             if let (Ok(leg), Ok(percent)) = (parts[1].parse::<usize>(), parts[2].parse::<f32>()) {
                 craft.helicopters.seek(&sim.world, kind, leg, percent / 100.0);
             }
         }
     }
     if name.starts_with("helico-") {
-        let kind = if name.ends_with("-sante") { crate::helicopters::MEDICAL } else { crate::helicopters::FIRE };
+        let kind = helicopter_of_view(&name);
         if let Some(pose) = craft.helicopters.poses().iter().find(|p| p.kind == kind) {
             // La visée reste au sol : on la prend sur la droite qui va de
             // l'œil voulu à l'appareil, là où elle touche le sol.

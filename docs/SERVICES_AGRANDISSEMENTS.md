@@ -167,7 +167,7 @@ avec la fiche.
 | **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
 | **A4** Réseaux et transports (fait) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
 | **A5** Extensions (fait) | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
-| **A6** Hélicoptères (A6a fait) | appareil modélisé et animé ; hélistations, missions sans route | 41 |
+| **A6** Hélicoptères (fait) | appareil modélisé et animé ; hélistations, missions sans route | 41 |
 
 A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
 A4 et A5 peuvent attendre ou changer d'ordre selon ce que la ville réclame
@@ -224,7 +224,31 @@ le plus.
 | Lot | Contenu | Règles |
 |---|---|---|
 | **A6a** Appareil et vol (fait) | hélicoptère modélisé dans Blender (trois livrées, rotors qui tournent, seau des pompiers), sorties visuelles depuis les hélistations existantes (hôpital, base d'hélicoptères des pompiers) | — |
-| **A6b** Simulation | hélistation achetable (police, caserne) ; missions sans route : évacuations sanitaires, largages sur les incendies, patrouilles ; les sorties suivent les missions | 41 |
+| **A6b** Simulation (fait) | hélistation achetable (police, caserne) ; missions sans route : évacuations sanitaires, largages sur les incendies, patrouilles ; les sorties suivent les missions | 41 |
+
+## Ce que fait A6b
+
+- **Appareils** (`sim-core/src/heli.rs`, règles 41) : l'hôpital en a un,
+  la base d'hélicoptères des pompiers deux. Le module **Hélistation** en
+  donne un au commissariat, à l'hôtel de police et à la caserne. Il coûte
+  30 % du service, avec autant d'entretien en plus. La plate-forme est
+  posée sur le toit du corps, au-dessus du faîte, côté opposé au mât.
+- **Vol** : à vol d'oiseau, jusqu'à 4 km de l'hélistation. Le temps de vol
+  compte une minute de mise en route, puis la distance à 42 m/s.
+- **Feux** : un bombardier d'eau libre part quand il arrive avant le
+  camion (ou qu'aucun camion ne vient). Sur place, il freine le feu de deux
+  tiers et l'empêche de gagner les voisins. Seul, il l'éteint en deux fois
+  le temps d'un camion. Il reste occupé jusqu'à son retour.
+- **Santé** : chaque appareil de l'hôpital évacue 6 malades par jour parmi
+  les logements qu'aucune ambulance n'atteint par la route, du plus proche
+  au plus loin.
+- **Police** : chaque appareil traite 12 affaires par jour hors de portée
+  des patrouilles, dans la place qui reste en cellule.
+- **Sorties** : chaque mission est notée (`World::sorties`). Le rendu y
+  envoie un appareil libre du service. À partir des règles 41, il n'y a
+  plus de vols au hasard.
+- Avant les règles 41, rien ne change : les parties se rejouent à
+  l'identique.
 
 ## Ce que fait A6a
 

@@ -128,6 +128,7 @@ module-new-section = New burial section
 module-new-cell = New landfill cell
 module-extra-field = Extra solar field
 module-detention-wing = Detention wing
+module-helipad = Helipad
 event-terrain-changed = Ground reshaped ({ $cost })
 event-undone = Undone, { $refund } refunded
 event-budget-settled = Budget for month { $month }: +${ $income } / -${ $expenses } → ${ $funds }

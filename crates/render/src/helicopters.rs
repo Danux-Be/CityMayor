@@ -251,6 +251,8 @@ fn angle_diff(a: f32, b: f32) -> f32 {
 #[derive(Clone, Debug)]
 struct Base {
     kind: usize,
+    /// Service de l'hélistation.
+    service: u32,
     /// Centre du marquage (monde, hauteur de l'aire).
     pad: [f32; 3],
     /// Cap posé (le long de la façade).
@@ -349,6 +351,8 @@ fn next(seed: &mut u64) -> u32 {
 #[derive(Debug, Default)]
 pub struct Helicopters {
     key: Option<u64>,
+    /// Règles 41 : numéro de la prochaine sortie de la simulation à prendre.
+    seen: Option<u64>,
     bases: Vec<Base>,
     clock_s: f32,
     poses: Vec<HeliPose>,
@@ -362,7 +366,8 @@ pub fn helipads(world: &World) -> Vec<(usize, [f32; 3], f32, u32)> {
     for service in world.services() {
         let kind = match service.kind {
             ServiceKind::Hospital => MEDICAL,
-            ServiceKind::FireHelicopterDepot => FIRE,
+            ServiceKind::FireHelicopterDepot | ServiceKind::FireStation => FIRE,
+            ServiceKind::PoliceStation | ServiceKind::PoliceHeadquarters => POLICE,
             _ => continue,
         };
         let lot = crate::urban::service_lot(&service.plot, false);
@@ -370,7 +375,7 @@ pub fn helipads(world: &World) -> Vec<(usize, [f32; 3], f32, u32)> {
         // Nez vers la rue, le long des jambes du « H » ; le milieu de
         // l'appareil (pas le mât) au centre de l'aire.
         let yaw = lot.front[1].atan2(lot.front[0]);
-        for at in civic.helipads(world, &lot) {
+        for at in civic.helipads(world, &lot, &service.modules) {
             let mast = [at[0] + lot.front[0] * MAST_AHEAD_M, at[1], at[2] + lot.front[1] * MAST_AHEAD_M];
             out.push((kind, mast, yaw, service.id));
         }
@@ -381,8 +386,10 @@ pub fn helipads(world: &World) -> Vec<(usize, [f32; 3], f32, u32)> {
 impl Helicopters {
     /// Reprend les hélistations si les services ou le relief ont changé.
     pub fn refresh(&mut self, world: &World) {
-        let key =
-            world.services().iter().fold(u64::from(world.terrain_revision()), |h, s| h.wrapping_mul(31).wrapping_add(u64::from(s.id) << 8 | s.kind as u64));
+        let key = world.services().iter().fold(u64::from(world.terrain_revision()), |h, s| {
+            let modules = s.modules.iter().fold(0u64, |m, b| m.wrapping_mul(7).wrapping_add(b.module as u64 + 1));
+            h.wrapping_mul(31).wrapping_add(u64::from(s.id) << 8 | s.kind as u64).wrapping_add(modules << 40)
+        });
         if self.key == Some(key) {
             return;
         }
@@ -411,7 +418,7 @@ impl Helicopters {
                 }
                 // Première sortie décalée d'une base à l'autre.
                 let next_s = self.clock_s + 8.0 + 37.0 * i as f32;
-                Base { kind, pad, yaw, targets: far, seed, legs: Vec::new(), start_s: 0.0, next_s, sorties: 0, rotor: 0.0, tail: 0.0, speed: 0.0 }
+                Base { kind, service: id, pad, yaw, targets: far, seed, legs: Vec::new(), start_s: 0.0, next_s, sorties: 0, rotor: 0.0, tail: 0.0, speed: 0.0 }
             })
             .collect();
         self.place();
@@ -426,7 +433,27 @@ impl Helicopters {
             if !b.legs.is_empty() && clock > b.start_s + b.duration() {
                 b.legs.clear();
             }
-            if b.legs.is_empty() && clock >= b.next_s {
+        }
+        // Règles 41 : les sorties de la simulation, pas de vols au hasard.
+        let missions = world.rules() >= sim_core::HELICOPTER_RULES;
+        if missions {
+            let total = world.sorties().total();
+            let seen = *self.seen.get_or_insert(total);
+            for sortie in world.sorties().iter().filter(|s| s.seq >= seen) {
+                let (x, z) = (sortie.target.x.to_f32(), sortie.target.y.to_f32());
+                let target = [x, z, ground_altitude_m(world, x, z)];
+                // Un appareil libre de ce service ; sinon la sortie n'est pas
+                // montrée (ils sont déjà tous en l'air).
+                if let Some(b) = self.bases.iter_mut().find(|b| b.service == sortie.service && b.legs.is_empty()) {
+                    b.legs = b.plan(target, world);
+                    b.start_s = clock;
+                    b.sorties += 1;
+                }
+            }
+            self.seen = Some(total);
+        }
+        for b in &mut self.bases {
+            if !missions && b.legs.is_empty() && clock >= b.next_s {
                 let mut seed = b.seed.wrapping_add(b.sorties.wrapping_mul(0x9E37_79B9_7F4A_7C15));
                 let target = b.targets[next(&mut seed) as usize % b.targets.len()];
                 b.legs = b.plan(target, world);
@@ -503,6 +530,7 @@ mod tests {
         let pad = [100.0, 30.0, 200.0];
         let mut base = Base {
             kind: FIRE,
+            service: 0,
             pad,
             yaw: 0.3,
             targets: vec![[900.0, 700.0, 0.0]],

@@ -572,6 +572,8 @@ pub struct World {
     /// Usure des routes et dépôts d'entretien (règles 37).
     road_wear: crate::wear::RoadWear,
     fire: crate::fire::Fire,
+    /// Sorties d'hélicoptère récentes (règles 41).
+    sorties: crate::heli::Sorties,
     education: crate::education::Education,
     /// Paliers (règles [`PROGRESSION_RULES`] et plus, si activés).
     progression: crate::progression::Progression,
@@ -722,7 +724,10 @@ pub struct World {
 /// 40. Extensions de parcelle : nouveau carré du cimetière, nouvelle alvéole
 ///     de la décharge, champ solaire supplémentaire, aile de détention de la
 ///     prison ; emprise accolée au fond ou sur un côté, mise à plat.
-pub const RULES: u32 = 40;
+/// 41. Hélicoptères : hélistation achetable (police, caserne) ; largages
+///     sur les feux, évacuations sanitaires et affaires hors de portée de
+///     la route, à vol d'oiseau.
+pub const RULES: u32 = 41;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -752,6 +757,9 @@ pub const NETWORK_MODULE_RULES: u32 = 39;
 
 /// Premières règles des extensions de parcelle.
 pub const EXTENSION_RULES: u32 = 40;
+
+/// Premières règles des hélicoptères des services.
+pub const HELICOPTER_RULES: u32 = 41;
 
 /// Premières règles où les routes se paient au mètre.
 pub const ROAD_PRICE_RULES: u32 = 36;
@@ -964,6 +972,7 @@ impl World {
             police: crate::police::Police::default(),
             road_wear: crate::wear::RoadWear::default(),
             fire: crate::fire::Fire::default(),
+            sorties: crate::heli::Sorties::default(),
             education: crate::education::Education::default(),
             progression: crate::progression::Progression::default(),
             pollution: crate::pollution::Pollution::default(),
@@ -2167,10 +2176,13 @@ impl World {
                 risk_bp: &risk,
                 ticks_per_day: self.config.ticks_per_day,
                 now: self.tick,
+                air: self.rules >= HELICOPTER_RULES,
             };
             for (id, left) in self.health.update(&input) {
                 self.buildings.set_occupants(id, left);
             }
+            let sorties = self.health.sorties().to_vec();
+            self.note_sorties(crate::heli::SortieKind::Medical, &sorties);
         }
         self.health.shares(self.buildings.totals().population)
     }
@@ -2197,8 +2209,11 @@ impl World {
                 unemployment: self.census.unemployment_ratio(),
                 ticks_per_day: self.config.ticks_per_day,
                 now: self.tick,
+                air: self.rules >= HELICOPTER_RULES,
             };
             self.police.update(&input);
+            let sorties = self.police.sorties().to_vec();
+            self.note_sorties(crate::heli::SortieKind::Police, &sorties);
         }
         self.police.unsafe_share(self.buildings.totals().population)
     }
@@ -3453,8 +3468,14 @@ impl World {
             weather_permille: self.fire_weather_permille(),
             ticks_per_day: self.config.ticks_per_day,
             now: self.tick,
+            air: self.rules >= HELICOPTER_RULES,
         };
         let report = self.fire.update(&input);
+        for (index, id, arrive) in &report.sorties {
+            if let (Some(service), Some(target)) = (self.services.get(*index), self.buildings.get(*id).and_then(|b| self.lots.at(b.tile)).map(|l| l.center)) {
+                self.sorties.push(service.id, crate::heli::SortieKind::Fire, target, self.tick, *arrive);
+            }
+        }
         for id in report.ignited {
             self.events.push(SimEvent::FireStarted { id });
         }
@@ -3464,6 +3485,23 @@ impl World {
                 self.events.push(SimEvent::BuildingBurnedDown { id, kind: b.kind, residents: b.occupants });
             }
         }
+    }
+
+    /// Note les sorties d'hélicoptère d'une tournée (service, case).
+    fn note_sorties(&mut self, kind: crate::heli::SortieKind, sorties: &[(usize, u32)]) {
+        let ms_per_tick = (86_400_000 / self.config.ticks_per_day.max(1)).max(1);
+        for (index, slot) in sorties {
+            let Some(service) = self.services.get(*index) else { continue };
+            let Some(target) = self.buildings.get(BuildingId::new(*slot)).and_then(|b| self.lots.at(b.tile)).map(|l| l.center) else { continue };
+            let flight = crate::heli::flight_ms(crate::heli::base_point(service), target).div_ceil(ms_per_tick);
+            self.sorties.push(service.id, kind, target, self.tick, Tick::new(self.tick.raw() + flight));
+        }
+    }
+
+    /// Sorties d'hélicoptère récentes (règles 41).
+    #[must_use]
+    pub fn sorties(&self) -> &crate::heli::Sorties {
+        &self.sorties
     }
 
     /// Incendies et casernes (règles [`FIRE_RULES`] et plus).
@@ -5652,6 +5690,84 @@ mod tests {
         // Le camion est rentré.
         live(&mut covered, 2 * crate::fire::EXTINGUISH_TICKS as u32);
         assert_eq!(covered.fire().unwrap().out_of(0, covered.current_tick()), 0);
+    }
+
+    #[test]
+    fn water_bombers_save_a_home_out_of_reach_of_trucks() {
+        let mut town = grown_town(&[(ServiceKind::FireHelicopterDepot, 45)]);
+        let tile = far_home(&town);
+        let slot = tile.index();
+        town.ignite_for_tour(tile);
+        live(&mut town, crate::fire::ROUND_TICKS as u32 + 1);
+        let f = town.fire().unwrap();
+        assert!(f.blaze(slot).is_some_and(|b| b.truck.is_none() && b.air.is_some_and(|(base, _)| base == 0)));
+        assert_eq!((f.helicopters, f.helicopters_out), (2, 1));
+        let sortie = town.sorties().iter().last().copied().expect("aucune sortie");
+        assert_eq!((sortie.service, sortie.kind), (town.services()[0].id, crate::heli::SortieKind::Fire));
+        assert!(!live_burning(&mut town, crate::fire::BURN_TICKS as u32), "brûlé malgré les hélicoptères");
+        let f = town.fire().unwrap();
+        assert!(f.blaze(slot).is_none() && f.put_out_today(0) >= 1);
+
+        // Avant les règles 41 : la base ne fait rien, la maison brûle.
+        let mut old = grown_town(&[(ServiceKind::FireHelicopterDepot, 45)]);
+        old.set_rules(HELICOPTER_RULES - 1);
+        let tile = far_home(&old);
+        old.ignite_for_tour(tile);
+        assert!(live_burning(&mut old, crate::fire::BURN_TICKS as u32 + crate::fire::ROUND_TICKS as u32));
+        assert_eq!(old.sorties().total(), 0);
+    }
+
+    /// Ville de test, plus un service sur une rue à part (aucun chemin par
+    /// la route vers les logements).
+    fn island_town(kind: ServiceKind, module: Option<crate::module::ServiceModule>) -> World {
+        let mut world = health_town(&[]);
+        world.queue(Command::BuildRoad { from: tile_point(30, 44), to: tile_point(62, 44), spec: crate::road::RoadSpec::TWO_WAY });
+        world.tick();
+        world.queue(Command::BuildService { kind, at: tile_point(45, 40) });
+        world.tick();
+        assert_eq!(world.services().len(), 1, "service non posé");
+        if let Some(module) = module {
+            world.queue(Command::BuildModule { service: world.services()[0].id, module });
+            world.tick();
+            assert!(world.services()[0].modules.has(module), "module non posé");
+        }
+        world
+    }
+
+    #[test]
+    fn a_hospital_evacuates_by_air_the_sick_its_ambulances_cannot_reach() {
+        let mut town = island_town(ServiceKind::Hospital, None);
+        let six_days = 6 * town.config().ticks_per_day as u32;
+        live(&mut town, six_days);
+        let h = town.health().unwrap();
+        assert!(town.census().population > 0);
+        assert_eq!(h.air_capacity, crate::heli::AIR_PATIENTS_PER_DAY);
+        let home = town.buildings().iter().find(|(_, b)| b.is_household() && b.complete).map(|(id, _)| id.index()).unwrap();
+        assert_eq!(h.care_of(home), None, "une ambulance passe par la route");
+        assert!(town.sorties().iter().any(|s| s.kind == crate::heli::SortieKind::Medical && s.service == town.services()[0].id));
+
+        let mut old = island_town(ServiceKind::Hospital, None);
+        old.set_rules(HELICOPTER_RULES - 1);
+        let six_days = 6 * old.config().ticks_per_day as u32;
+        live(&mut old, six_days);
+        assert_eq!((old.health().unwrap().air_capacity, old.sorties().total()), (0, 0));
+        assert!(old.health().unwrap().sick_residents > town.health().unwrap().sick_residents);
+    }
+
+    #[test]
+    fn a_police_helipad_handles_cases_out_of_reach_of_patrols() {
+        use crate::module::ServiceModule;
+        let mut bare = island_town(ServiceKind::PoliceStation, None);
+        let mut flying = island_town(ServiceKind::PoliceStation, Some(ServiceModule::Helipad));
+        assert_eq!((bare.services()[0].helicopters(), flying.services()[0].helicopters()), (0, 1));
+        let ten_days = 10 * bare.config().ticks_per_day as u32;
+        live(&mut bare, ten_days);
+        live(&mut flying, ten_days);
+        let station = flying.services()[0].id;
+        assert_eq!(flying.police().unwrap().air_capacity, crate::heli::AIR_CASES_PER_DAY);
+        assert!(flying.sorties().iter().any(|s| s.kind == crate::heli::SortieKind::Police && s.service == station));
+        assert!(flying.police().unwrap().open_cases < bare.police().unwrap().open_cases);
+        assert_eq!(bare.sorties().total(), 0);
     }
 
     #[test]
