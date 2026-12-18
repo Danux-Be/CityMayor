@@ -165,7 +165,7 @@ avec la fiche.
 | **A1** Socle (fait) | `ServiceModule`, `Service::modules`, commandes d'achat et de démolition, prix et entretien au budget, effets sur l'éducation, la santé, les pompiers, la police et les déchets ; tests bit-exacts sans module | 38 |
 | **A2** Fiche (fait) | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
 | **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
-| **A4** Réseaux et transports (A4a fait) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
+| **A4** Réseaux et transports (A4a et A4b faits) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
 | **A5** Extensions | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
 
 A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
@@ -215,8 +215,23 @@ le plus.
 | Lot | Contenu |
 |---|---|
 | **A4a** Simulation (fait) | sept modules, règles 39 ; effets et fiche |
-| **A4b** Rendu procédural | pompes, cuves, conteneurs, remises, garages d'engins dessinés sur les dépôts et les petits ouvrages |
+| **A4b** Rendu procédural (fait) | pompes, cuves, conteneurs, remises, garages d'engins dessinés sur les dépôts et les petits ouvrages |
 | **A4c** Annexes du catalogue | filtres des centrales, bassins de l'épuration, garages de bennes et four du crématorium, sur les modèles Blender |
+
+## Ce que fait A4b
+
+- Dépôts de bus et de trams : la halle rétrécit de deux travées, que la
+  remise supplémentaire occupe (même toit, mêmes portes ; voies de tram
+  devant les portes, un bus ou une rame sortie).
+- Dépôt de taxis : second carport derrière les bureaux, taxis garés.
+- Entretien des routes : une travée à portes orange à droite de la remise,
+  un camion devant.
+- Puits : second local de pompage à gauche, conduite bleue jusqu'au local.
+- Station de pompage : second local derrière le premier.
+- Château d'eau : cuve cylindrique au sol dans le coin du fond.
+- Batteries : quatre conteneurs en long derrière le local.
+- Le test des combinaisons couvre aussi ces modules (équipements, piste
+  du portail et carports compris dans les emprises à éviter).
 
 ## Ce que fait A4a
 
