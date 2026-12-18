@@ -2200,6 +2200,7 @@ impl World {
             Command::BuildRoads { pieces } => pieces.iter().map(|p| road_milestone(p.spec)).max().unwrap_or(0),
             Command::BuildRoundabout { spec, .. } => Feature::Roundabouts.milestone().max(road_milestone(*spec)),
             Command::BuildService { kind, .. } => kind.milestone(),
+            Command::BuildModule { service, module } => self.services.iter().find(|s| s.id == *service).map_or(0, |s| module.milestone(s.kind)),
             Command::BuyLand { .. } => Feature::Land.milestone(),
             Command::BuildDam { .. } => Feature::Dams.milestone(),
             Command::BuildPowerLine { .. } => Feature::PowerLines.milestone(),
