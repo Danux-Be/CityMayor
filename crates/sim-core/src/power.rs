@@ -88,10 +88,10 @@ impl ServiceKind {
     }
 }
 
-/// Production d'une centrale à cette heure (kW).
+/// Production d'une centrale à cette heure (kW), extensions comprises.
 #[must_use]
-pub fn output_kw(kind: ServiceKind, hour: u8, wind_permille: u32) -> u32 {
-    let peak = kind.power_peak_kw();
+pub fn output_kw(service: &crate::service::Service, hour: u8, wind_permille: u32) -> u32 {
+    let (kind, peak) = (service.kind, service.power_peak_kw());
     let share = match kind {
         ServiceKind::SolarStation => daylight_permille(hour),
         ServiceKind::WindTurbine => wind_permille,
@@ -337,7 +337,7 @@ impl PowerGrid {
         let wind = wind_permille(input.hour_index);
         for service in input.services {
             let part = parts.part_of_service(roads, service, input.now);
-            let output = u64::from(output_kw(service.kind, input.hour, wind));
+            let output = u64::from(output_kw(service, input.hour, wind));
             if let Some(part) = part {
                 *supply.entry(part).or_default() += output;
             }
@@ -616,9 +616,15 @@ mod tests {
 
     #[test]
     fn solar_sleeps_at_night_and_wind_varies() {
-        assert_eq!(output_kw(ServiceKind::SolarStation, 2, 500), 0);
-        assert_eq!(output_kw(ServiceKind::SolarStation, 12, 500), ServiceKind::SolarStation.power_peak_kw());
-        assert_eq!(output_kw(ServiceKind::CoalPlant, 2, 0), 80_000);
+        let plant = |kind| crate::service::Service {
+            id: 0,
+            kind,
+            plot: crate::service::Plot { center: Point::default(), front: Point::new(Fixed::ZERO, Fixed::ONE), half_width: Fixed::ONE, half_depth: Fixed::ONE },
+            modules: crate::module::Modules::default(),
+        };
+        assert_eq!(output_kw(&plant(ServiceKind::SolarStation), 2, 500), 0);
+        assert_eq!(output_kw(&plant(ServiceKind::SolarStation), 12, 500), ServiceKind::SolarStation.power_peak_kw());
+        assert_eq!(output_kw(&plant(ServiceKind::CoalPlant), 2, 0), 80_000);
         let winds: Vec<u32> = (0..200).map(wind_permille).collect();
         assert!(winds.iter().all(|w| (200..=1_200).contains(w)));
         let (lo, hi) = (winds.iter().min().unwrap(), winds.iter().max().unwrap());

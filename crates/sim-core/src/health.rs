@@ -326,7 +326,7 @@ impl Health {
             if per == 0 || (kind.health_needs_power() && !input.powered.get(index).copied().unwrap_or(false)) {
                 continue;
             }
-            let room = kind.graves();
+            let room = service.graves();
             if room > 0 && self.graves_used(service.id) >= room {
                 full += 1;
                 continue;

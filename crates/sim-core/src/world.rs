@@ -719,7 +719,10 @@ pub struct World {
 /// 39. Modules des réseaux et des transports : pompes, bassins, cuves,
 ///     conteneurs de batteries, filtres des centrales, remises des dépôts,
 ///     garages d'engins.
-pub const RULES: u32 = 39;
+/// 40. Extensions de parcelle : nouveau carré du cimetière, nouvelle alvéole
+///     de la décharge, champ solaire supplémentaire, aile de détention de la
+///     prison ; emprise accolée au fond ou sur un côté, mise à plat.
+pub const RULES: u32 = 40;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -746,6 +749,9 @@ pub const MODULE_RULES: u32 = 38;
 
 /// Premières règles des modules des réseaux et des transports.
 pub const NETWORK_MODULE_RULES: u32 = 39;
+
+/// Premières règles des extensions de parcelle.
+pub const EXTENSION_RULES: u32 = 40;
 
 /// Premières règles où les routes se paient au mètre.
 pub const ROAD_PRICE_RULES: u32 = 36;
@@ -1974,9 +1980,9 @@ impl World {
     /// Production d'une centrale à l'heure actuelle (kW) ; 0 pour les autres
     /// services.
     #[must_use]
-    pub fn service_output_kw(&self, kind: ServiceKind) -> u32 {
+    pub fn service_output_kw(&self, service: &Service) -> u32 {
         let ticks_per_hour = (self.config.ticks_per_day / 24).max(1);
-        crate::power::output_kw(kind, self.calendar.hour_of_day(self.tick), crate::power::wind_permille(self.tick.raw() / ticks_per_hour))
+        crate::power::output_kw(service, self.calendar.hour_of_day(self.tick), crate::power::wind_permille(self.tick.raw() / ticks_per_hour))
     }
 
     /// Lignes haute tension posées.
@@ -3736,6 +3742,9 @@ impl World {
         if cost > self.treasury.funds_cents {
             return Err(E::InsufficientFunds);
         }
+        if module.is_extension() {
+            self.plan_extension(s, module).map_err(E::of_ground)?;
+        }
         Ok(cost)
     }
 
@@ -3752,11 +3761,25 @@ impl World {
         match self.plan_module(service, module) {
             Ok(cost_cents) => {
                 let tick = self.tick;
+                // Extension : emprise accolée, mise à plat.
+                let ground = match self.services.iter().find(|s| s.id == service) {
+                    Some(s) if module.is_extension() => self.plan_extension(s, module).ok(),
+                    _ => None,
+                };
                 let Some(s) = self.services.iter_mut().find(|s| s.id == service) else { return };
-                if !s.modules.insert(crate::module::BuiltModule { module, built: tick, paid_cents: cost_cents }) {
+                if !s.modules.insert(crate::module::BuiltModule { module, built: tick, paid_cents: cost_cents, plot: ground.as_ref().map(|g| g.0) }) {
                     return;
                 }
                 let kind = s.kind;
+                if let Some((_, changes)) = ground {
+                    for change in &changes {
+                        self.terrain.set_altitude_cm(change.tile, change.after);
+                    }
+                    if !changes.is_empty() {
+                        self.relief_changed(&changes);
+                    }
+                    self.refresh_service_tiles();
+                }
                 self.treasury.pay_works(cost_cents);
                 self.events.push(SimEvent::ModuleBuilt { kind, module, cost_cents });
             }
@@ -3781,8 +3804,11 @@ impl World {
         }
         let refund_cents = self.module_refund_cents(service, module).unwrap_or(0);
         let Some(s) = self.services.iter_mut().find(|s| s.id == service) else { return };
-        s.modules.remove(module);
+        let removed = s.modules.remove(module);
         let kind = s.kind;
+        if removed.is_some_and(|b| b.plot.is_some()) {
+            self.refresh_service_tiles();
+        }
         self.treasury.pay_works(-refund_cents);
         self.events.push(SimEvent::ModuleRemoved { kind, module, refund_cents });
     }
@@ -3817,7 +3843,7 @@ impl World {
 
     fn refresh_service_tiles(&mut self) {
         self.parcels_dirty = true;
-        self.service_tiles = self.services.iter().flat_map(|s| self.tiles_near(&s.plot, Fixed::ZERO)).map(TileId::raw).collect();
+        self.service_tiles = self.services.iter().flat_map(Service::plots).flat_map(|p| self.tiles_near(&p, Fixed::ZERO)).map(TileId::raw).collect();
         self.growth_candidates_dirty = true;
     }
 
@@ -4283,7 +4309,7 @@ impl World {
         }
         let tile_m = self.config.tile_size_m;
         if self.parcels_on() {
-            let plots: Vec<_> = self.services.iter().map(|s| s.plot).collect();
+            let plots: Vec<_> = self.services.iter().flat_map(Service::plots).collect();
             let built = self.lots.iter().filter(|l| self.buildings.at(l.tile).is_some()).copied();
             let (lots, crossed) = crate::lots::LotLayer::subdivide(&self.roads, &rails, &plots, built, &self.zoning, tile_m);
             self.lots = lots;
@@ -5356,7 +5382,7 @@ mod tests {
         assert!(!world.alerts().iter().any(|a| a.kind == AlertKind::Problem(Problem::NoPower)), "{:?}", world.alerts());
         assert!(world.troubled_buildings().is_empty());
         assert!(world.service_problems(2).is_empty());
-        assert!(world.service_output_kw(ServiceKind::GasPlant) > 0);
+        assert!(world.services().iter().any(|s| s.kind == ServiceKind::GasPlant && world.service_output_kw(s) > 0));
     }
 
     #[test]

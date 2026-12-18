@@ -3077,9 +3077,9 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         let names: Vec<String> = service.modules.iter().map(|b| texts.text(b.module.message_key())).collect();
         rows.push((texts.text("info-modules"), names.join(", ")));
     }
-    let peak = kind.power_peak_kw();
+    let peak = service.power_peak_kw();
     if peak > 0 {
-        let now = world.service_output_kw(kind);
+        let now = world.service_output_kw(service);
         rows.push((
             texts.text("info-production"),
             texts.format("info-power-value", &[("now", Arg::from(mw(u64::from(now)))), ("peak", Arg::from(mw(u64::from(peak))))]),
@@ -3125,7 +3125,7 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         let rate = world.garbage().map_or(0, |g| g.rate_kg_day(index));
         rows.push((texts.text("info-trucks"), service.garbage_trucks().to_string()));
         rows.push((texts.text("info-garbage-collection"), texts.format("info-tonnes-day-value", &[("now", t(rate)), ("peak", t(service.collect_kg_day()))])));
-        let room = kind.landfill_capacity_kg();
+        let room = service.landfill_capacity_kg();
         if room > 0 {
             let stored = world.garbage().map_or(0, |g| g.stored_kg(id));
             rows.push((texts.text("info-landfill"), texts.format("info-tonnes-value", &[("now", t(stored)), ("peak", t(room))])));
@@ -3141,9 +3141,9 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         };
         rows.push((texts.text(label), vehicles.to_string()));
         rows.push((texts.text("info-health-service"), texts.format(value, &[("now", Arg::from(rate)), ("peak", Arg::from(peak))])));
-        if kind.graves() > 0 {
+        if service.graves() > 0 {
             let used = world.health().map_or(0, |h| h.graves_used(id));
-            rows.push((texts.text("info-graves"), texts.format("info-graves-value", &[("now", Arg::from(used)), ("peak", Arg::from(kind.graves()))])));
+            rows.push((texts.text("info-graves"), texts.format("info-graves-value", &[("now", Arg::from(used)), ("peak", Arg::from(service.graves()))])));
         }
     }
     if service.fire_trucks() > 0 {
@@ -5486,7 +5486,7 @@ fn module_hint(world: &World, texts: &Texts, id: u32, module: sim_core::ServiceM
         ));
     }
     let mut after = service;
-    after.modules.insert(sim_core::BuiltModule { module, built: world.current_tick(), paid_cents: 0 });
+    after.modules.insert(sim_core::BuiltModule { module, built: world.current_tick(), paid_cents: 0, plot: None });
     let n = |v: u64| Arg::from(text::number(texts, v as i64));
     let line = |key: &str, before: u64, now: u64| texts.format(key, &[("before", n(before)), ("after", n(now))]);
     let mut lines = vec![name];
@@ -5522,6 +5522,9 @@ fn module_hint(world: &World, texts: &Texts, id: u32, module: sim_core::ServiceM
             lines.push(line("module-gain-fleet", fleet(&service), fleet(&after)));
         }
         Gain::Repair(_) => lines.push(line("module-gain-repair", service.repair_m_per_day(), after.repair_m_per_day())),
+        Gain::Graves(_) => lines.push(line("module-gain-graves", service.graves(), after.graves())),
+        Gain::Room(_) => lines.push(line("module-gain-landfill", service.landfill_capacity_kg() / 1_000, after.landfill_capacity_kg() / 1_000)),
+        Gain::Output(_) => lines.push(line("module-gain-output", u64::from(service.power_peak_kw() / 1_000), u64::from(after.power_peak_kw() / 1_000))),
     }
     let upkeep = sim_core::Service::total_upkeep_cents;
     lines.push(texts.format(
