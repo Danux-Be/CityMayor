@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use crate::building::{Building, BuildingKind, Buildings};
 use crate::coverage::{Reach, draw, sweep};
 use crate::fixed::Fixed;
+use crate::heli::{AIR_CASES_PER_DAY, SORTIES_PER_ROUND, SortieKind, sweep_slots};
 use crate::lots::LotLayer;
 use crate::road::RoadNetwork;
 use crate::service::{Service, ServiceKind};
@@ -125,6 +126,8 @@ pub struct PoliceInputs<'a> {
     pub unemployment: Fixed,
     pub ticks_per_day: u64,
     pub now: Tick,
+    /// Hélicoptères de police (règles 41).
+    pub air: bool,
 }
 
 /// État de la police et de la criminalité.
@@ -152,6 +155,14 @@ pub struct Police {
     pub full_prisons: u32,
     /// Habitants des logements signalés.
     pub unsafe_residents: u32,
+    /// Règles 41 : bâtiments hors de portée des patrouilles que les
+    /// hélicoptères atteignent, par service ; report de leur capacité.
+    air_rounds: Vec<Vec<u32>>,
+    air_carry: Vec<u64>,
+    /// Interventions de la dernière tournée : service (indice), bâtiment.
+    sorties: Vec<(usize, u32)>,
+    /// Affaires que les hélicoptères traitent par jour, au plus.
+    pub air_capacity: u64,
     last_round: Option<Tick>,
     dirty: bool,
     complete_seen: usize,
@@ -230,6 +241,12 @@ impl Police {
     }
 
     /// Une tournée : délits, patrouilles, détenus.
+    /// Interventions de la dernière tournée : service (indice), bâtiment.
+    #[must_use]
+    pub fn sorties(&self) -> &[(usize, u32)] {
+        &self.sorties
+    }
+
     pub fn update(&mut self, input: &PoliceInputs<'_>) {
         let slots = input.buildings.slot_len();
         let per_day = input.ticks_per_day.max(1);
@@ -238,6 +255,18 @@ impl Police {
         let complete = input.buildings.iter().filter(|(_, b)| b.complete).count();
         if self.dirty || complete != self.complete_seen || self.reach.rounds.len() != input.services.len() || self.reach.served_by.len() != slots {
             self.reach = Reach::compute(input.roads, input.lots, input.buildings, input.services, input.now, PATROL_RANGE_MS, |k| k.patrol_cars() > 0);
+            self.air_rounds = if input.air {
+                crate::heli::air_rounds(
+                    input.lots,
+                    input.buildings,
+                    input.services,
+                    &self.reach,
+                    |s| s.kind.air_mission() == Some(SortieKind::Police),
+                    |_| true,
+                )
+            } else {
+                Vec::new()
+            };
             self.dirty = false;
             self.complete_seen = complete;
         }
@@ -297,7 +326,11 @@ impl Police {
 
         // --- patrouilles, poste par poste.
         self.rates = vec![0; input.services.len()];
-        let (mut capacity, mut full) = (0u64, 0u32);
+        let (mut capacity, mut full, mut air_capacity) = (0u64, 0u32, 0u64);
+        if input.air && self.air_carry.len() != input.services.len() {
+            self.air_carry = vec![0; input.services.len()];
+        }
+        self.sorties.clear();
         for (index, service) in input.services.iter().enumerate() {
             let kind = service.kind;
             if kind.patrol_cars() == 0 || !input.powered.get(index).copied().unwrap_or(false) {
@@ -317,12 +350,26 @@ impl Police {
             let solved = sweep(&mut self.cases, self.reach.round(index), budget);
             *self.held.entry(service.id).or_default() += solved;
             self.rates[index] = (solved * per_day / ROUND_TICKS).min(cases);
+            // Hélicoptère (règles 41) : affaires hors de portée des
+            // patrouilles, dans la place des cellules qui reste.
+            if let Some(round) = self.air_rounds.get(index).filter(|r| !r.is_empty()) {
+                let per_air = AIR_CASES_PER_DAY * u64::from(service.helicopters());
+                air_capacity += per_air;
+                let carry = &mut self.air_carry[index];
+                *carry += per_air * ROUND_TICKS;
+                let budget = (*carry / per_day).min(room - solved.min(room));
+                *carry %= per_day;
+                let (taken, served) = sweep_slots(&mut self.cases, round, budget, SORTIES_PER_ROUND);
+                *self.held.entry(service.id).or_default() += taken;
+                self.sorties.extend(served.into_iter().map(|slot| (index, slot)));
+            }
         }
 
         // --- bilan.
         self.crimes_per_day = crimes * per_day / ROUND_TICKS;
         self.open_cases = self.cases.iter().sum();
         self.capacity_per_day = capacity;
+        self.air_capacity = air_capacity;
         self.full_stations = full;
         self.full_prisons = full_prisons;
         self.unsafe_residents =
