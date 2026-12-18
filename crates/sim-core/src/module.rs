@@ -147,6 +147,14 @@ impl ServiceModule {
         })
     }
 
+    /// Palier qui débloque le module : deux après son service.
+    #[must_use]
+    pub const fn milestone(self, kind: ServiceKind) -> u8 {
+        let m = kind.milestone() + 2;
+        let last = (crate::progression::MILESTONES - 1) as u8;
+        if m > last { last } else { m }
+    }
+
     /// Le module se pose-t-il sur ce genre de service ?
     #[must_use]
     pub const fn fits(self, kind: ServiceKind) -> bool {
@@ -492,6 +500,16 @@ mod tests {
         assert!(!s.modules.insert(again));
         assert!(s.modules.remove(ServiceModule::WardWing).is_some());
         assert!(s.modules.is_empty() && s.modules.remove(ServiceModule::WardWing).is_none());
+    }
+
+    #[test]
+    fn modules_open_two_milestones_after_their_service() {
+        let last = (crate::progression::MILESTONES - 1) as u8;
+        for kind in ServiceKind::ALL.iter().copied() {
+            for m in ServiceModule::for_kind(kind) {
+                assert_eq!(m.milestone(kind), (kind.milestone() + 2).min(last));
+            }
+        }
     }
 
     #[test]

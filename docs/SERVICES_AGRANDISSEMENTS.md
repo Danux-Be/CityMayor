@@ -163,7 +163,7 @@ avec la fiche.
 | Lot | Contenu | Règles |
 |---|---|---|
 | **A1** Socle (fait) | `ServiceModule`, `Service::modules`, commandes d'achat et de démolition, prix et entretien au budget, effets sur l'éducation, la santé, les pompiers, la police et les déchets ; tests bit-exacts sans module | 38 |
-| **A2** Fiche | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
+| **A2** Fiche (fait) | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
 | **A3** Rendu procédural | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
 | **A4** Réseaux et transports | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
 | **A5** Extensions | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
@@ -192,6 +192,23 @@ le plus.
 - Tests : sans module, toutes les grandeurs restent celles du genre ; effets,
   prix et entretien ; un exemplaire par module ; barème de remboursement ;
   achat, refus, démolition et règles 37 de bout en bout.
+
+## Ce que fait A2
+
+- Fiche d'un service : un bouton « Add … » par module possible, « Demolish
+  … » une fois construit (`update_module_controls`).
+- Infobulle d'ajout : la grandeur avant et après (places, patients et
+  ambulances, défunts, détention, camions, voitures et affaires, bennes et
+  ramassage), le prix et l'entretien ajouté. Infobulle de démolition : la
+  somme rendue, sa part du prix payé.
+- Bouton grisé avec sa raison : palier non atteint, pas assez d'argent,
+  règles trop anciennes ; un clic grisé l'écrit dans le fil des messages.
+- **Paliers** : un module s'ouvre **deux paliers après son service**
+  (`ServiceModule::milestone`), vérifié aussi par la simulation
+  (`World::locked`).
+- Test à l'écran : `CITYMAYOR_SERVICES=civic CITYMAYOR_MODULETEST=1`
+  (hôpital inspecté, aile achetée, survols simulés, captures
+  `citymayor-modules-*.png`).
 
 ## Décisions (2026-12-18)
 

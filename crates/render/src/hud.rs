@@ -132,6 +132,7 @@ impl Plugin for HudPlugin {
         tools.development_open = std::env::var("CITYMAYOR_PANEL").is_ok_and(|p| p == "development" || p == "progression");
         app.insert_resource(tools);
         app.insert_resource(ToolTest::from_env());
+        app.insert_resource(ModuleTest { active: std::env::var_os("CITYMAYOR_MODULETEST").is_some(), ..default() });
         // `CITYMAYOR_BANNER=2` : bandeau du palier 2 affiché en permanence ;
         // `CITYMAYOR_MENU=services` (ou `roads`) : sous-menu ouvert (captures).
         let banner = std::env::var("CITYMAYOR_BANNER").ok().and_then(|m| m.parse::<u8>().ok()).filter(|m| usize::from(*m) < sim_core::progression::MILESTONES);
@@ -156,6 +157,7 @@ impl Plugin for HudPlugin {
                 refresh_alerts,
                 (update_panels, style_panels).chain(),
                 update_line_controls,
+                (module_test, update_module_controls).chain(),
                 update_line_ribbons,
                 update_progression,
                 (update_development, progress_page::update_page, progress_page::scroll_page).chain(),
@@ -314,6 +316,10 @@ struct TaxiControls;
 
 #[derive(Component)]
 struct CoachControls;
+
+/// Boutons des modules, dans la fiche d'un service.
+#[derive(Component)]
+struct ModuleControls;
 
 /// Bloc des paliers dans la barre du haut (caché sans paliers).
 #[derive(Component)]
@@ -566,6 +572,8 @@ enum Action {
     /// Ligne suivante (+1) ou précédente (−1) du panneau.
     LineStep(i8),
     Line(LineChange),
+    /// Module du service inspecté : construire (`true`) ou démolir.
+    Module(sim_core::ServiceModule, bool),
     TaxiStandTool,
     Taxi(TaxiChange),
     TramTracksTool,
@@ -955,6 +963,8 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::RailTool(true) | Action::MetroTool(TrackLevel::Elevated) => "viaduct",
         Action::MetroTool(TrackLevel::Underground) => "metro",
         Action::MetroTool(TrackLevel::Ground) => "metro_ground",
+        Action::Module(_, true) => "plus",
+        Action::Module(_, false) => "bulldoze",
         Action::Line(_) | Action::Taxi(_) | Action::BrushStrength(_) => return None,
     })
 }
@@ -1634,6 +1644,21 @@ fn setup_hud(
         ));
     });
     spawn_panel(&mut commands, &hud_font, PanelKind::Info, |panel| {
+        // Modules : une paire de boutons par module (construire, démolir),
+        // montrés selon le service inspecté.
+        panel
+            .spawn((
+                ModuleControls,
+                Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), margin: UiRect::top(Val::Px(8.0)), display: Display::None, ..default() },
+            ))
+            .with_children(|column| {
+                for module in sim_core::ServiceModule::ALL {
+                    let name = Arg::from(t(module.message_key()));
+                    for (build, key) in [(true, "module-add"), (false, "module-demolish")] {
+                        spawn_button(column, &hud_font, texts.format(key, &[("module", name.clone())]), Action::Module(module, build), 0.0);
+                    }
+                }
+            });
         panel
             .spawn((
                 LineControls,
@@ -2142,9 +2167,15 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::MetroTool(level) => tools.controller.tool == Tool::Metro { level },
         Action::ToggleLines => tools.lines_open,
         Action::Line(LineChange::Articulated) => transit::articulated(tools, &sim.world),
-        Action::Tax(..) | Action::CloseInfo | Action::Undo | Action::Raise(_) | Action::NextAlert | Action::LineStep(_) | Action::Line(_) | Action::Taxi(_) => {
-            false
-        }
+        Action::Tax(..)
+        | Action::CloseInfo
+        | Action::Undo
+        | Action::Raise(_)
+        | Action::NextAlert
+        | Action::LineStep(_)
+        | Action::Line(_)
+        | Action::Taxi(_)
+        | Action::Module(..) => false,
     }
 }
 
@@ -2317,6 +2348,11 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
             sim.world.queue(Command::SetTaxes { residential_percent: rates[0], business_percent: rates[1] });
         }
         Action::CloseInfo => tools.selected = None,
+        Action::Module(module, build) => {
+            if let Some(Selected::Service(service)) = tools.selected {
+                sim.world.queue(if build { Command::BuildModule { service, module } } else { Command::RemoveModule { service, module } });
+            }
+        }
     }
 }
 
@@ -2369,16 +2405,35 @@ enum Lock {
     Tree(sim_core::progression::TreeError),
     /// Réglage d'une ligne pas encore permis (bus articulés).
     Transit(sim_core::TransitError),
+    /// Module refusé (argent, règles).
+    Module(sim_core::ModuleError),
 }
 
 /// Le bouton dépend-il de la progression (libellé grisé s'il est verrouillé) ?
 fn lockable(action: Action) -> bool {
-    action_milestone(action).is_some() || matches!(action, Action::Develop(_) | Action::Upgrade(_) | Action::Line(LineChange::Articulated))
+    action_milestone(action).is_some()
+        || matches!(action, Action::Develop(_) | Action::Upgrade(_) | Action::Line(LineChange::Articulated) | Action::Module(_, true))
+}
+
+/// Verrou d'un bouton de module : palier, argent, règles.
+fn module_lock(action: Action, world: &World, selected: Option<Selected>) -> Option<Lock> {
+    let (Action::Module(module, true), Some(Selected::Service(id))) = (action, selected) else { return None };
+    let kind = world.services().iter().find(|s| s.id == id)?.kind;
+    if world.progression().is_some_and(|p| !p.reached(module.milestone(kind))) {
+        return Some(Lock::Milestone(module.milestone(kind)));
+    }
+    match world.plan_module(id, module) {
+        Ok(_) | Err(sim_core::ModuleError::AlreadyBuilt) => None,
+        Err(error) => Some(Lock::Module(error)),
+    }
 }
 
 /// Verrou d'un bouton, s'il y en a un.
-fn lock(action: Action, world: &World) -> Option<Lock> {
+fn lock(action: Action, world: &World, selected: Option<Selected>) -> Option<Lock> {
     use sim_core::progression::TreeError;
+    if matches!(action, Action::Module(..)) {
+        return module_lock(action, world, selected);
+    }
     let progression = world.progression()?;
     if let Some(milestone) = action_milestone(action).filter(|m| !progression.reached(*m)) {
         return Some(Lock::Milestone(milestone));
@@ -2407,6 +2462,7 @@ fn lock_text(texts: &Texts, lock: Lock) -> String {
         Lock::Undeveloped(kind) => text::undeveloped(texts, kind),
         Lock::Tree(error) => text::command_error(texts, &sim_core::CommandError::Tree(error)),
         Lock::Transit(error) => text::command_error(texts, &sim_core::CommandError::Transit(error)),
+        Lock::Module(error) => text::command_error(texts, &sim_core::CommandError::Module(error)),
     }
 }
 
@@ -2431,7 +2487,7 @@ fn hud_buttons(
     let clicked = mouse.just_released(MouseButton::Left);
     for button in &all_buttons {
         if clicked && button.hovered {
-            if let Some(lock) = lock(button.action, &sim.world) {
+            if let Some(lock) = lock(button.action, &sim.world, tools.selected) {
                 feed.push(lock_text(&texts, lock), true);
                 // Un service à acheter : l'arbre s'ouvre.
                 if matches!(lock, Lock::Undeveloped(_)) {
@@ -2448,7 +2504,7 @@ fn hud_buttons(
     }
     for (button, mut color, mut edge) in &mut buttons {
         let active = is_active(button.action, &tools, &sim);
-        let wanted = if lock(button.action, &sim.world).is_some() {
+        let wanted = if lock(button.action, &sim.world, tools.selected).is_some() {
             BUTTON_LOCKED
         } else if active {
             BUTTON_ACTIVE
@@ -2476,7 +2532,7 @@ fn hud_buttons(
         if !lockable(button.action) {
             continue;
         }
-        let wanted = if lock(button.action, &sim.world).is_some() { TEXT_DIM.with_alpha(0.55) } else { TEXT };
+        let wanted = if lock(button.action, &sim.world, tools.selected).is_some() { TEXT_DIM.with_alpha(0.55) } else { TEXT };
         for child in labels.get(entity).into_iter().flatten() {
             if let Ok(mut color) = label_colors.get_mut(*child) {
                 if color.0 != wanted {
@@ -4712,6 +4768,7 @@ fn update_feed(time: Res<Time>, mut feed: ResMut<Feed>, mut lines: Query<(&FeedL
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_tooltip(
     windows: Query<&Window>,
     tools: Res<Tools>,
@@ -4720,13 +4777,26 @@ fn update_tooltip(
     over: Res<PointerOverHud>,
     mut tooltip: Query<(&mut Text, &mut TextColor, &mut Node), With<Tooltip>>,
     buttons: Query<&HudButton>,
+    module_test: Res<ModuleTest>,
 ) {
     let Ok((mut text, mut color, mut node)) = tooltip.single_mut() else { return };
-    let cursor = windows.iter().next().and_then(Window::cursor_position);
+    let mut cursor = windows.iter().next().and_then(Window::cursor_position);
+    // Test des modules : survol simulé, curseur au bord du panneau.
+    if module_test.hover.is_some() {
+        cursor = windows.iter().next().map(|w| Vec2::new(w.width() - 560.0, 420.0));
+    }
     // Bouton verrouillé sous le curseur : le palier qui le débloque.
     // Nœud de l'arbre sous le curseur : son prix, ou ce qui manque.
-    let hovered = buttons.iter().find(|b| b.hovered).map(|b| b.action);
-    let explained = hovered.and_then(|action| match (action, lock(action, &sim.world)) {
+    let hovered = module_test.hover.or_else(|| buttons.iter().find(|b| b.hovered).map(|b| b.action));
+    let explained = hovered.and_then(|action| match (action, lock(action, &sim.world, tools.selected)) {
+        (Action::Module(module, build), l) => {
+            let Some(Selected::Service(id)) = tools.selected else { return None };
+            let hint = module_hint(&sim.world, &texts, id, module, build)?;
+            Some(match l {
+                Some(l) => (format!("{hint}\n{}", lock_text(&texts, l)), true),
+                None => (hint, false),
+            })
+        }
         (_, Some(l)) => Some((lock_text(&texts, l), true)),
         (Action::Develop(kind), None) => {
             let name = Arg::from(texts.text(kind.message_key()));
@@ -5301,6 +5371,152 @@ fn update_line_controls(
     lines.iter_mut().for_each(|mut n| show(&mut n, line));
     taxis.iter_mut().for_each(|mut n| show(&mut n, taxi));
     coaches.iter_mut().for_each(|mut n| show(&mut n, coach));
+}
+
+/// Boutons des modules : seulement dans la fiche d'un service qui en
+/// accepte (règles 38 et plus) ; « ajouter » tant que le module manque,
+/// « démolir » une fois construit.
+#[allow(clippy::type_complexity)]
+fn update_module_controls(
+    tools: Res<Tools>,
+    sim: Res<Sim>,
+    mut column: Query<&mut Node, (With<ModuleControls>, Without<HudButton>)>,
+    mut buttons: Query<(&HudButton, &mut Node), Without<ModuleControls>>,
+) {
+    let service = match tools.selected {
+        Some(Selected::Service(id)) if sim.world.modules_on() => sim.world.services().iter().find(|s| s.id == id),
+        _ => None,
+    };
+    let any = service.is_some_and(|s| sim_core::ServiceModule::for_kind(s.kind).next().is_some());
+    let display = |on: bool| if on { Display::Flex } else { Display::None };
+    for mut node in &mut column {
+        if node.display != display(any) {
+            node.display = display(any);
+        }
+    }
+    if !any {
+        return;
+    }
+    for (button, mut node) in &mut buttons {
+        let Action::Module(module, build) = button.action else { continue };
+        let shown = service.is_some_and(|s| module.fits(s.kind) && s.modules.has(module) != build);
+        if node.display != display(shown) {
+            node.display = display(shown);
+        }
+    }
+}
+
+/// Infobulle d'un bouton de module : ce qu'il change, son prix et son
+/// entretien, ou ce que rend sa démolition.
+fn module_hint(world: &World, texts: &Texts, id: u32, module: sim_core::ServiceModule, build: bool) -> Option<String> {
+    use sim_core::module::Gain;
+    let service = *world.services().iter().find(|s| s.id == id)?;
+    let name = texts.text(module.message_key());
+    if !build {
+        let built = service.modules.get(module)?;
+        let refund = world.module_refund_cents(id, module)?;
+        let percent = if built.paid_cents > 0 { refund * 100 / built.paid_cents } else { 0 };
+        return Some(format!(
+            "{name}\n{}",
+            texts.format(
+                "module-refund",
+                &[
+                    ("refund", Arg::from(text::money(texts, refund))),
+                    ("percent", Arg::from(percent)),
+                    ("paid", Arg::from(text::money(texts, built.paid_cents))),
+                ]
+            )
+        ));
+    }
+    let mut after = service;
+    after.modules.insert(sim_core::BuiltModule { module, built: world.current_tick(), paid_cents: 0 });
+    let n = |v: u64| Arg::from(text::number(texts, v as i64));
+    let line = |key: &str, before: u64, now: u64| texts.format(key, &[("before", n(before)), ("after", n(now))]);
+    let mut lines = vec![name];
+    match module.gain(service.kind)? {
+        Gain::Places(_) => lines.push(line("module-gain-places", service.school_places().into(), after.school_places().into())),
+        Gain::Patients(_) => lines.push(line("module-gain-patients", service.patients_per_day(), after.patients_per_day())),
+        Gain::Ambulances(_) => {
+            lines.push(line("module-gain-ambulances", service.ambulances().into(), after.ambulances().into()));
+            lines.push(line("module-gain-patients", service.patients_per_day(), after.patients_per_day()));
+        }
+        Gain::Bodies(_) => lines.push(line("module-gain-bodies", service.bodies_per_day(), after.bodies_per_day())),
+        Gain::Jail(_) => lines.push(line("module-gain-jail", service.jail_places(), after.jail_places())),
+        Gain::FireTrucks(_) => lines.push(line("module-gain-fire-trucks", service.fire_trucks().into(), after.fire_trucks().into())),
+        Gain::PatrolCars(_) => {
+            lines.push(line("module-gain-patrol-cars", service.patrol_cars().into(), after.patrol_cars().into()));
+            lines.push(line("module-gain-cases", service.cases_per_day(), after.cases_per_day()));
+        }
+        Gain::GarbageTrucks(_) => {
+            lines.push(line("module-gain-garbage-trucks", service.garbage_trucks().into(), after.garbage_trucks().into()));
+            lines.push(line("module-gain-collection", service.collect_kg_day() / 1_000, after.collect_kg_day() / 1_000));
+        }
+    }
+    let upkeep = |s: &sim_core::Service| {
+        s.education_upkeep_cents() + s.health_upkeep_cents() + s.police_upkeep_cents() + s.fire_upkeep_cents() + s.garbage_upkeep_cents()
+    };
+    lines.push(texts.format(
+        "module-cost",
+        &[
+            ("cost", Arg::from(text::money(texts, module.cost_cents(service.kind)))),
+            ("upkeep", Arg::from(text::money(texts, upkeep(&after) - upkeep(&service)))),
+        ],
+    ));
+    Some(lines.join("\n"))
+}
+
+/// Test de la fiche des modules (`CITYMAYOR_MODULETEST=1`, sur la carte
+/// `CITYMAYOR_SERVICES=civic`) : un hôpital inspecté, une aile achetée,
+/// le survol d'un bouton simulé, deux captures, puis on quitte.
+#[derive(Resource, Debug, Default)]
+struct ModuleTest {
+    active: bool,
+    elapsed: f32,
+    step: usize,
+    hover: Option<Action>,
+}
+
+fn module_test(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut test: ResMut<ModuleTest>,
+    mut tools: ResMut<Tools>,
+    mut sim: ResMut<Sim>,
+    mut orbit: Query<&mut crate::viewer::OrbitCamera>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use sim_core::ServiceModule as M;
+    if !test.active {
+        return;
+    }
+    test.elapsed += time.delta_secs();
+    let Some(hospital) = sim.world.services().iter().find(|s| s.kind == ServiceKind::Hospital).copied() else { return };
+    let shot = |commands: &mut Commands, name: &str| {
+        commands
+            .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+            .observe(bevy::render::view::screenshot::save_to_disk(format!("citymayor-modules-{name}.png")));
+    };
+    // (instant, survol) ; une capture à la fin de chaque étape.
+    let steps: [(f32, Option<Action>); 4] =
+        [(3.0, None), (6.0, Some(Action::Module(M::AmbulanceGarage, true))), (9.0, Some(Action::Module(M::WardWing, false))), (12.0, None)];
+    let Some((at, hover)) = steps.get(test.step).copied() else {
+        exit.write(AppExit::Success);
+        return;
+    };
+    if test.step == 0 && test.elapsed > 1.0 && tools.selected.is_none() {
+        tools.selected = Some(Selected::Service(hospital.id));
+        sim.world.queue(Command::BuildModule { service: hospital.id, module: M::WardWing });
+        let [x, z] = [hospital.plot.center.x.to_f32(), hospital.plot.center.y.to_f32()];
+        for mut camera in &mut orbit {
+            camera.look_at(Vec3::new(x, 0.0, z), 0.6, 0.7, 140.0);
+        }
+    }
+    test.hover = hover;
+    if test.elapsed > at {
+        let name = ["fiche", "ajout", "demolition", "fin"][test.step];
+        shot(&mut commands, name);
+        test.step += 1;
+    }
 }
 
 /// Déblocages d'un palier, ou « plus de permis » s'il n'y a rien d'autre.

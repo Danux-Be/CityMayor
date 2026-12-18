@@ -273,6 +273,22 @@ mod tests {
         keys.extend(sim_core::ModuleError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::ServiceModule::ALL.iter().map(|m| m.message_key()));
         keys.extend(["event-module-built", "event-module-removed", "info-modules"]);
+        keys.extend([
+            "module-add",
+            "module-demolish",
+            "module-gain-places",
+            "module-gain-patients",
+            "module-gain-ambulances",
+            "module-gain-bodies",
+            "module-gain-jail",
+            "module-gain-fire-trucks",
+            "module-gain-patrol-cars",
+            "module-gain-cases",
+            "module-gain-garbage-trucks",
+            "module-gain-collection",
+            "module-cost",
+            "module-refund",
+        ]);
         keys.push(CommandError::NotOwned.message_key());
         keys.push(CommandError::Locked { milestone: 1 }.message_key());
         keys.push(CommandError::Undeveloped { kind: sim_core::ServiceKind::College }.message_key());
