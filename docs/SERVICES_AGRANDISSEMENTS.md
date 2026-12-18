@@ -166,7 +166,7 @@ avec la fiche.
 | **A2** Fiche (fait) | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
 | **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
 | **A4** Réseaux et transports (fait) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
-| **A5** Extensions (A5a et A5b faits) | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
+| **A5** Extensions (fait) | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
 
 A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
 A4 et A5 peuvent attendre ou changer d'ordre selon ce que la ville réclame
@@ -224,7 +224,26 @@ le plus.
 |---|---|---|
 | **A5a** Simulation (fait) | quatre extensions, emprise accolée au fond sinon sur un côté, mise à plat, refus, effets, routes et bâtiments tenus hors de l'extension | 40 |
 | **A5b** Rendu (fait) | dessin des extensions (carré de tombes, alvéole, panneaux, aile de détention) et de leur sol, fantôme de l'emprise | — |
-| **A5c** Conflits | poser une route ou un bâtiment sur une extension, ou agrandir sur eux : proposer de démolir ou d'annuler | — |
+| **A5c** Conflits (fait) | poser une route ou un bâtiment sur une extension, ou agrandir sur eux : proposer de démolir ou d'annuler | — |
+
+## Ce que fait A5c
+
+- **Route sur une extension** : quand un tracé (route droite, courbe,
+  continue, parallèle, rond-point) ne touche que des extensions, il est
+  refusé à part (`error-extension-under-road`) et le clic ouvre un panneau :
+  « Demolish and build » démolit les extensions (remboursées selon leur âge)
+  puis pose la route, « Cancel » (ou Échap) ne fait rien. Sur une parcelle
+  d'origine, le refus reste sec. `World::extensions_in_the_way` donne les
+  extensions touchées ; `ToolController::conflict` garde la route à poser.
+- **Extension sans place** : un clic sur le bouton grisé (`NoRoom`) ouvre
+  le même panneau quand seules des routes et des bâtiments gênent le fond
+  (`World::extension_obstacles` : terrain possible, aucun autre service) :
+  démolir ces routes (`BulldozeRoad`) et ces bâtiments (`BulldozeRect`),
+  puis poser l'extension au fond.
+- Le quadrillage, l'échangeur et le remplacement d'une route gardent le
+  refus sec (plusieurs tronçons à la fois).
+- `CITYMAYOR_CONFLICTTEST=1` ouvre le panneau une fois, pour la première
+  extension de la carte (capture).
 
 ## Ce que fait A5b
 
