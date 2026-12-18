@@ -286,6 +286,13 @@ mod tests {
             "module-gain-cases",
             "module-gain-garbage-trucks",
             "module-gain-collection",
+            "module-gain-water",
+            "module-gain-sewage",
+            "module-gain-storage",
+            "module-gain-battery-power",
+            "module-gain-emission",
+            "module-gain-fleet",
+            "module-gain-repair",
             "module-cost",
             "module-refund",
         ]);

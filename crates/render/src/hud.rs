@@ -3069,13 +3069,7 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         let key = if world.service_problems(index).contains(sim_core::Problem::NoPower) { "info-unpowered" } else { "info-powered" };
         rows.push((texts.text("info-status"), texts.text(key)));
     }
-    let upkeep = kind.upkeep_cents()
-        + kind.water_upkeep_cents()
-        + service.garbage_upkeep_cents()
-        + service.health_upkeep_cents()
-        + service.police_upkeep_cents()
-        + service.fire_upkeep_cents()
-        + service.education_upkeep_cents();
+    let upkeep = service.total_upkeep_cents();
     if upkeep > 0 {
         rows.push((texts.text("info-upkeep"), per_month(upkeep)));
     }
@@ -3101,7 +3095,7 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         let stored = world.power().map_or(0, |p| p.battery_kwh(id));
         rows.push((
             texts.text("info-charge"),
-            texts.format("info-mwh-value", &[("stored", Arg::from(mw(stored))), ("capacity", Arg::from(mw(sim_core::transmission::BATTERY_KWH)))]),
+            texts.format("info-mwh-value", &[("stored", Arg::from(mw(stored))), ("capacity", Arg::from(mw(service.battery_capacity_kwh())))]),
         ));
     }
     let m3 = |l: u64| text::number(texts, (l / 1_000) as i64);
@@ -3109,16 +3103,16 @@ fn service_card(world: &World, id: u32, texts: &Texts) -> Option<(String, Vec<(S
         let flow = world.water().map_or(0, |w| w.flow_l(index));
         rows.push((
             texts.text("info-water-output"),
-            texts.format("info-water-value", &[("now", Arg::from(m3(flow))), ("peak", Arg::from(m3(kind.water_peak_l())))]),
+            texts.format("info-water-value", &[("now", Arg::from(m3(flow))), ("peak", Arg::from(m3(service.water_peak_l())))]),
         ));
         if world.water().is_some_and(|w| w.intake_polluted(index)) {
             rows.push((texts.text("info-intake"), texts.text("info-water-polluted")));
         }
     }
     if kind.sewage_capacity_l() > 0 {
-        rows.push((texts.text("info-sewage-capacity"), texts.format("info-m3-day", &[("value", Arg::from(m3(kind.sewage_capacity_l())))])));
+        rows.push((texts.text("info-sewage-capacity"), texts.format("info-m3-day", &[("value", Arg::from(m3(service.sewage_capacity_l())))])));
     }
-    let (air, reach) = kind.air_emission();
+    let (air, reach) = service.air_emission();
     if air > 0 {
         let meters = reach * sim_core::pollution::CELL_TILES as i32 * world.config().tile_size_m;
         rows.push((
@@ -5415,7 +5409,7 @@ fn update_module_controls(
     }
     for (button, mut node) in &mut buttons {
         let Action::Module(module, build) = button.action else { continue };
-        let shown = service.is_some_and(|s| module.fits(s.kind) && s.modules.has(module) != build);
+        let shown = service.is_some_and(|s| module.fits(s.kind) && sim.world.rules() >= module.rules() && s.modules.has(module) != build);
         if node.display != display(shown) {
             node.display = display(shown);
         }
@@ -5514,10 +5508,22 @@ fn module_hint(world: &World, texts: &Texts, id: u32, module: sim_core::ServiceM
             lines.push(line("module-gain-garbage-trucks", service.garbage_trucks().into(), after.garbage_trucks().into()));
             lines.push(line("module-gain-collection", service.collect_kg_day() / 1_000, after.collect_kg_day() / 1_000));
         }
+        Gain::Flow(_) if service.kind.water_peak_l() > 0 => {
+            lines.push(line("module-gain-water", service.water_peak_l() / 1_000, after.water_peak_l() / 1_000));
+        }
+        Gain::Flow(_) => lines.push(line("module-gain-sewage", service.sewage_capacity_l() / 1_000, after.sewage_capacity_l() / 1_000)),
+        Gain::Storage(_) => {
+            lines.push(line("module-gain-storage", service.battery_capacity_kwh() / 1_000, after.battery_capacity_kwh() / 1_000));
+            lines.push(line("module-gain-battery-power", service.battery_power_kw() / 1_000, after.battery_power_kw() / 1_000));
+        }
+        Gain::Filters(_) => lines.push(line("module-gain-emission", (service.air_emission().0 / 10).into(), (after.air_emission().0 / 10).into())),
+        Gain::Fleet(_) => {
+            let fleet = |s: &sim_core::Service| u64::from(s.depot_buses() + s.depot_taxis() + s.depot_trams());
+            lines.push(line("module-gain-fleet", fleet(&service), fleet(&after)));
+        }
+        Gain::Repair(_) => lines.push(line("module-gain-repair", service.repair_m_per_day(), after.repair_m_per_day())),
     }
-    let upkeep = |s: &sim_core::Service| {
-        s.education_upkeep_cents() + s.health_upkeep_cents() + s.police_upkeep_cents() + s.fire_upkeep_cents() + s.garbage_upkeep_cents()
-    };
+    let upkeep = sim_core::Service::total_upkeep_cents;
     lines.push(texts.format(
         "module-cost",
         &[

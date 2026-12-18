@@ -165,7 +165,7 @@ avec la fiche.
 | **A1** Socle (fait) | `ServiceModule`, `Service::modules`, commandes d'achat et de démolition, prix et entretien au budget, effets sur l'éducation, la santé, les pompiers, la police et les déchets ; tests bit-exacts sans module | 38 |
 | **A2** Fiche (fait) | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
 | **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
-| **A4** Réseaux et transports | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
+| **A4** Réseaux et transports (A4a fait) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
 | **A5** Extensions | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
 
 A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
@@ -209,6 +209,38 @@ le plus.
 - Test à l'écran : `CITYMAYOR_SERVICES=civic CITYMAYOR_MODULETEST=1`
   (hôpital inspecté, aile achetée, survols simulés, captures
   `citymayor-modules-*.png`).
+
+## Découpage de A4
+
+| Lot | Contenu |
+|---|---|
+| **A4a** Simulation (fait) | sept modules, règles 39 ; effets et fiche |
+| **A4b** Rendu procédural | pompes, cuves, conteneurs, remises, garages d'engins dessinés sur les dépôts et les petits ouvrages |
+| **A4c** Annexes du catalogue | filtres des centrales, bassins de l'épuration, garages de bennes et four du crématorium, sur les modèles Blender |
+
+## Ce que fait A4a
+
+| Module | Services | Effet |
+|---|---|---|
+| Pompe supplémentaire | puits, station de pompage | débit d'eau +50 % |
+| Bassin de décantation | station d'épuration | traitement +50 % |
+| Seconde cuve | château d'eau | débit +50 % |
+| Rangée de conteneurs | batteries | stockage et puissance +50 % |
+| Filtres | centrales à charbon et à gaz | pollution de l'air −30 % |
+| Remise supplémentaire | dépôts de bus, de taxis, de trams | flotte +50 % |
+| Garage d'engins | entretien des routes | mètres réparés +50 % |
+
+- **Règles 39** (`NETWORK_MODULE_RULES`) : avant, l'achat est refusé et le
+  bouton n'apparaît pas.
+- **Grandeurs** : `Service::water_peak_l`, `sewage_capacity_l`,
+  `battery_capacity_kwh` et `battery_power_kw` (chaque batterie garde sa
+  capacité), `air_emission`, `depot_buses`, `depot_taxis`, `depot_trams`,
+  `repair_m_per_day`. Sans module, elles valent celles d'aujourd'hui.
+- **Entretien** : électricité et eau grandissent comme les autres familles ;
+  les remises comptent avec les transports, le garage d'engins avec le dépôt.
+  La fiche montre désormais aussi l'entretien des dépôts.
+- **Fiche** : avant/après pour le débit, le traitement, le stockage et la
+  puissance, la pollution à la source, la flotte et les mètres réparés.
 
 ## Ce que fait A3
 

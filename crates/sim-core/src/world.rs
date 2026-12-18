@@ -716,7 +716,10 @@ pub struct World {
 ///     un service posé ; ils augmentent places, débits et flottes et
 ///     ajoutent de l'entretien ; démolis, ils rendent une part de leur prix
 ///     selon leur âge.
-pub const RULES: u32 = 38;
+/// 39. Modules des réseaux et des transports : pompes, bassins, cuves,
+///     conteneurs de batteries, filtres des centrales, remises des dépôts,
+///     garages d'engins.
+pub const RULES: u32 = 39;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -740,6 +743,9 @@ pub const WEAR_RULES: u32 = 37;
 
 /// Premières règles des modules de services.
 pub const MODULE_RULES: u32 = 38;
+
+/// Premières règles des modules des réseaux et des transports.
+pub const NETWORK_MODULE_RULES: u32 = 39;
 
 /// Premières règles où les routes se paient au mètre.
 pub const ROAD_PRICE_RULES: u32 = 36;
@@ -1229,8 +1235,8 @@ impl World {
     fn nature_budget(&self) -> NatureBudget {
         let snow_clearing_cents = self.climate.map_or(0, |c| c.plow_cents(self.roads.live_segments(), self.config.days_per_month));
         let resource_income_cents = self.resources.as_ref().map_or(0, |_| self.buildings.iter().map(|(_, b)| self.royalty_cents(b)).sum());
-        let power_upkeep: i64 = if self.rules >= POWER_RULES { self.services.iter().map(|s| s.kind.upkeep_cents()).sum() } else { 0 };
-        let water_upkeep: i64 = if self.rules >= WATER_RULES { self.services.iter().map(|s| s.kind.water_upkeep_cents()).sum() } else { 0 };
+        let power_upkeep: i64 = if self.rules >= POWER_RULES { self.services.iter().map(Service::power_upkeep_cents).sum() } else { 0 };
+        let water_upkeep: i64 = if self.rules >= WATER_RULES { self.services.iter().map(Service::water_upkeep_cents).sum() } else { 0 };
         let line_upkeep: i64 = if self.rules >= TRANSMISSION_RULES { self.power_lines.iter().map(PowerLine::upkeep_cents).sum() } else { 0 };
         let garbage_upkeep: i64 = if self.rules >= GARBAGE_RULES { self.services.iter().map(|s| s.garbage_upkeep_cents()).sum() } else { 0 };
         let health_upkeep: i64 = if self.rules >= HEALTH_RULES { self.services.iter().map(|s| s.health_upkeep_cents()).sum() } else { 0 };
@@ -1238,7 +1244,11 @@ impl World {
         let fire_upkeep: i64 = if self.rules >= FIRE_RULES { self.services.iter().map(|s| s.fire_upkeep_cents()).sum() } else { 0 };
         let education_upkeep: i64 = if self.rules >= EDUCATION_RULES { self.services.iter().map(|s| s.education_upkeep_cents()).sum() } else { 0 };
         let depot_upkeep: i64 = if self.wear_on() {
-            self.services.iter().filter(|s| s.kind == crate::service::ServiceKind::RoadMaintenance).count() as i64 * crate::wear::DEPOT_UPKEEP_CENTS
+            self.services
+                .iter()
+                .filter(|s| s.kind == crate::service::ServiceKind::RoadMaintenance)
+                .map(|s| s.module_upkeep_cents(crate::wear::DEPOT_UPKEEP_CENTS) + crate::wear::DEPOT_UPKEEP_CENTS)
+                .sum::<i64>()
         } else {
             0
         };
@@ -1268,7 +1278,8 @@ impl World {
                 + if self.metro_on() { crate::metro::track_upkeep_cents(&self.metro) + self.transit.metro_upkeep_cents() } else { 0 }
                 + ferry_upkeep_cents
                 + air_upkeep_cents
-                + freight_upkeep_cents,
+                + freight_upkeep_cents
+                + self.depot_module_upkeep_cents(),
             taxi_fares_cents,
             coach_fares_cents,
             train_fares_cents,
@@ -1278,6 +1289,19 @@ impl World {
             freight_fees_cents,
             road_upkeep_cents: self.road_upkeep_cents(),
         }
+    }
+
+    /// Entretien des remises supplémentaires des dépôts de transport
+    /// (centimes par mois), compté avec les transports.
+    fn depot_module_upkeep_cents(&self) -> i64 {
+        use crate::transit as t;
+        let on = |kind: ServiceKind| match kind {
+            ServiceKind::BusDepot if self.transit_on() => Some(t::DEPOT_UPKEEP_CENTS),
+            ServiceKind::TaxiDepot if self.taxis_on() => Some(t::TAXI_DEPOT_UPKEEP_CENTS),
+            ServiceKind::TramDepot if self.trams_on() => Some(t::TRAM_DEPOT_UPKEEP_CENTS),
+            _ => None,
+        };
+        self.services.iter().filter_map(|s| on(s.kind).map(|base| s.module_upkeep_cents(base))).sum()
     }
 
     /// Entretien mensuel des trams : dépôts, rames, arrêts, rails (centimes).
@@ -2314,7 +2338,7 @@ impl World {
             .iter()
             .enumerate()
             .filter(|(i, s)| s.kind == crate::service::ServiceKind::RoadMaintenance && (!self.power_on() || self.power.service_powered(*i)))
-            .map(|(_, s)| crate::wear::Depot { id: s.id, front: s.plot.front })
+            .map(|(_, s)| crate::wear::Depot { id: s.id, front: s.plot.front, m_per_day: s.repair_m_per_day() })
             .collect();
         let (traffic, roads) = (&self.traffic, &self.roads);
         let mut by_index = Vec::new();
@@ -3698,7 +3722,7 @@ impl World {
     /// déjà construit, ou pas assez d'argent.
     pub fn plan_module(&self, service: u32, module: crate::module::ServiceModule) -> Result<i64, crate::module::ModuleError> {
         use crate::module::ModuleError as E;
-        if !self.modules_on() {
+        if !self.modules_on() || self.rules < module.rules() {
             return Err(E::Unavailable);
         }
         let s = self.services.iter().find(|s| s.id == service).ok_or(E::NoService)?;
@@ -5751,6 +5775,20 @@ mod tests {
             rejects(&mut town, Command::RemoveModule { service: id, module: ServiceModule::ClassroomWing }),
             [CommandError::Module(ModuleError::NotBuilt)]
         );
+        // Modules des réseaux : seulement à partir des règles 39.
+        let mut early = smog_town(NETWORK_MODULE_RULES - 1, &[(ServiceKind::GroundwaterPump, 45)]);
+        early.tick();
+        let id = early.services()[0].id;
+        assert_eq!(
+            rejects(&mut early, Command::BuildModule { service: id, module: ServiceModule::ExtraPump }),
+            [CommandError::Module(ModuleError::Unavailable)]
+        );
+        let mut now = smog_town(RULES, &[(ServiceKind::GroundwaterPump, 45)]);
+        now.tick();
+        let id = now.services()[0].id;
+        now.queue(Command::BuildModule { service: id, module: ServiceModule::ExtraPump });
+        now.tick();
+        assert_eq!(now.services()[0].water_peak_l(), ServiceKind::GroundwaterPump.water_peak_l() * 3 / 2);
         // Avant les règles 38 : refusé.
         let mut old = smog_town(MODULE_RULES - 1, &[(ServiceKind::ElementarySchool, 45)]);
         old.tick();

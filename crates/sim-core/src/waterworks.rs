@@ -266,7 +266,7 @@ impl WaterGrid {
         let mut dump: BTreeMap<u32, u64> = BTreeMap::new();
         let mut capacity = 0u64;
         for (i, (service, part)) in input.services.iter().zip(&service_parts).enumerate() {
-            let cap = service.kind.sewage_capacity_l();
+            let cap = service.sewage_capacity_l();
             if let (true, Some(part)) = (cap > 0 && works(i, service.kind), part) {
                 capacity += cap;
                 let into = if service.kind == ServiceKind::SewageOutlet { &mut dump } else { &mut treat };
@@ -308,7 +308,7 @@ impl WaterGrid {
         self.flows.resize(input.services.len(), 0);
         let mut outlets: Vec<usize> = Vec::new();
         for (i, (service, part)) in input.services.iter().zip(&service_parts).enumerate() {
-            let cap = service.kind.sewage_capacity_l();
+            let cap = service.sewage_capacity_l();
             if cap == 0 || !works(i, service.kind) {
                 continue;
             }
@@ -338,9 +338,9 @@ impl WaterGrid {
                 continue;
             }
             let output = if kind.draws_groundwater() {
-                (u128::from(kind.water_peak_l()) * s.aquifer.clamp01().raw().max(0) as u128 / Fixed::ONE.raw() as u128) as u64
+                (u128::from(service.water_peak_l()) * s.aquifer.clamp01().raw().max(0) as u128 / Fixed::ONE.raw() as u128) as u64
             } else if s.shore_cm.is_some() {
-                kind.water_peak_l()
+                service.water_peak_l()
             } else {
                 0
             };
