@@ -38,11 +38,17 @@ chaque quartier, détonnent à côté des immeubles procéduraux.
 ## Ce que l'on garde au catalogue
 
 Les ouvrages dont la forme fait le sens : centrales (charbon, gaz,
-nucléaire, géothermie, solaire), éolienne, transformateur, batteries,
-château d'eau, pompes, station d'épuration, sortie d'égout, décharge,
+nucléaire, géothermie, solaire), éolienne, station d'épuration, décharge,
 incinérateur, tour de télécommunications, mât radio, tour de guet,
-aéroports, ports, fret, marina, gare, parcs, cimetière, crématorium. Le lot
-S5 leur ajoute seulement des clôtures et des annexes procédurales.
+aéroports, ports, fret, marina, gare, parcs, cimetière, crématorium.
+
+Le lot S5 devait leur ajouter des clôtures et des annexes. Mesurés, ces
+modèles remplissent pourtant toute leur parcelle, jusqu'à moins d'un mètre
+de la rue, et la moitié ont déjà leur grillage ; ils sont presque
+entièrement peints en couleurs unies, si bien qu'un bardage de quartier
+n'y changerait rien. S5 refait donc à la place les petits ouvrages, qui
+tiennent au quartier : château d'eau, station de pompage, puits de
+captage, poste de transformation, batteries, sortie d'égout.
 
 ## Les programmes
 
@@ -62,7 +68,7 @@ S5 leur ajoute seulement des clôtures et des annexes procédurales.
 | S2 | Écoles : ailes, cour, préau, terrain ; campus universitaire (fait) | Les quatre écoles, de près et de loin |
 | S3 | Soins et secours (fait) | Hôpital, casernes, police, prison |
 | S4 | Dépôts et halles (fait) | Les onze dépôts et halles |
-| S5 | Annexes et clôtures autour des ouvrages gardés au catalogue | Centrales et stations, de près |
+| S5 | Petits ouvrages : château d'eau, pompes, transformateur, batteries, sortie d'égout (fait) | Les six, de près et de loin |
 
 ## Points d'attention
 
@@ -169,3 +175,25 @@ S5 leur ajoute seulement des clôtures et des annexes procédurales.
 - Station de métro : parvis pavé, édicule vitré, escalier à ciel ouvert et
   son garde-corps, totem.
 - Les véhicules garés sont de simples volumes, dessinés de près seulement.
+
+## Ce que fait S5
+
+- `Program::Works` : château d'eau, station de pompage, puits de captage,
+  poste de transformation, batteries, sortie d'égout.
+- Chacun a un local technique à la peau et au toit du quartier, avec sa
+  porte et son pictogramme. Une clôture à poteaux et lisses entoure la
+  parcelle, avec un portail sur rue ; le sol est en gravier, et une allée
+  bétonnée va du portail au local.
+- Château d'eau : fût et évasement dans la pierre du quartier, cuve claire
+  à bandeau sombre, toit conique du quartier, pictogramme sur la cuve.
+- Station de pompage : salle des pompes de deux niveaux, réservoir enterré
+  sous un tertre gazonné, cheminées d'aération, conduites bleues.
+- Puits de captage : trois têtes de puits et leurs conduites jusqu'au
+  local.
+- Poste de transformation : transformateurs à radiateurs et traversées,
+  câbles jusqu'au portique d'arrivée.
+- Batteries : rangées de conteneurs blancs à grilles de ventilation.
+- Sortie d'égout : conduite du local au canal bétonné, tête de rejet, eau
+  sombre.
+- Carte `CITYMAYOR_SERVICES=civic` : 416 tuiles, une rangée d'ouvrages par
+  quartier.

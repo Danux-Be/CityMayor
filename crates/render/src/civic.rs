@@ -24,6 +24,11 @@
 //! voûte ou à deux pans selon le quartier, portes et quais, cour peinte et
 //! véhicules garés ; parkings à niveaux et automatique, édicule du métro.
 //!
+//! Lot S5 : les petits ouvrages. Château d'eau, station de pompage et son
+//! réservoir, puits de captage, poste de transformation, batteries, sortie
+//! d'égout : un local technique à la peau du quartier, les équipements, une
+//! clôture et son portail. Les grandes centrales restent au catalogue.
+//!
 //! # Déterminisme
 //! Tout se tire du genre et de la parcelle (son centre) : rien à
 //! sauvegarder, et le fantôme montre le bâtiment qui sera posé.
@@ -50,6 +55,8 @@ const FLAME: u32 = 1;
 const CROSS: u32 = 2;
 const CAP: u32 = 3;
 const MAIL: u32 = 4;
+const BOLT: u32 = 5;
+const DROP: u32 = 6;
 const CYCLE: u32 = 7;
 const BUS: u32 = 8;
 const TRAIN: u32 = 9;
@@ -72,6 +79,8 @@ pub enum Program {
     Rescue,
     /// Dépôts, halles, parkings, édicule du métro.
     Depot,
+    /// Petits ouvrages : eau, électricité, égout.
+    Works,
 }
 
 impl Program {
@@ -100,6 +109,12 @@ impl Program {
             | ServiceKind::AutomatedParking
             | ServiceKind::BusStation
             | ServiceKind::SubwayStation => Some(Self::Depot),
+            ServiceKind::WaterTower
+            | ServiceKind::WaterPumpingStation
+            | ServiceKind::GroundwaterPump
+            | ServiceKind::TransformerStation
+            | ServiceKind::BatteryStorage
+            | ServiceKind::SewageOutlet => Some(Self::Works),
             _ => None,
         }
     }
@@ -196,6 +211,23 @@ struct Pad {
     roof: Option<f32>,
 }
 
+/// Équipements d'un petit ouvrage (repère de la parcelle).
+#[derive(Clone, Debug)]
+enum Works {
+    /// Fût et cuve : centre, rayons du fût et de la cuve, bas et haut de la cuve.
+    WaterTower { at: [f32; 2], shaft: f32, tank: f32, low: f32, high: f32 },
+    /// Réservoir enterré sous un tertre : centre, rayon.
+    Reservoir { at: [f32; 2], radius: f32 },
+    /// Têtes de puits.
+    Wells(Vec<[f32; 2]>),
+    /// Transformateurs et portique d'arrivée des lignes.
+    Transformers { units: Vec<[f32; 2]>, gantry: (f32, f32, f32) },
+    /// Conteneurs de batteries.
+    Batteries(Vec<Footprint>),
+    /// Canal de rejet.
+    Outlet { channel: Footprint },
+}
+
 /// Soins et secours (repère de la parcelle).
 #[derive(Clone, Debug, Default)]
 struct Annex {
@@ -243,6 +275,10 @@ struct Annex {
     plaza: bool,
     /// Emprises à garder libres d'arbres.
     taken: Vec<Footprint>,
+    /// Petit ouvrage : ses équipements.
+    works: Option<Works>,
+    /// Clôture (portail sur rue, à l'axe du local).
+    fence: Option<Footprint>,
 }
 
 /// Un bâtiment civique entièrement décrit.
@@ -302,7 +338,8 @@ impl Civic {
         let grand = matches!(kind, ServiceKind::CityHall | ServiceKind::CentralBank | ServiceKind::University | ServiceKind::PoliceHeadquarters);
         let aid = matches!(program, Program::Care | Program::Rescue);
         let depot = program == Program::Depot;
-        let bare = matches!(kind, ServiceKind::ParkingHall | ServiceKind::SubwayStation);
+        let works = program == Program::Works;
+        let bare = works || matches!(kind, ServiceKind::ParkingHall | ServiceKind::SubwayStation);
         // Dépôts : bureaux en tête, la halle prend le reste.
         let office = depot && !bare && kind != ServiceKind::AutomatedParking;
         // Grands volumes à toit plat, quel que soit le quartier.
@@ -364,7 +401,12 @@ impl Civic {
             ServiceKind::PoliceStation => 2 + u32::from(dice.chance(0.5)),
             ServiceKind::PoliceHeadquarters => 4,
             ServiceKind::AutomatedParking => 7,
-            ServiceKind::SubwayStation => 1,
+            ServiceKind::SubwayStation
+            | ServiceKind::WaterTower
+            | ServiceKind::GroundwaterPump
+            | ServiceKind::TransformerStation
+            | ServiceKind::BatteryStorage
+            | ServiceKind::SewageOutlet => 1,
             _ => 2,
         };
         let height = floors as f32 * FLOOR_M;
@@ -417,6 +459,7 @@ impl Civic {
             ServiceKind::ParkingHall => (body.r0, body.r1) = (-hw + 2.0, hw - 2.0),
             ServiceKind::SubwayStation => body = Footprint { r0: -hw + 3.0, r1: -1.0, f0: -3.0, f1: 3.0 },
             _ if office => body.r1 = body.r0 + (body.width() * 0.3).clamp(12.0, 16.0),
+            _ if works => body = Self::works_hut(kind, lot),
             _ => {}
         }
         let axis = (body.r0 + body.r1) * 0.5;
@@ -495,6 +538,8 @@ impl Civic {
             }
         } else if aid {
             Self::aid_layout(kind, lot, &body, height, classic, &mut dice, &mut wings, &mut annex);
+        } else if works {
+            Self::works_layout(kind, lot, &body, &mut dice, &mut annex);
         } else if depot {
             let gable = roof.map(|r| r.0);
             Self::depot_layout(kind, lot, &body, district, cladding, gable, &mut dice, &mut annex);
@@ -537,6 +582,8 @@ impl Civic {
             ServiceKind::ParkMaintenance => TREE,
             ServiceKind::PostSorting => MAIL,
             ServiceKind::RecyclingCenter => CYCLE,
+            ServiceKind::TransformerStation | ServiceKind::BatteryStorage => BOLT,
+            _ if works => DROP,
             _ if school => CAP,
             _ => TEMPLE,
         };
@@ -565,6 +612,62 @@ impl Civic {
             annex,
             bare,
         })
+    }
+
+    /// Local technique d'un petit ouvrage, face à la rue.
+    fn works_hut(kind: ServiceKind, lot: &Lot) -> Footprint {
+        let (hw, ahead) = (lot.half_width, lot.ahead);
+        match kind {
+            ServiceKind::WaterTower => Footprint { r0: -2.2, r1: 2.2, f0: -1.0, f1: 3.4 },
+            ServiceKind::WaterPumpingStation => Footprint { r0: -hw + 3.0, r1: 1.0, f0: ahead - 12.0, f1: ahead - 3.5 },
+            ServiceKind::GroundwaterPump => Footprint { r0: -4.0, r1: 4.0, f0: ahead - 10.0, f1: ahead - 4.0 },
+            ServiceKind::SewageOutlet => Footprint { r0: -hw + 2.5, r1: -hw + 9.5, f0: ahead - 9.0, f1: ahead - 3.5 },
+            _ => Footprint { r0: -hw + 2.5, r1: -hw + 10.0, f0: ahead - 9.5, f1: ahead - 3.5 },
+        }
+    }
+
+    /// Petits ouvrages : équipements, clôture.
+    fn works_layout(kind: ServiceKind, lot: &Lot, hut: &Footprint, dice: &mut Dice, annex: &mut Annex) {
+        let (hw, back) = (lot.half_width, lot.back);
+        let fence = Footprint { r0: -hw + 0.4, r1: hw - 0.4, f0: -back + 0.4, f1: lot.ahead - 0.6 };
+        annex.fence = Some(fence);
+        let works = match kind {
+            ServiceKind::WaterTower => Works::WaterTower { at: [0.0, -2.0], shaft: 1.8, tank: 5.2, low: dice.range(19.0, 22.0), high: dice.range(25.0, 27.0) },
+            ServiceKind::WaterPumpingStation => {
+                let radius = ((hw - hut.r1 - 3.0) * 0.5).min(back + hut.f0 - 1.0).min(7.0);
+                Works::Reservoir { at: [hut.r1 + 1.5 + radius, -back + radius + 2.0], radius }
+            }
+            ServiceKind::GroundwaterPump => {
+                let f = -back + 4.0;
+                Works::Wells(vec![[-hw + 4.0, f], [0.0, f - 1.0], [hw - 4.0, f]])
+            }
+            ServiceKind::TransformerStation => {
+                let (r0, r1) = (hut.r1 + 3.0, hw - 3.0);
+                let n = ((r1 - r0) / 6.5).floor().max(1.0) as u32;
+                let units = (0..n).map(|k| [r0 + (r1 - r0) * (k as f32 + 0.5) / n as f32, lot.ahead - 9.0]).collect();
+                Works::Transformers { units, gantry: (r0 - 1.0, r1 + 1.0, -back + 3.0) }
+            }
+            ServiceKind::BatteryStorage => {
+                let (r0, r1) = (hut.r1 + 2.5, hw - 2.0);
+                let n = ((r1 - r0 + 0.8) / 6.8).floor().max(1.0) as u32;
+                let mut units = Vec::new();
+                let mut f = lot.ahead - 4.0;
+                while f - 2.5 > -back + 1.5 {
+                    for k in 0..n {
+                        let r = r0 + 6.8 * k as f32;
+                        units.push(Footprint { r0: r, r1: r + 6.0, f0: f - 2.5, f1: f });
+                    }
+                    f -= 5.0;
+                }
+                Works::Batteries(units)
+            }
+            _ => {
+                let channel = Footprint { r0: hut.r1 + 3.0, r1: hut.r1 + 7.0, f0: -back + 0.4, f1: hut.f1 - 1.0 };
+                Works::Outlet { channel }
+            }
+        };
+        annex.taken.push(Footprint { r0: -hw, r1: hw, f0: -back, f1: lot.ahead });
+        annex.works = Some(works);
     }
 
     /// Dépôts et halles : halle, cour, véhicules, annexes.
@@ -918,6 +1021,7 @@ impl Civic {
         if self.bare {
             self.aid_buildings(world, mesh, lot, floor, level, near);
             self.depot_buildings(mesh, lot, floor, near);
+            self.works_buildings(world, mesh, lot, floor, near);
             return;
         }
         // Socle (perron compris).
@@ -1022,6 +1126,12 @@ impl Civic {
         patch(world, mesh, lot, Footprint { r0: -hw, r1: hw, f0: -lot.back, f1: front }, back, 0.09);
         if self.annex.plaza {
             patch(world, mesh, lot, Footprint { r0: -hw, r1: hw, f0: -lot.back, f1: lot.ahead }, PAVING, 0.11);
+        }
+        if let Some(fence) = self.annex.fence {
+            // Gravier dans la clôture, allée bétonnée du portail au local.
+            patch(world, mesh, lot, Footprint { f1: fence.f1, ..fence }, (Layer::Gravel, [0.7, 0.8, 0.9]), 0.11);
+            let drive = Footprint { r0: self.axis - 2.2, r1: self.axis + 2.2, f0: self.body.f1, f1: lot.ahead };
+            patch(world, mesh, lot, drive, (Layer::Concrete, [0.82, 0.82, 0.8]), 0.13);
         }
         self.school_grounds(world, mesh, lot);
         self.aid_grounds(world, mesh, lot);
@@ -1460,6 +1570,138 @@ impl Civic {
         }
     }
 
+    /// Petit ouvrage : local technique, équipements, clôture.
+    #[allow(clippy::too_many_lines)]
+    fn works_buildings(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, floor: f32, near: bool) {
+        let Some(works) = &self.annex.works else { return };
+        // Local à la peau du quartier.
+        let hut = self.body;
+        let eave = floor + self.height;
+        plinth(world, mesh, lot, &hut, floor);
+        self.block(mesh, lot, &hut, (floor, eave), floor, self.facade, None, near);
+        match self.roof {
+            Some(((layer, tint), pitch)) => pitched_roof(mesh, lot, &hut, eave, pitch.min(0.5), false, layer, tint, self.blind.0, self.blind.1, floor),
+            None => flat_roof(mesh, lot, &hut, eave, None),
+        }
+        if near {
+            front_door(mesh, lot, self.axis, hut.f1, floor);
+            badge(mesh, lot, self.axis, hut.f1 + 0.12, floor + 2.5, 0.7, self.icon);
+        }
+        let steel = [0.55, 0.57, 0.6];
+        let blue = [0.25, 0.45, 0.72];
+        let at = |r: f32, f: f32, y: f32| {
+            let q = lot.at(r, f);
+            [q[0], y, q[1]]
+        };
+        match works {
+            Works::WaterTower { at: c, shaft, tank, low, high } => {
+                let skin = self.blind_of_accent();
+                let n = if near { 16 } else { 8 };
+                let base = floor - 0.3;
+                // Fût, évasement sous la cuve, cuve, toit conique.
+                drum(mesh, lot, *c, (*shaft, *shaft), (base, floor + low - 3.0), n, skin);
+                drum(mesh, lot, *c, (*shaft, *tank), (floor + low - 3.0, floor + low), n, skin);
+                drum(mesh, lot, *c, (*tank, *tank), (floor + low, floor + high), n, (Layer::Concrete, [0.9, 0.9, 0.88]));
+                let roof = self.roof.map_or((Layer::Concrete, [0.7, 0.72, 0.75]), |r| r.0);
+                drum(mesh, lot, *c, (*tank + 0.3, 0.4), (floor + high, floor + high + tank * 0.45), n, roof);
+                if near {
+                    // Bandeau sombre en haut de la cuve, et le pictogramme.
+                    drum(mesh, lot, *c, (*tank + 0.03, *tank + 0.03), (floor + high - 1.2, floor + high - 0.7), n, (Layer::Plaster, [0.25, 0.3, 0.4]));
+                    badge(mesh, lot, c[0], c[1] + tank + 0.1, floor + low + 1.2, 2.0, self.icon);
+                }
+            }
+            Works::Reservoir { at: c, radius } => {
+                // Tertre gazonné, regard et cheminées d'aération, conduites.
+                let n = if near { 14 } else { 8 };
+                drum(mesh, lot, *c, (*radius, radius * 0.75), (floor - 0.3, floor + 2.2), n, (Layer::Lawn, LAWN_TINT));
+                disc(mesh, lot, *c, radius * 0.75, floor + 2.2, n, (Layer::Lawn, LAWN_TINT));
+                if near {
+                    for k in [-1.0f32, 1.0] {
+                        let v = at(c[0] + k * radius * 0.35, c[1], floor + 2.2);
+                        tube(mesh, v, [v[0], v[1] + 1.4, v[2]], 0.25, Layer::Concrete, steel);
+                    }
+                    for d in [-1.2f32, 1.2] {
+                        let a = at(hut.r1, (hut.f0 + hut.f1) * 0.5 + d, floor + 0.6);
+                        let b = at(c[0] - radius, c[1] + d, floor + 0.6);
+                        let mid = at(c[0] - radius, (hut.f0 + hut.f1) * 0.5 + d, floor + 0.6);
+                        tube(mesh, a, mid, 0.3, Layer::Plaster, blue);
+                        tube(mesh, mid, b, 0.3, Layer::Plaster, blue);
+                    }
+                }
+            }
+            Works::Wells(wells) => {
+                for w in wells {
+                    let box_ = Footprint { r0: w[0] - 1.0, r1: w[0] + 1.0, f0: w[1] - 1.0, f1: w[1] + 1.0 };
+                    cuboid(mesh, lot, &box_, floor - 0.3, floor + 0.7, Layer::Concrete, Layer::Concrete, [0.8, 0.8, 0.78]);
+                    if near {
+                        let top = at(w[0], w[1], floor + 0.7);
+                        tube(mesh, top, [top[0], top[1] + 1.2, top[2]], 0.18, Layer::Plaster, blue);
+                        let (p, q) = (at(w[0], w[1], floor + 1.6), at(w[0], hut.f0, floor + 1.6));
+                        tube(mesh, [top[0], top[1] + 0.9, top[2]], p, 0.12, Layer::Plaster, blue);
+                        tube(mesh, p, q, 0.12, Layer::Plaster, blue);
+                    }
+                }
+            }
+            Works::Transformers { units, gantry } => {
+                let grey = [0.58, 0.62, 0.6];
+                for u in units {
+                    let tank = Footprint { r0: u[0] - 1.6, r1: u[0] + 1.6, f0: u[1] - 1.2, f1: u[1] + 1.2 };
+                    cuboid(mesh, lot, &tank, floor - 0.3, floor + 2.8, Layer::Concrete, Layer::Concrete, grey);
+                    if near {
+                        // Radiateurs sur les côtés, traversées sur le dessus.
+                        for s in [-1.0f32, 1.0] {
+                            let fins = Footprint { r0: u[0] - 1.2, r1: u[0] + 1.2, f0: u[1] + s * 1.2 - 0.3, f1: u[1] + s * 1.2 + 0.3 };
+                            cuboid(mesh, lot, &grow(&fins, 0.0), floor + 0.3, floor + 2.4, Layer::Concrete, Layer::Concrete, [0.5, 0.54, 0.52]);
+                        }
+                        for d in [-0.9f32, 0.0, 0.9] {
+                            let b = at(u[0] + d, u[1], floor + 2.8);
+                            tube(mesh, b, [b[0], b[1] + 1.4, b[2]], 0.1, Layer::Plaster, [0.72, 0.5, 0.35]);
+                            // Câble vers le portique.
+                            let g = at(u[0] + d, gantry.2, floor + 8.2);
+                            tube(mesh, [b[0], b[1] + 1.4, b[2]], g, 0.03, Layer::Plaster, [0.2, 0.2, 0.22]);
+                        }
+                    }
+                }
+                // Portique : poteaux et traverse.
+                let (r0, r1, f) = *gantry;
+                let n = ((r1 - r0) / 6.0).round().max(1.0) as u32;
+                for k in 0..=n {
+                    let p = at(r0 + (r1 - r0) * k as f32 / n as f32, f, floor - 0.3);
+                    tube(mesh, p, [p[0], floor + 8.5, p[2]], 0.18, Layer::Concrete, steel);
+                }
+                tube(mesh, at(r0, f, floor + 8.5), at(r1, f, floor + 8.5), 0.18, Layer::Concrete, steel);
+            }
+            Works::Batteries(units) => {
+                for u in units {
+                    cuboid(mesh, lot, u, floor - 0.3, floor + 2.6, Layer::Concrete, Layer::FlatRoof, [0.92, 0.92, 0.9]);
+                    if near {
+                        walls_only(mesh, lot, &grow(u, 0.02), floor + 1.7, floor + 2.2, [0.3, 0.32, 0.36]);
+                    }
+                }
+            }
+            Works::Outlet { channel } => {
+                // Canal bétonné, eau sombre, tête de rejet et sa conduite.
+                let wall = [0.78, 0.77, 0.74];
+                for side in [Footprint { r1: channel.r0 + 0.4, ..*channel }, Footprint { r0: channel.r1 - 0.4, ..*channel }] {
+                    cuboid(mesh, lot, &side, floor - 1.2, floor + 0.4, Layer::Concrete, Layer::Concrete, wall);
+                }
+                let head = Footprint { r0: channel.r0 - 0.6, r1: channel.r1 + 0.6, f0: channel.f1 - 0.6, f1: channel.f1 };
+                cuboid(mesh, lot, &head, floor - 1.2, floor + 1.4, Layer::Concrete, Layer::Concrete, wall);
+                let water = Footprint { r0: channel.r0 + 0.4, r1: channel.r1 - 0.4, f0: channel.f0, f1: channel.f1 - 0.6 };
+                let pts: Vec<[f32; 3]> = water.corners(lot).iter().map(|q| [q[0], floor - 0.6, q[1]]).collect();
+                mesh.surface(&pts, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Plaster, [0.26, 0.32, 0.3], [0.0, 1.0, 0.0]);
+                if near {
+                    let mid = (channel.r0 + channel.r1) * 0.5;
+                    tube(mesh, at(hut.r1, hut.f0 + 1.5, floor + 0.4), at(mid, hut.f0 + 1.5, floor + 0.4), 0.35, Layer::Concrete, [0.5, 0.5, 0.48]);
+                    tube(mesh, at(mid, hut.f0 + 1.5, floor + 0.4), at(mid, channel.f1, floor + 0.4), 0.35, Layer::Concrete, [0.5, 0.5, 0.48]);
+                }
+            }
+        }
+        if let (Some(fence), true) = (self.annex.fence, near) {
+            fence_with_gate(mesh, lot, &fence, self.axis, floor - 0.3);
+        }
+    }
+
     /// Mur d'enceinte (ouvert derrière le bâtiment d'accueil) et miradors.
     #[allow(clippy::too_many_arguments)]
     fn enclosure(&self, mesh: &mut UrbanMesh, lot: &Lot, wall: &Footprint, h: f32, floor: f32, near: bool) {
@@ -1653,6 +1895,77 @@ fn vault(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, eave: f32, _: Skin) {
     for (f, sign) in [(fp.f0, -1.0f32), (fp.f1, 1.0)] {
         let pts: Vec<[f32; 3]> = arc.iter().map(|&(r, y)| p(r, f, y)).collect();
         mesh.surface(&pts, [lot.right[0], 0.0, lot.right[1]], [0.0, -1.0, 0.0], Layer::CurtainWall, [0.75, 0.8, 0.86], [ahead[0] * sign, 0.0, ahead[2] * sign]);
+    }
+}
+
+/// Tronc de cône vertical : rayons bas et haut, hauteurs, `n` côtés.
+fn drum(mesh: &mut UrbanMesh, lot: &Lot, c: [f32; 2], (ra, rb): (f32, f32), (y0, y1): (f32, f32), n: u32, (layer, tint): Skin) {
+    let point = |rad: f32, k: u32, y: f32| {
+        let t = std::f32::consts::TAU * k as f32 / n as f32;
+        let q = lot.at(c[0] + rad * t.cos(), c[1] + rad * t.sin());
+        [q[0], y, q[1]]
+    };
+    let centre = lot.at(c[0], c[1]);
+    let [um, vm] = layer.size_m();
+    let side = std::f32::consts::TAU * ra.max(rb) / n as f32;
+    for k in 0..n {
+        let t = std::f32::consts::TAU * (k as f32 + 0.5) / n as f32;
+        let d = lot.at(c[0] + t.cos(), c[1] + t.sin());
+        let up = (ra - rb) / (y1 - y0).max(0.01);
+        let facing = [d[0] - centre[0], up, d[1] - centre[1]];
+        let (u1, v) = (side / um, (y1 - y0) / vm);
+        mesh.polygon(
+            &[point(ra, k, y0), point(ra, k + 1, y0), point(rb, k + 1, y1), point(rb, k, y1)],
+            &[[0.0, v], [u1, v], [u1, 0.0], [0.0, 0.0]],
+            layer,
+            tint,
+            facing,
+        );
+    }
+}
+
+/// Disque horizontal tourné vers le haut.
+fn disc(mesh: &mut UrbanMesh, lot: &Lot, c: [f32; 2], radius: f32, y: f32, n: u32, (layer, tint): Skin) {
+    let pts: Vec<[f32; 3]> = (0..n)
+        .map(|k| {
+            let t = std::f32::consts::TAU * k as f32 / n as f32;
+            let q = lot.at(c[0] + radius * t.cos(), c[1] + radius * t.sin());
+            [q[0], y, q[1]]
+        })
+        .collect();
+    mesh.surface(&pts, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], layer, tint, [0.0, 1.0, 0.0]);
+}
+
+/// Clôture à poteaux et trois lisses, portail ouvert de 5 m sur la rue à
+/// l'axe `gate`.
+fn fence_with_gate(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, gate: f32, ground: f32) {
+    let tint = [0.32, 0.38, 0.34];
+    let at = |r: f32, f: f32, y: f32| {
+        let q = lot.at(r, f);
+        [q[0], y, q[1]]
+    };
+    let (g0, g1) = (gate - 2.5, gate + 2.5);
+    let runs = [
+        ((fp.r0, fp.f0), (fp.r1, fp.f0)),
+        ((fp.r0, fp.f0), (fp.r0, fp.f1)),
+        ((fp.r1, fp.f0), (fp.r1, fp.f1)),
+        ((fp.r0, fp.f1), (g0, fp.f1)),
+        ((g1, fp.f1), (fp.r1, fp.f1)),
+    ];
+    for ((ra, fa), (rb, fb)) in runs {
+        let len = (rb - ra).hypot(fb - fa);
+        if len < 0.5 {
+            continue;
+        }
+        let n = (len / 3.0).ceil() as u32;
+        for k in 0..=n {
+            let t = k as f32 / n as f32;
+            let p = at(ra + (rb - ra) * t, fa + (fb - fa) * t, ground);
+            tube(mesh, p, [p[0], ground + 2.1, p[2]], 0.05, Layer::Plaster, tint);
+        }
+        for y in [0.3f32, 1.15, 2.0] {
+            tube(mesh, at(ra, fa, ground + y), at(rb, fb, ground + y), 0.025, Layer::Plaster, tint);
+        }
     }
 }
 
@@ -1882,6 +2195,6 @@ mod tests {
     #[test]
     fn civic_care_rescue_and_depots_are_procedural() {
         let procedural: Vec<_> = ServiceKind::ALL.iter().filter(|k| Program::of(**k).is_some()).collect();
-        assert_eq!(procedural.len(), 28);
+        assert_eq!(procedural.len(), 34);
     }
 }
