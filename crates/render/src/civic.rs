@@ -36,7 +36,7 @@
 use sim_core::{ServiceKind, ServiceModule, World};
 
 use crate::kit::{Kit, Spot, place};
-use crate::massing::{District, STONE_TINT, bay_m, deep_wall, fitted_wall};
+use crate::massing::{District, STONE_TINT, bay_m, deep_wall, extrude, fitted_wall};
 use crate::urban::{
     Dice, FLOOR_M, Footprint, LAWN_TINT, Layer, Lot, PLASTER_TINTS, UrbanMesh, WHITE, cuboid, flat_roof, front_door, ground_patch, hash, pitched_roof, plinth,
     service_floor, tube,
@@ -2501,6 +2501,350 @@ pub(crate) fn push_catalog_modules(world: &World, mesh: &mut UrbanMesh, lot: &Lo
     }
 }
 
+/// Côté par où une extension touche son service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Joint {
+    Back,
+    Left,
+    Right,
+}
+
+/// Emprise d'une extension dans le repère de la parcelle de son service
+/// (droite, avant depuis le centre).
+#[must_use]
+pub(crate) fn extension_area(service: &sim_core::Plot, ext: &sim_core::Plot) -> Footprint {
+    let d = [ext.center.x.to_f32() - service.center.x.to_f32(), ext.center.y.to_f32() - service.center.y.to_f32()];
+    let (right, front) = (service.right(), service.front);
+    let r = d[0] * right.x.to_f32() + d[1] * right.y.to_f32();
+    let f = d[0] * front.x.to_f32() + d[1] * front.y.to_f32();
+    let (hw, hd) = (ext.half_width.to_f32(), ext.half_depth.to_f32());
+    Footprint { r0: r - hw, r1: r + hw, f0: f - hd, f1: f + hd }
+}
+
+fn joint(area: &Footprint, lot: &Lot) -> Joint {
+    if area.f1 <= -lot.back + 0.5 {
+        Joint::Back
+    } else if area.r1 <= -lot.half_width + 0.5 {
+        Joint::Left
+    } else {
+        Joint::Right
+    }
+}
+
+/// Les trois côtés libres d'une extension (le quatrième touche le service),
+/// en segments (droite, avant).
+fn outer_runs(a: &Footprint, joint: Joint) -> [([f32; 2], [f32; 2]); 3] {
+    let (bl, br, fl, fr) = ([a.r0, a.f0], [a.r1, a.f0], [a.r0, a.f1], [a.r1, a.f1]);
+    match joint {
+        Joint::Back => [(bl, br), (bl, fl), (br, fr)],
+        Joint::Left => [(bl, br), (fl, fr), (bl, fl)],
+        Joint::Right => [(bl, br), (fl, fr), (br, fr)],
+    }
+}
+
+/// Murs de ces segments, d'épaisseur `t` vers l'intérieur de `a`.
+fn run_walls(a: &Footprint, runs: &[([f32; 2], [f32; 2])], t: f32) -> Vec<Footprint> {
+    runs.iter()
+        .map(|(p, q)| {
+            if (p[1] - q[1]).abs() < 0.01 {
+                // Le long de la rue : au fond ou devant.
+                let f = p[1];
+                let (f0, f1) = if (f - a.f0).abs() < 0.01 { (f, f + t) } else { (f - t, f) };
+                Footprint { r0: p[0].min(q[0]), r1: p[0].max(q[0]), f0, f1 }
+            } else {
+                let r = p[0];
+                let (r0, r1) = if (r - a.r0).abs() < 0.01 { (r, r + t) } else { (r - t, r) };
+                Footprint { r0, r1, f0: p[1].min(q[1]), f1: p[1].max(q[1]) }
+            }
+        })
+        .collect()
+}
+
+/// Grillage sur poteaux le long de segments.
+fn fence_runs(mesh: &mut UrbanMesh, lot: &Lot, runs: &[([f32; 2], [f32; 2])], ground: f32) {
+    let tint = [0.32, 0.38, 0.34];
+    let at = |r: f32, f: f32, y: f32| {
+        let q = lot.at(r, f);
+        [q[0], y, q[1]]
+    };
+    for &([ra, fa], [rb, fb]) in runs {
+        let len = (rb - ra).hypot(fb - fa);
+        if len < 0.5 {
+            continue;
+        }
+        let n = (len / 3.0).ceil() as u32;
+        for k in 0..=n {
+            let t = k as f32 / n as f32;
+            let p = at(ra + (rb - ra) * t, fa + (fb - fa) * t, ground);
+            tube(mesh, p, [p[0], ground + 2.1, p[2]], 0.05, Layer::Plaster, tint);
+        }
+        for y in [0.3f32, 1.15, 2.0] {
+            tube(mesh, at(ra, fa, ground + y), at(rb, fb, ground + y), 0.025, Layer::Plaster, tint);
+        }
+    }
+}
+
+/// Arbres d'une extension (droite, avant depuis le centre de la parcelle
+/// du service).
+#[must_use]
+pub(crate) fn extension_trees(service: &sim_core::Service) -> Vec<[f32; 2]> {
+    let mut spots = Vec::new();
+    for b in service.modules.iter() {
+        let Some(plot) = b.plot else { continue };
+        if b.module != ServiceModule::NewSection {
+            continue;
+        }
+        // Cimetière : aux quatre coins du carrefour des allées.
+        let a = extension_area(&service.plot, &plot);
+        let c = [(a.r0 + a.r1) * 0.5, (a.f0 + a.f1) * 0.5];
+        for (dr, df) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            spots.push([c[0] + dr * 4.5, c[1] + df * 4.5]);
+        }
+    }
+    spots
+}
+
+/// Une extension (lot A5) sur la parcelle `lot` de son service : sol (si
+/// `ground`), clôtures ou murs, contenu.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_extension(
+    world: &World,
+    mesh: &mut UrbanMesh,
+    lot: &Lot,
+    service: &sim_core::Service,
+    module: ServiceModule,
+    plot: &sim_core::Plot,
+    ground: bool,
+) {
+    let area = extension_area(&service.plot, plot);
+    let joint = joint(&area, lot);
+    let floor = service_floor(world, lot);
+    let near = !lot.far;
+    let runs = outer_runs(&area, joint);
+    match module {
+        ServiceModule::NewSection => {
+            if ground {
+                patch(world, mesh, lot, area, (Layer::Lawn, LAWN_TINT), 0.09);
+            }
+            for w in run_walls(&area, &runs, 0.45) {
+                cuboid(mesh, lot, &w, floor - 0.3, floor + 1.4, Layer::Stone, Layer::Stone, STONE_TINT);
+            }
+            if near {
+                graves(world, mesh, lot, &area, joint, floor);
+            }
+        }
+        ServiceModule::NewCell => {
+            if ground {
+                patch(world, mesh, lot, area, (Layer::Gravel, [0.66, 0.58, 0.47]), 0.09);
+            }
+            landfill_cell(mesh, lot, &area, joint, floor, near);
+            if near {
+                fence_runs(mesh, lot, &runs, floor - 0.3);
+            }
+        }
+        ServiceModule::ExtraField => {
+            if ground {
+                patch(world, mesh, lot, area, (Layer::Lawn, [0.86, 0.9, 0.72]), 0.09);
+            }
+            solar_rows(mesh, lot, &area, joint, floor, near);
+            if near {
+                fence_runs(mesh, lot, &runs, floor - 0.3);
+            }
+        }
+        ServiceModule::DetentionWing => {
+            if let Some(civic) = Civic::of(service.kind, lot) {
+                civic.detention_wing(world, mesh, lot, &area, joint, ground);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Allées en croix et rangées de tombes d'un nouveau carré.
+fn graves(world: &World, mesh: &mut UrbanMesh, lot: &Lot, area: &Footprint, joint: Joint, floor: f32) {
+    let c = [(area.r0 + area.r1) * 0.5, (area.f0 + area.f1) * 0.5];
+    let inner = grow(area, -2.5);
+    // Allée principale depuis le service, allée en travers au milieu.
+    let (main, cross) = match joint {
+        Joint::Back => (Footprint { r0: c[0] - 1.5, r1: c[0] + 1.5, f0: inner.f0, f1: area.f1 }, Footprint { f0: c[1] - 1.2, f1: c[1] + 1.2, ..inner }),
+        Joint::Left => (Footprint { f0: c[1] - 1.5, f1: c[1] + 1.5, r0: inner.r0, r1: area.r1 }, Footprint { r0: c[0] - 1.2, r1: c[0] + 1.2, ..inner }),
+        Joint::Right => (Footprint { f0: c[1] - 1.5, f1: c[1] + 1.5, r0: area.r0, r1: inner.r1 }, Footprint { r0: c[0] - 1.2, r1: c[0] + 1.2, ..inner }),
+    };
+    for path in [main, cross] {
+        patch(world, mesh, lot, path, (Layer::Gravel, [0.9, 0.87, 0.8]), 0.12);
+    }
+    // Quatre quartiers entre les allées.
+    let (rm, fm) = (c[0], c[1]);
+    let quarters = [
+        Footprint { r0: inner.r0, r1: rm - 3.0, f0: inner.f0, f1: fm - 2.7 },
+        Footprint { r0: rm + 3.0, r1: inner.r1, f0: inner.f0, f1: fm - 2.7 },
+        Footprint { r0: inner.r0, r1: rm - 3.0, f0: fm + 2.7, f1: inner.f1 },
+        Footprint { r0: rm + 3.0, r1: inner.r1, f0: fm + 2.7, f1: inner.f1 },
+    ];
+    // Au plus ~160 tombes : le pas s'élargit sur les grands carrés.
+    let room: f32 = quarters.iter().map(|q| q.width().max(0.0) * q.depth().max(0.0)).sum();
+    let scale = (room / (160.0 * 2.4 * 3.4)).sqrt().max(1.0);
+    let (pr, pf) = (2.4 * scale, 3.4 * scale);
+    let mut dice = Dice(hash(0x7037 ^ (area.r0.to_bits() as u64) ^ (u64::from(area.f0.to_bits()) << 20)));
+    let up = [0.0, 1.0, 0.0];
+    for q in &quarters {
+        let (nr, nf) = ((q.width() / pr).floor() as i32, (q.depth() / pf).floor() as i32);
+        for i in 0..nr.max(0) {
+            for j in 0..nf.max(0) {
+                let r = q.r0 + pr * (i as f32 + 0.5);
+                let f = q.f0 + pf * (j as f32 + 0.5);
+                let grey = dice.range(0.55, 0.9);
+                let tint = [grey, grey * 0.98, grey * 0.95];
+                let slab = Footprint { r0: r - 0.45, r1: r + 0.45, f0: f - 1.0, f1: f + 0.9 };
+                let top: Vec<[f32; 3]> = slab.corners(lot).iter().map(|p| [p[0], floor + 0.2, p[1]]).collect();
+                mesh.surface(&top, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Concrete, tint, up);
+                let stone = Footprint { r0: r - 0.4, r1: r + 0.4, f0: f + 0.9, f1: f + 1.1 };
+                cuboid(mesh, lot, &stone, floor - 0.1, floor + dice.range(0.7, 1.0), Layer::Stone, Layer::Stone, tint);
+            }
+        }
+    }
+}
+
+/// Nouvelle alvéole : talus, fosse bâchée, déchets en cours de dépôt,
+/// piste.
+fn landfill_cell(mesh: &mut UrbanMesh, lot: &Lot, area: &Footprint, joint: Joint, floor: f32, near: bool) {
+    let cell = grow(area, -5.0);
+    let up = [0.0, 1.0, 0.0];
+    // Talus enherbés autour de la fosse.
+    let berm = 2.6;
+    let berms = [
+        Footprint { f1: cell.f0 + berm, ..cell },
+        Footprint { f0: cell.f1 - berm, ..cell },
+        Footprint { r1: cell.r0 + berm, ..cell },
+        Footprint { r0: cell.r1 - berm, ..cell },
+    ];
+    for b in &berms {
+        cuboid(mesh, lot, b, floor - 0.3, floor + 1.6, Layer::Lawn, Layer::Lawn, [0.62, 0.72, 0.42]);
+    }
+    // Bâche sombre sur le fond.
+    let pit = grow(&cell, -berm);
+    let top: Vec<[f32; 3]> = pit.corners(lot).iter().map(|p| [p[0], floor + 0.35, p[1]]).collect();
+    mesh.surface(&top, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Plaster, [0.15, 0.18, 0.17], up);
+    if !near {
+        return;
+    }
+    // Déchets déjà déposés, côté service.
+    let dump = match joint {
+        Joint::Back => Footprint { f0: pit.f1 - pit.depth() * 0.35, ..pit },
+        Joint::Left => Footprint { r0: pit.r1 - pit.width() * 0.35, ..pit },
+        Joint::Right => Footprint { r1: pit.r0 + pit.width() * 0.35, ..pit },
+    };
+    let mut dice = Dice(hash(0xA1E0 ^ u64::from(area.r0.to_bits()) ^ (u64::from(area.f0.to_bits()) << 16)));
+    let colours = [[0.52, 0.44, 0.36], [0.35, 0.42, 0.55], [0.7, 0.68, 0.62], [0.62, 0.36, 0.3], [0.4, 0.5, 0.38]];
+    for _ in 0..28 {
+        let (r, f) = (dice.range(dump.r0 + 1.0, dump.r1 - 1.0), dice.range(dump.f0 + 1.0, dump.f1 - 1.0));
+        let (w, d) = (dice.range(0.6, 1.6), dice.range(0.6, 1.6));
+        let fp = Footprint { r0: r - w * 0.5, r1: r + w * 0.5, f0: f - d * 0.5, f1: f + d * 0.5 };
+        cuboid(mesh, lot, &fp, floor + 0.3, floor + 0.35 + dice.range(0.4, 1.1), Layer::Plaster, Layer::Plaster, dice.pick(&colours));
+    }
+    // Compacteur au travail.
+    let c = [(dump.r0 + dump.r1) * 0.5, (dump.f0 + dump.f1) * 0.5];
+    let body = Footprint { r0: c[0] - 1.4, r1: c[0] + 1.4, f0: c[1] - 2.4, f1: c[1] + 2.4 };
+    cuboid(mesh, lot, &body, floor + 0.4, floor + 2.4, Layer::Plaster, Layer::Plaster, [0.92, 0.72, 0.16]);
+    let cab = Footprint { r0: c[0] - 1.0, r1: c[0] + 1.0, f0: c[1] - 1.6, f1: c[1] + 0.2 };
+    cuboid(mesh, lot, &cab, floor + 2.4, floor + 3.6, Layer::CurtainWall, Layer::FlatRoof, [0.7, 0.75, 0.8]);
+}
+
+/// Champ supplémentaire : rangées de panneaux inclinés, onduleur.
+fn solar_rows(mesh: &mut UrbanMesh, lot: &Lot, area: &Footprint, joint: Joint, floor: f32, near: bool) {
+    let inner = grow(area, -4.0);
+    let (depth, pitch) = (3.2, 6.0);
+    let rows = ((inner.depth() + pitch - depth) / pitch).floor().max(1.0) as u32;
+    let segment = 18.0;
+    let pieces = (inner.width() / (segment + 1.0)).ceil().max(1.0) as u32;
+    let len = (inner.width() - (pieces - 1) as f32) / pieces as f32;
+    for j in 0..rows {
+        let f0 = inner.f0 + pitch * j as f32;
+        let f1 = f0 + depth;
+        for k in 0..pieces {
+            let r0 = inner.r0 + (len + 1.0) * k as f32;
+            let r1 = r0 + len;
+            extrude(mesh, lot, true, (r0, r1), &[(f0, floor + 2.1), (f1, floor + 0.7)], &[Layer::Solar], WHITE);
+            if near {
+                for r in [r0 + 0.6, r1 - 0.6] {
+                    let leg = Footprint { r0: r - 0.08, r1: r + 0.08, f0: f0 + 0.5, f1: f0 + 0.66 };
+                    cuboid(mesh, lot, &leg, floor - 0.3, floor + 1.9, Layer::Concrete, Layer::Concrete, [0.6, 0.62, 0.64]);
+                }
+            }
+        }
+    }
+    // Onduleur au coin le plus proche du service.
+    let (r, f) = match joint {
+        Joint::Back => (area.r1 - 3.5, area.f1 - 2.2),
+        Joint::Left => (area.r1 - 2.2, area.f1 - 3.5),
+        Joint::Right => (area.r0 + 2.2, area.f1 - 3.5),
+    };
+    let cabin = Footprint { r0: r - 1.2, r1: r + 1.2, f0: f - 1.0, f1: f + 1.0 };
+    cuboid(mesh, lot, &cabin, floor - 0.3, floor + 2.5, Layer::Concrete, Layer::FlatRoof, [0.9, 0.9, 0.88]);
+}
+
+impl Civic {
+    /// Aile de détention de la prison : enceinte prolongée, miradors aux
+    /// coins, bâtiment de cellules et cour.
+    fn detention_wing(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, area: &Footprint, joint: Joint, ground: bool) {
+        let Some((main, h)) = self.annex.enclosure else { return };
+        let near = !lot.far;
+        let floor = service_floor(world, lot);
+        let wall = match joint {
+            Joint::Back => Footprint { f0: area.f0 + 3.0, f1: main.f0, ..main },
+            Joint::Left => Footprint { r0: area.r0 + 3.0, r1: main.r0, ..main },
+            Joint::Right => Footprint { r0: main.r1, r1: area.r1 - 3.0, ..main },
+        };
+        if ground {
+            patch(world, mesh, lot, *area, (Layer::Lawn, LAWN_TINT), 0.09);
+            if near {
+                patch(world, mesh, lot, grow(&wall, -0.5), (Layer::Gravel, [0.78, 0.76, 0.72]), 0.11);
+            }
+        }
+        let inner = grow(&wall, -5.0);
+        let (bar, yard) = match joint {
+            Joint::Back => {
+                let bar = Footprint { r0: inner.r0 + 4.0, r1: inner.r1 - 4.0, f0: inner.f0, f1: inner.f0 + 12.0 };
+                (bar, Footprint { f0: bar.f1 + 4.0, ..inner })
+            }
+            Joint::Left => {
+                let bar = Footprint { r0: inner.r0, r1: inner.r0 + 12.0, f0: inner.f0 + 4.0, f1: inner.f1 - 4.0 };
+                (bar, Footprint { r0: bar.r1 + 4.0, ..inner })
+            }
+            Joint::Right => {
+                let bar = Footprint { r0: inner.r1 - 12.0, r1: inner.r1, f0: inner.f0 + 4.0, f1: inner.f1 - 4.0 };
+                (bar, Footprint { r1: bar.r0 - 4.0, ..inner })
+            }
+        };
+        if ground && near && yard.width() > 2.0 && yard.depth() > 2.0 {
+            patch(world, mesh, lot, yard, (Layer::Asphalt, [0.7, 0.7, 0.7]), 0.13);
+        }
+        // Murs des trois côtés neufs ; le quatrième est l'ancien mur du fond.
+        let runs = outer_runs(&wall, joint);
+        let grey = [0.8, 0.79, 0.76];
+        for side in run_walls(&wall, &runs, 0.5) {
+            cuboid(mesh, lot, &side, floor - 0.3, floor + h, Layer::Concrete, Layer::Concrete, grey);
+        }
+        let corners = match joint {
+            Joint::Back => [(wall.r0, wall.f0), (wall.r1, wall.f0)],
+            Joint::Left => [(wall.r0, wall.f0), (wall.r0, wall.f1)],
+            Joint::Right => [(wall.r1, wall.f0), (wall.r1, wall.f1)],
+        };
+        for (r, f) in corners {
+            let shaft = Footprint { r0: r - 1.3, r1: r + 1.3, f0: f - 1.3, f1: f + 1.3 };
+            let cabin = h + 4.0;
+            cuboid(mesh, lot, &shaft, floor, floor + cabin, Layer::Concrete, Layer::Concrete, grey);
+            if near {
+                let glass = grow(&shaft, 0.6);
+                cuboid(mesh, lot, &glass, floor + cabin, floor + cabin + 2.2, Layer::CurtainWall, Layer::Concrete, [0.75, 0.8, 0.86]);
+                cuboid(mesh, lot, &grow(&glass, 0.3), floor + cabin + 2.2, floor + cabin + 2.55, Layer::Concrete, Layer::FlatRoof, [0.4, 0.42, 0.45]);
+            }
+        }
+        let cells = Reserve { module: ServiceModule::DetentionWing, fp: bar, extra: Extra::Wing { height: FLOOR_M * 3.0, cells: true } };
+        self.module_building(world, mesh, lot, &cells);
+    }
+}
+
 /// Toit sur poteaux (quais, carports).
 fn carport(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, h: f32, floor: f32, near: bool) {
     let steel = [0.36, 0.38, 0.42];
@@ -2856,6 +3200,53 @@ mod tests {
             half_depth: fixed(d * 4),
         };
         service_lot(&plot, far)
+    }
+
+    /// Chaque extension se dessine dans son emprise, au fond comme sur les
+    /// côtés, dans le budget de sommets.
+    #[test]
+    fn extensions_stay_on_their_plot_and_budget() {
+        let world = world();
+        let fixed = |v: i32| sim_core::Fixed::from_int(v);
+        for module in ServiceModule::ALL.into_iter().filter(|m| m.is_extension()) {
+            let kind = ServiceKind::ALL.iter().copied().find(|k| module.fits(*k)).unwrap();
+            let (w, d) = kind.cells();
+            let plot = sim_core::Plot {
+                center: sim_core::Point::new(fixed(250), fixed(250)),
+                front: sim_core::Point::new(fixed(0), fixed(1)),
+                half_width: fixed(w * 4),
+                half_depth: fixed(d * 4),
+            };
+            let (ew, ed) = module.extension_cells(kind).unwrap();
+            let side_w = w * ed / d;
+            let exts = [
+                sim_core::Plot { center: plot.at(fixed(0), -(plot.half_depth + fixed(ed * 4))), half_depth: fixed(ed * 4), half_width: fixed(ew * 4), ..plot },
+                sim_core::Plot { center: plot.at(-(plot.half_width + fixed(side_w * 4)), fixed(0)), half_width: fixed(side_w * 4), ..plot },
+                sim_core::Plot { center: plot.at(plot.half_width + fixed(side_w * 4), fixed(0)), half_width: fixed(side_w * 4), ..plot },
+            ];
+            for (n, ext) in exts.iter().enumerate() {
+                let mut modules = sim_core::Modules::default();
+                modules.insert(sim_core::BuiltModule { module, built: sim_core::Tick::new(0), paid_cents: 1, plot: Some(*ext) });
+                let service = sim_core::Service { id: 1, kind, plot, modules };
+                for far in [false, true] {
+                    let lot = service_lot(&plot, far);
+                    let mut mesh = UrbanMesh::default();
+                    push_extension(&world, &mut mesh, &lot, &service, module, ext, true);
+                    let budget = if far { 600 } else { 5_000 };
+                    assert!(!mesh.positions.is_empty(), "{module:?} {n} : rien de dessiné");
+                    assert!(mesh.positions.len() <= budget, "{module:?} {n} far={far} : {} sommets", mesh.positions.len());
+                    for p in &mesh.positions {
+                        let q = sim_core::Point::new(
+                            sim_core::Fixed::from_ratio((p[0] * 100.0) as i32, 100),
+                            sim_core::Fixed::from_ratio((p[2] * 100.0) as i32, 100),
+                        );
+                        // L'enceinte de la prison rejoint son ancien mur, sur la parcelle.
+                        let margin = sim_core::Fixed::from_ratio(3, 2);
+                        assert!(ext.contains(q, margin) || plot.contains(q, margin), "{module:?} {n} : sommet hors de l'emprise {p:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

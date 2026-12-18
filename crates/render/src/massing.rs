@@ -1357,7 +1357,7 @@ fn profile_point(lot: &Lot, along: bool, s: f32, t: f32, y: f32) -> [f32; 3] {
 
 /// Pans d'un toit : un profil (abscisse croissante, altitude) tiré en
 /// longueur. Une couche par pan.
-fn extrude(mesh: &mut UrbanMesh, lot: &Lot, along: bool, (s0, s1): (f32, f32), profile: &[(f32, f32)], layers: &[Layer], tint: [f32; 3]) {
+pub(crate) fn extrude(mesh: &mut UrbanMesh, lot: &Lot, along: bool, (s0, s1): (f32, f32), profile: &[(f32, f32)], layers: &[Layer], tint: [f32; 3]) {
     let axis = if along { lot.front } else { lot.right };
     for (w, layer) in profile.windows(2).zip(layers) {
         let ((t0, y0), (t1, y1)) = (w[0], w[1]);

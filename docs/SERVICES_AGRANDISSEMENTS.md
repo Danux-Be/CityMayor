@@ -166,7 +166,7 @@ avec la fiche.
 | **A2** Fiche (fait) | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
 | **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
 | **A4** Réseaux et transports (fait) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
-| **A5** Extensions (A5a fait) | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
+| **A5** Extensions (A5a et A5b faits) | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
 
 A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
 A4 et A5 peuvent attendre ou changer d'ordre selon ce que la ville réclame
@@ -223,8 +223,34 @@ le plus.
 | Lot | Contenu | Règles |
 |---|---|---|
 | **A5a** Simulation (fait) | quatre extensions, emprise accolée au fond sinon sur un côté, mise à plat, refus, effets, routes et bâtiments tenus hors de l'extension | 40 |
-| **A5b** Rendu | dessin des extensions (carré de tombes, alvéole, panneaux, aile de détention) et de leur sol, fantôme de l'emprise | — |
+| **A5b** Rendu (fait) | dessin des extensions (carré de tombes, alvéole, panneaux, aile de détention) et de leur sol, fantôme de l'emprise | — |
 | **A5c** Conflits | poser une route ou un bâtiment sur une extension, ou agrandir sur eux : proposer de démolir ou d'annuler | — |
+
+## Ce que fait A5b
+
+- `civic::push_extension` dessine une extension dans le repère de la
+  parcelle de son service (`extension_area`), qu'elle soit au fond ou sur
+  un côté ; le côté qui touche le service reste ouvert.
+- **Nouveau carré** : pelouse, mur bas de pierre sur les trois côtés libres,
+  allées de gravier en croix, quatre quartiers de tombes (dalle et stèle,
+  gris variés ; au plus ~160 tombes, le pas s'élargit), quatre arbres au
+  carrefour.
+- **Nouvelle alvéole** : terre, talus enherbés, fosse bâchée, déchets déjà
+  déposés côté service, compacteur jaune, grillage.
+- **Champ supplémentaire** : rangées de panneaux inclinés (`Layer::Solar`)
+  par tronçons de 18 m sur pieds, onduleur, grillage.
+- **Aile de détention** : l'enceinte de la prison est prolongée jusqu'à son
+  ancien mur, deux miradors aux coins neufs, une barre de cellules (aile à
+  fentes de la prison) et une cour goudronnée.
+- De loin : le sol, les murs, la bâche, les panneaux et les volumes.
+- Fantôme : survoler le bouton montre l'emprise que l'achat prendrait
+  (`World::plan_extension`), ou celle de l'extension à démolir.
+- Un test dessine chaque extension au fond et des deux côtés : tout reste
+  dans l'emprise (l'enceinte de la prison rejoint son mur sur la parcelle),
+  au plus 5 000 sommets de près et 600 de loin.
+- `CITYMAYOR_MODULES=all` met la carte aux règles actuelles une fois les
+  services posés : la carte de tous les services, gardée à d'anciennes
+  règles, n'achetait aucun module (ni ceux de A4c, vérifiés depuis).
 
 ## Ce que fait A5a
 
@@ -252,7 +278,6 @@ le plus.
   autres modules).
 - Effets : `Service::graves`, `landfill_capacity_kg`, `power_peak_kw`
   (production, fiche), détention par `Gain::Jail`.
-- Rien n'est encore dessiné sur l'emprise : c'est le lot A5b.
 
 ## Ce que fait A4c
 

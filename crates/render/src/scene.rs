@@ -1176,10 +1176,13 @@ pub fn civic_parade() -> World {
     world
 }
 
-/// `CITYMAYOR_MODULES=all` : chaque service reçoit tous ses modules.
+/// `CITYMAYOR_MODULES=all` : chaque service reçoit tous ses modules. Les
+/// services posés, la carte passe aux règles actuelles (celle de tous les
+/// services en garde d'anciennes, d'avant les modules).
 fn all_modules(world: &mut World) {
     if std::env::var_os("CITYMAYOR_MODULES").is_some() {
         world.tick();
+        world.set_rules(sim_core::RULES);
         let services: Vec<_> = world.services().iter().map(|s| (s.id, s.kind)).collect();
         for (id, kind) in services {
             for module in sim_core::ServiceModule::for_kind(kind) {
