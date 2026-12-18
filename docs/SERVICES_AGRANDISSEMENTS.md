@@ -165,7 +165,7 @@ avec la fiche.
 | **A1** Socle (fait) | `ServiceModule`, `Service::modules`, commandes d'achat et de démolition, prix et entretien au budget, effets sur l'éducation, la santé, les pompiers, la police et les déchets ; tests bit-exacts sans module | 38 |
 | **A2** Fiche (fait) | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
 | **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
-| **A4** Réseaux et transports (A4a et A4b faits) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
+| **A4** Réseaux et transports (fait) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
 | **A5** Extensions | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
 
 A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
@@ -216,7 +216,21 @@ le plus.
 |---|---|
 | **A4a** Simulation (fait) | sept modules, règles 39 ; effets et fiche |
 | **A4b** Rendu procédural (fait) | pompes, cuves, conteneurs, remises, garages d'engins dessinés sur les dépôts et les petits ouvrages |
-| **A4c** Annexes du catalogue | filtres des centrales, bassins de l'épuration, garages de bennes et four du crématorium, sur les modèles Blender |
+| **A4c** Annexes du catalogue (fait) | filtres des centrales, bassins de l'épuration, garages de bennes et four du crématorium, sur les modèles Blender |
+
+## Ce que fait A4c
+
+- Chaque module d'un service du catalogue a une place fixe
+  (`civic::catalog_place`) là où le modèle Blender laisse le sol libre ;
+  un test projette les triangles du modèle et vérifie qu'aucun n'y entre.
+- Dessins : garage de bennes à portes vertes, aire et benne (décharge,
+  incinérateur) ; four et seconde cheminée de brique (crématorium) ;
+  bassin rectangulaire, eau sombre et pont racleur (épuration) ; bâtiment
+  de filtres et ses gaines (centrales à charbon et à gaz).
+- Aucun arbre du modèle sur ces places ; fantôme au survol de la fiche.
+- `CITYMAYOR_MODULES=all` vaut aussi pour la carte de tous les services.
+- Les extensions de parcelle (cimetière, décharge, champ solaire, prison)
+  restent au lot A5.
 
 ## Ce que fait A4b
 

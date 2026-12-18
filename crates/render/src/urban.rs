@@ -2058,6 +2058,12 @@ pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core
         return mesh;
     }
     crate::catalog::push_service(&mut mesh, &lot, crate::catalog::ServiceDesign::of(kind), service_floor(world, &lot) + lift);
+    let built: Vec<sim_core::ServiceModule> = modules.iter().map(|b| b.module).collect();
+    let from = mesh.positions.len();
+    crate::civic::push_catalog_modules(world, &mut mesh, &lot, kind, &built, false);
+    for p in &mut mesh.positions[from..] {
+        p[1] += lift;
+    }
     mesh
 }
 
@@ -2067,11 +2073,14 @@ pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core
 pub fn module_model(world: &World, service: &sim_core::Service, module: sim_core::ServiceModule, lift: f32) -> UrbanMesh {
     let mut mesh = UrbanMesh::default();
     let lot = service_lot(&service.plot, false);
-    if let Some(civic) = crate::civic::Civic::of(service.kind, &lot) {
-        civic.push_module(world, &mut mesh, &lot, module);
-        for p in &mut mesh.positions {
-            p[1] += lift;
+    match crate::civic::Civic::of(service.kind, &lot) {
+        Some(civic) => {
+            civic.push_module(world, &mut mesh, &lot, module);
         }
+        None => crate::civic::push_catalog_modules(world, &mut mesh, &lot, service.kind, &[module], true),
+    }
+    for p in &mut mesh.positions {
+        p[1] += lift;
     }
     mesh
 }
@@ -2099,6 +2108,8 @@ fn push_service(world: &World, mesh: &mut UrbanMesh, service: &sim_core::Service
         }
     }
     crate::catalog::push_service(mesh, &lot, design, service_floor(world, &lot));
+    let built: Vec<sim_core::ServiceModule> = service.modules.iter().map(|b| b.module).collect();
+    crate::civic::push_catalog_modules(world, mesh, &lot, service.kind, &built, true);
 }
 
 /// Points d'accroche des câbles sur un pylône (m) : le long de la ligne,
@@ -2188,7 +2199,19 @@ pub fn service_tree_spots(world: &World) -> Vec<TreeSpot> {
         let mut dice = Dice(hash(0x5E7F ^ u64::from(service.id)));
         let trees = match crate::civic::Civic::of(service.kind, &lot) {
             Some(civic) => civic.trees(&lot),
-            None => crate::catalog::ServiceDesign::of(service.kind).trees.clone(),
+            // Pas d'arbre sur la place d'une annexe, construite ou non.
+            None => {
+                let annexes: Vec<_> =
+                    sim_core::ServiceModule::for_kind(service.kind).filter_map(|m| crate::civic::catalog_reserve(service.kind, m, &lot)).collect();
+                crate::catalog::ServiceDesign::of(service.kind)
+                    .trees
+                    .iter()
+                    .copied()
+                    .filter(|t| {
+                        !annexes.iter().any(|a| a.r0 - 1.5 < t[0] && t[0] < a.r1 + 1.5 && a.f0 - 1.5 < lot.ahead + t[1] && lot.ahead + t[1] < a.f1 + 1.5)
+                    })
+                    .collect()
+            }
         };
         for t in &trees {
             let [x, z] = lot.at(t[0], lot.ahead + t[1]);
