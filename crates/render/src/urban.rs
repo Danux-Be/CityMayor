@@ -2047,11 +2047,24 @@ pub(crate) fn service_floor(world: &World, lot: &Lot) -> f32 {
 pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core::Plot, modules: &sim_core::Modules, lift: f32) -> UrbanMesh {
     let mut mesh = UrbanMesh::default();
     let lot = service_lot(plot, false);
+    // Extensions : murs, clôtures et contenu, sans leur sol.
+    let service = sim_core::Service { id: 0, kind, plot: *plot, modules: *modules };
+    for b in modules.iter() {
+        if let Some(ext) = b.plot {
+            crate::civic::push_extension(world, &mut mesh, &lot, &service, b.module, &ext, false);
+        }
+    }
+    if lift != 0.0 {
+        for p in &mut mesh.positions {
+            p[1] += lift;
+        }
+    }
     if let Some(civic) = crate::civic::Civic::of(kind, &lot) {
+        let from = mesh.positions.len();
         civic.push_building(world, &mut mesh, &lot);
         civic.push_modules(world, &mut mesh, &lot, modules);
         if lift != 0.0 {
-            for p in &mut mesh.positions {
+            for p in &mut mesh.positions[from..] {
                 p[1] += lift;
             }
         }
@@ -2073,7 +2086,18 @@ pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core
 pub fn module_model(world: &World, service: &sim_core::Service, module: sim_core::ServiceModule, lift: f32) -> UrbanMesh {
     let mut mesh = UrbanMesh::default();
     let lot = service_lot(&service.plot, false);
+    // Extension : son emprise construite, sinon celle que la pose prendrait.
+    let extension = if module.is_extension() {
+        service.modules.get(module).and_then(|b| b.plot).or_else(|| world.plan_extension(service, module).ok().map(|(plot, _)| plot))
+    } else {
+        None
+    };
     match crate::civic::Civic::of(service.kind, &lot) {
+        _ if module.is_extension() => {
+            if let Some(plot) = extension {
+                crate::civic::push_extension(world, &mut mesh, &lot, service, module, &plot, true);
+            }
+        }
         Some(civic) => {
             civic.push_module(world, &mut mesh, &lot, module);
         }
@@ -2088,6 +2112,12 @@ pub fn module_model(world: &World, service: &sim_core::Service, module: sim_core
 fn push_service(world: &World, mesh: &mut UrbanMesh, service: &sim_core::Service, far: bool) {
     let lot = service_lot(&service.plot, far);
     // Bâtiments civiques procéduraux (`civic.rs`).
+    // Extensions (lot A5) : leur emprise accolée.
+    for b in service.modules.iter() {
+        if let Some(plot) = b.plot {
+            crate::civic::push_extension(world, mesh, &lot, service, b.module, &plot, true);
+        }
+    }
     if let Some(civic) = crate::civic::Civic::of(service.kind, &lot) {
         civic.push(world, mesh, &lot, &service.modules);
         return;
@@ -2197,7 +2227,7 @@ pub fn service_tree_spots(world: &World) -> Vec<TreeSpot> {
     for service in world.services() {
         let lot = service_lot(&service.plot, false);
         let mut dice = Dice(hash(0x5E7F ^ u64::from(service.id)));
-        let trees = match crate::civic::Civic::of(service.kind, &lot) {
+        let mut trees = match crate::civic::Civic::of(service.kind, &lot) {
             Some(civic) => civic.trees(&lot),
             // Pas d'arbre sur la place d'une annexe, construite ou non.
             None => {
@@ -2213,6 +2243,8 @@ pub fn service_tree_spots(world: &World) -> Vec<TreeSpot> {
                     .collect()
             }
         };
+        // Extensions : repères depuis le centre, ramenés à l'avant.
+        trees.extend(crate::civic::extension_trees(service).into_iter().map(|t| [t[0], t[1] - lot.ahead]));
         for t in &trees {
             let [x, z] = lot.at(t[0], lot.ahead + t[1]);
             spots.push(TreeSpot {
