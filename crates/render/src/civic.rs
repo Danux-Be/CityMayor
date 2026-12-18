@@ -2899,7 +2899,7 @@ mod tests {
         let overlap = |a: &Footprint, b: &Footprint| a.r0 < b.r1 - 0.6 && b.r0 < a.r1 - 0.6 && a.f0 < b.f1 - 0.6 && b.f0 < a.f1 - 0.6;
         let mut drawn = 0;
         for kind in ServiceKind::ALL.iter().copied().filter(|k| Program::of(*k).is_some()) {
-            let possible: Vec<ServiceModule> = ServiceModule::for_kind(kind).collect();
+            let possible: Vec<ServiceModule> = ServiceModule::for_kind(kind).filter(|m| !m.is_extension()).collect();
             if possible.is_empty() {
                 continue;
             }
@@ -2946,7 +2946,7 @@ mod tests {
                 for mask in 0..1u32 << possible.len() {
                     let mut modules = sim_core::Modules::default();
                     for (i, m) in possible.iter().enumerate().filter(|(i, _)| mask & 1 << i != 0) {
-                        modules.insert(sim_core::BuiltModule { module: *m, built: sim_core::Tick::new(i as u64), paid_cents: 1 });
+                        modules.insert(sim_core::BuiltModule { module: *m, built: sim_core::Tick::new(i as u64), paid_cents: 1, plot: None });
                     }
                     let mut mesh = UrbanMesh::default();
                     civic.push_building(&world, &mut mesh, &near);
@@ -2975,7 +2975,7 @@ mod tests {
     #[test]
     fn catalog_annexes_sit_on_free_ground() {
         for kind in ServiceKind::ALL.iter().copied().filter(|k| Program::of(*k).is_none()) {
-            for module in ServiceModule::for_kind(kind) {
+            for module in ServiceModule::for_kind(kind).filter(|m| !m.is_extension()) {
                 let near = lot(kind, 400.0, 400.0, false);
                 let fp = catalog_reserve(kind, module, &near).unwrap_or_else(|| panic!("{kind:?} : pas de place pour {module:?}"));
                 assert!(fp.r0 >= -near.half_width && fp.r1 <= near.half_width && fp.f0 >= -near.back && fp.f1 <= near.ahead, "{kind:?} {fp:?}");

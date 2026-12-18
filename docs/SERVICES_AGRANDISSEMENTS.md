@@ -166,7 +166,7 @@ avec la fiche.
 | **A2** Fiche (fait) | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
 | **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
 | **A4** Réseaux et transports (fait) | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
-| **A5** Extensions | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
+| **A5** Extensions (A5a fait) | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
 
 A1 et A2 forment le premier ensemble jouable ; A3 rend les achats visibles.
 A4 et A5 peuvent attendre ou changer d'ordre selon ce que la ville réclame
@@ -217,6 +217,42 @@ le plus.
 | **A4a** Simulation (fait) | sept modules, règles 39 ; effets et fiche |
 | **A4b** Rendu procédural (fait) | pompes, cuves, conteneurs, remises, garages d'engins dessinés sur les dépôts et les petits ouvrages |
 | **A4c** Annexes du catalogue (fait) | filtres des centrales, bassins de l'épuration, garages de bennes et four du crématorium, sur les modèles Blender |
+
+## Découpage de A5
+
+| Lot | Contenu | Règles |
+|---|---|---|
+| **A5a** Simulation (fait) | quatre extensions, emprise accolée au fond sinon sur un côté, mise à plat, refus, effets, routes et bâtiments tenus hors de l'extension | 40 |
+| **A5b** Rendu | dessin des extensions (carré de tombes, alvéole, panneaux, aile de détention) et de leur sol, fantôme de l'emprise | — |
+| **A5c** Conflits | poser une route ou un bâtiment sur une extension, ou agrandir sur eux : proposer de démolir ou d'annuler | — |
+
+## Ce que fait A5a
+
+- Quatre modules, achetables à partir des **règles 40** :
+
+  | Module | Service | Effet | Emprise au fond |
+  |---|---|---|---|
+  | Nouveau carré (`new_section`) | cimetière | tombes +100 % | la parcelle entière |
+  | Nouvelle alvéole (`new_cell`) | décharge | contenance +100 % | la parcelle entière |
+  | Champ supplémentaire (`extra_field`) | champ solaire | production +50 % | la moitié de la profondeur |
+  | Aile de détention (`detention_wing`) | prison | détention +50 % | la moitié de la profondeur |
+
+- L'emprise (`BuiltModule::plot`) est accolée au fond de la parcelle, de
+  même largeur. Si le fond est pris, elle passe à gauche, puis à droite :
+  toute la profondeur du service, la même surface.
+- Elle suit les règles de la pose d'un service (`World::plan_extension`,
+  qui partage `plan_ground` avec `plan_service`) : dans le territoire, hors
+  de l'eau, libre de routes, de bâtiments et de services, mise à plat au
+  niveau du service, sans trop de terrassement. Refus : `NoRoom` (ni le fond
+  ni les côtés), `NotOwned`, `Water`, `TooSteep`.
+- Toutes les emprises du service comptent (`Service::plots`, `covers`,
+  `overlaps`) : une route qui passerait dessus est refusée (`UnderRoad`), les
+  parcelles à bâtir s'en écartent, le relief y reste verrouillé.
+- Démolir l'extension libère la place (remboursement selon l'âge, comme les
+  autres modules).
+- Effets : `Service::graves`, `landfill_capacity_kg`, `power_peak_kw`
+  (production, fiche), détention par `Gain::Jail`.
+- Rien n'est encore dessiné sur l'emprise : c'est le lot A5b.
 
 ## Ce que fait A4c
 

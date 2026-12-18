@@ -264,7 +264,7 @@ impl Garbage {
                 continue;
             }
             let mut budget = share(service.collect_kg_day() * 1_000);
-            let room = kind.landfill_capacity_kg();
+            let room = service.landfill_capacity_kg();
             if room > 0 {
                 let stored = self.stored_kg(service.id);
                 if stored >= room {

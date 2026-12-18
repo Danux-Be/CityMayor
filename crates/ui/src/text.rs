@@ -293,6 +293,9 @@ mod tests {
             "module-gain-emission",
             "module-gain-fleet",
             "module-gain-repair",
+            "module-gain-graves",
+            "module-gain-landfill",
+            "module-gain-output",
             "module-cost",
             "module-refund",
         ]);

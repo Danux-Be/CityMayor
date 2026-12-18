@@ -1774,7 +1774,7 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
     // Services : leurs arbres sont dans leur plan (`service_tree_spots`).
     let m = |v: f32| sim_core::Fixed::from_ratio((v * 10.0) as i32, 10);
     let here = sim_core::Point::new(m(x), m(z));
-    if world.services().iter().any(|s| s.plot.contains(here, sim_core::Fixed::from_int(2))) {
+    if world.services().iter().any(|s| s.covers(here, sim_core::Fixed::from_int(2))) {
         return false;
     }
     let clearance = roads.clearance([x, z], 12.0);

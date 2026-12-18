@@ -1,4 +1,5 @@
-//! Modules des services (règles 38 ; réseaux et transports : règles 39).
+//! Modules des services (règles 38 ; réseaux et transports : règles 39 ;
+//! extensions de parcelle : règles 40).
 //!
 //! Un module s'achète sur un service déjà posé : une aile, un garage, des
 //! cellules, un four. Il coûte une part du prix du service, ajoute une part de
@@ -15,8 +16,12 @@
 //!   patients).
 //! - **Démolition** : une part du prix payé est rendue selon l'âge du module
 //!   ([`refund_permille`]).
+//! - **Extensions** (cimetière, décharge, champ solaire, prison) : le module
+//!   agrandit la parcelle par une seconde emprise accolée au fond, sinon sur
+//!   un côté ([`ServiceModule::extension_cells`]), avec les refus et la mise
+//!   à plat de la pose d'un service.
 
-use crate::service::{Service, ServiceKind};
+use crate::service::{Plot, Service, ServiceKind};
 use crate::time::Tick;
 
 /// Modules qu'un service peut porter au plus.
@@ -63,6 +68,14 @@ pub enum ServiceModule {
     DepotHall,
     /// Garage d'engins (entretien des routes) : mètres réparés +50 %.
     MachineGarage,
+    /// Nouveau carré (cimetière, extension) : tombes +100 %.
+    NewSection,
+    /// Nouvelle alvéole (décharge, extension) : contenance +100 %.
+    NewCell,
+    /// Champ supplémentaire (champ solaire, extension) : production +50 %.
+    ExtraField,
+    /// Aile de détention (prison, extension) : détention +50 %.
+    DetentionWing,
 }
 
 /// Ce qu'un module change.
@@ -94,10 +107,16 @@ pub enum Gain {
     Fleet(u64),
     /// Mètres de route réparés par jour, en millièmes de plus.
     Repair(u64),
+    /// Tombes, en millièmes de plus.
+    Graves(u64),
+    /// Contenance d'une décharge, en millièmes de plus.
+    Room(u64),
+    /// Production d'une centrale, en millièmes de plus.
+    Output(u64),
 }
 
 impl ServiceModule {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 21] = [
         Self::ClassroomWing,
         Self::TeachingBuilding,
         Self::ConsultationWing,
@@ -115,6 +134,10 @@ impl ServiceModule {
         Self::Filters,
         Self::DepotHall,
         Self::MachineGarage,
+        Self::NewSection,
+        Self::NewCell,
+        Self::ExtraField,
+        Self::DetentionWing,
     ];
 
     /// Nom stable (sauvegardes).
@@ -138,6 +161,10 @@ impl ServiceModule {
             Self::Filters => "filters",
             Self::DepotHall => "depot_hall",
             Self::MachineGarage => "machine_garage",
+            Self::NewSection => "new_section",
+            Self::NewCell => "new_cell",
+            Self::ExtraField => "extra_field",
+            Self::DetentionWing => "detention_wing",
         }
     }
 
@@ -166,6 +193,10 @@ impl ServiceModule {
             Self::Filters => "module-filters",
             Self::DepotHall => "module-depot-hall",
             Self::MachineGarage => "module-machine-garage",
+            Self::NewSection => "module-new-section",
+            Self::NewCell => "module-new-cell",
+            Self::ExtraField => "module-extra-field",
+            Self::DetentionWing => "module-detention-wing",
         }
     }
 
@@ -176,8 +207,30 @@ impl ServiceModule {
             Self::ExtraPump | Self::SettlingBasin | Self::SecondTank | Self::ContainerRow | Self::Filters | Self::DepotHall | Self::MachineGarage => {
                 crate::world::NETWORK_MODULE_RULES
             }
+            Self::NewSection | Self::NewCell | Self::ExtraField | Self::DetentionWing => crate::world::EXTENSION_RULES,
             _ => crate::world::MODULE_RULES,
         }
+    }
+
+    /// Le module agrandit-il la parcelle ?
+    #[must_use]
+    pub const fn is_extension(self) -> bool {
+        matches!(self, Self::NewSection | Self::NewCell | Self::ExtraField | Self::DetentionWing)
+    }
+
+    /// Emprise d'une extension sur ce genre, en cases (le long de la rue,
+    /// en profondeur), quand elle est accolée au fond : sa surface suit la
+    /// part ajoutée (+100 % : la parcelle entière ; +50 % : sa moitié). Sur
+    /// un côté, les deux nombres s'échangent leur rôle : toute la profondeur
+    /// du service, une part de sa largeur. `None` : pas une extension.
+    #[must_use]
+    pub const fn extension_cells(self, kind: ServiceKind) -> Option<(i32, i32)> {
+        if !self.is_extension() || !self.fits(kind) {
+            return None;
+        }
+        let (w, d) = kind.cells();
+        let half = self.share_permille(kind) < 1_000;
+        Some((w, if half { (d + 1) / 2 } else { d }))
     }
 
     /// Ce que le module apporte à un service de ce genre (`None` : il ne
@@ -206,6 +259,10 @@ impl ServiceModule {
             (Self::Filters, K::SmallCoalPlant | K::CoalPlant | K::GasPlant) => Gain::Filters(300),
             (Self::DepotHall, K::BusDepot | K::TaxiDepot | K::TramDepot) => Gain::Fleet(500),
             (Self::MachineGarage, K::RoadMaintenance) => Gain::Repair(500),
+            (Self::NewSection, K::Cemetery) => Gain::Graves(1_000),
+            (Self::NewCell, K::Landfill) => Gain::Room(1_000),
+            (Self::ExtraField, K::SolarStation) => Gain::Output(500),
+            (Self::DetentionWing, K::Prison) => Gain::Jail(500),
             _ => return None,
         })
     }
@@ -243,7 +300,10 @@ impl ServiceModule {
                 | Gain::Storage(p)
                 | Gain::Filters(p)
                 | Gain::Fleet(p)
-                | Gain::Repair(p),
+                | Gain::Repair(p)
+                | Gain::Graves(p)
+                | Gain::Room(p)
+                | Gain::Output(p),
             ) => p,
             Some(Gain::Ambulances(n)) => ratio(n, kind.ambulances()),
             Some(Gain::FireTrucks(n)) => ratio(n, kind.fire_trucks()),
@@ -293,6 +353,8 @@ pub struct BuiltModule {
     pub built: Tick,
     /// Prix payé (centimes) : base du remboursement.
     pub paid_cents: i64,
+    /// Emprise ajoutée par une extension (`None` pour un aménagement).
+    pub plot: Option<Plot>,
 }
 
 /// Modules construits d'un service (liste fixe, copiable).
@@ -340,6 +402,41 @@ impl Modules {
 }
 
 impl Service {
+    /// Emprises du service : sa parcelle, puis celles de ses extensions.
+    pub fn plots(&self) -> impl Iterator<Item = Plot> + '_ {
+        std::iter::once(self.plot).chain(self.modules.iter().filter_map(|b| b.plot))
+    }
+
+    /// Une de ses emprises contient-elle ce point (élargie de `margin`) ?
+    #[must_use]
+    pub fn covers(&self, p: crate::road::Point, margin: crate::fixed::Fixed) -> bool {
+        self.plots().any(|plot| plot.contains(p, margin))
+    }
+
+    /// Une de ses emprises chevauche-t-elle ce rectangle ?
+    #[must_use]
+    pub fn overlaps(&self, other: &Plot) -> bool {
+        self.plots().any(|plot| plot.overlaps(other))
+    }
+
+    /// Tombes du cimetière (0 pour un autre service).
+    #[must_use]
+    pub fn graves(&self) -> u64 {
+        Self::grown(self.kind.graves(), self.added_permille(|_, g| if let Gain::Graves(p) = g { Some(p) } else { None }))
+    }
+
+    /// Contenance de la décharge (kg ; 0 pour un autre service).
+    #[must_use]
+    pub fn landfill_capacity_kg(&self) -> u64 {
+        Self::grown(self.kind.landfill_capacity_kg(), self.added_permille(|_, g| if let Gain::Room(p) = g { Some(p) } else { None }))
+    }
+
+    /// Production maximale de la centrale (kW ; 0 pour un autre service).
+    #[must_use]
+    pub fn power_peak_kw(&self) -> u32 {
+        Self::grown(u64::from(self.kind.power_peak_kw()), self.added_permille(|_, g| if let Gain::Output(p) = g { Some(p) } else { None })) as u32
+    }
+
     /// Gains des modules construits sur ce service.
     fn gains(&self) -> impl Iterator<Item = (ServiceModule, Gain)> + '_ {
         self.modules.iter().filter_map(|b| b.module.gain(self.kind).map(|g| (b.module, g)))
@@ -590,10 +687,43 @@ pub enum ModuleError {
     /// Pas construit sur ce service (démolition).
     NotBuilt,
     InsufficientFunds,
+    /// Extension : ni le fond ni les côtés ne sont libres (route, bâtiment,
+    /// autre service).
+    NoRoom,
+    /// Extension : hors du territoire ou de la carte.
+    NotOwned,
+    /// Extension : sur l'eau ou un barrage.
+    Water,
+    /// Extension : terrain trop pentu.
+    TooSteep,
 }
 
 impl ModuleError {
-    pub const ALL: [Self; 6] = [Self::Unavailable, Self::NoService, Self::NotForService, Self::AlreadyBuilt, Self::NotBuilt, Self::InsufficientFunds];
+    pub const ALL: [Self; 10] = [
+        Self::Unavailable,
+        Self::NoService,
+        Self::NotForService,
+        Self::AlreadyBuilt,
+        Self::NotBuilt,
+        Self::InsufficientFunds,
+        Self::NoRoom,
+        Self::NotOwned,
+        Self::Water,
+        Self::TooSteep,
+    ];
+
+    /// Refus d'une extension d'après celui de la pose d'un service.
+    #[must_use]
+    pub const fn of_ground(error: crate::service::ServiceError) -> Self {
+        use crate::service::ServiceError as S;
+        match error {
+            S::NotOwned => Self::NotOwned,
+            S::Water => Self::Water,
+            S::TooSteep => Self::TooSteep,
+            S::InsufficientFunds => Self::InsufficientFunds,
+            _ => Self::NoRoom,
+        }
+    }
 
     #[must_use]
     pub const fn message_key(self) -> &'static str {
@@ -604,6 +734,10 @@ impl ModuleError {
             Self::AlreadyBuilt => "error-module-already-built",
             Self::NotBuilt => "error-module-not-built",
             Self::InsufficientFunds => "error-insufficient-funds",
+            Self::NoRoom => "error-module-no-room",
+            Self::NotOwned => crate::service::ServiceError::NotOwned.message_key(),
+            Self::Water => crate::service::ServiceError::Water.message_key(),
+            Self::TooSteep => crate::service::ServiceError::TooSteep.message_key(),
         }
     }
 }
@@ -623,9 +757,29 @@ mod tests {
     fn with(kind: ServiceKind, modules: &[ServiceModule]) -> Service {
         let mut s = service(kind);
         for m in modules {
-            assert!(s.modules.insert(BuiltModule { module: *m, built: Tick::ZERO, paid_cents: m.cost_cents(kind) }));
+            assert!(s.modules.insert(BuiltModule { module: *m, built: Tick::ZERO, paid_cents: m.cost_cents(kind), plot: None }));
         }
         s
+    }
+
+    #[test]
+    fn extensions_grow_their_figures_and_only_they_take_ground() {
+        let landfill = with(ServiceKind::Landfill, &[ServiceModule::NewCell]);
+        assert_eq!(landfill.landfill_capacity_kg(), ServiceKind::Landfill.landfill_capacity_kg() * 2);
+        let prison = with(ServiceKind::Prison, &[ServiceModule::DetentionWing]);
+        assert_eq!(prison.jail_places(), ServiceKind::Prison.jail_places() * 3 / 2);
+        assert!(prison.police_upkeep_cents() > ServiceKind::Prison.police_upkeep_cents());
+        for m in ServiceModule::ALL {
+            let kinds = ServiceKind::ALL.iter().filter(|k| m.fits(**k)).count();
+            assert!(kinds > 0, "{m:?} ne va nulle part");
+            assert_eq!(m.rules() == crate::world::EXTENSION_RULES, m.is_extension(), "{m:?}");
+            for kind in ServiceKind::ALL.iter().copied().filter(|k| m.fits(*k)) {
+                assert_eq!(m.extension_cells(kind).is_some(), m.is_extension());
+            }
+        }
+        // Surface suivant le gain : +100 % la parcelle entière, +50 % la moitié.
+        assert_eq!(ServiceModule::NewSection.extension_cells(ServiceKind::Cemetery), Some(ServiceKind::Cemetery.cells()));
+        assert_eq!(ServiceModule::ExtraField.extension_cells(ServiceKind::SolarStation), Some((8, 4)));
     }
 
     #[test]
@@ -638,6 +792,10 @@ mod tests {
             assert_eq!(s.bodies_per_day(), kind.bodies_per_day());
             assert_eq!(s.fire_trucks(), kind.fire_trucks());
             assert_eq!(s.patrol_cars(), kind.patrol_cars());
+            assert_eq!(s.graves(), kind.graves());
+            assert_eq!(s.landfill_capacity_kg(), kind.landfill_capacity_kg());
+            assert_eq!(s.power_peak_kw(), kind.power_peak_kw());
+            assert_eq!(s.plots().count(), 1);
             assert_eq!(s.cases_per_day(), kind.cases_per_day());
             assert_eq!(s.jail_places(), kind.jail_places());
             assert_eq!(s.garbage_trucks(), kind.garbage_trucks());
@@ -728,7 +886,7 @@ mod tests {
     #[test]
     fn a_service_holds_each_module_once() {
         let mut s = with(ServiceKind::Hospital, &[ServiceModule::WardWing]);
-        let again = BuiltModule { module: ServiceModule::WardWing, built: Tick::ZERO, paid_cents: 0 };
+        let again = BuiltModule { module: ServiceModule::WardWing, built: Tick::ZERO, paid_cents: 0, plot: None };
         assert!(!s.modules.insert(again));
         assert!(s.modules.remove(ServiceModule::WardWing).is_some());
         assert!(s.modules.is_empty() && s.modules.remove(ServiceModule::WardWing).is_none());
