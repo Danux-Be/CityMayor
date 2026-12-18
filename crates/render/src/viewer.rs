@@ -3911,7 +3911,16 @@ impl Tour {
                     ));
                 }
             }
-            views.retain(|v| sim_core::ServiceKind::from_slug(v.0.trim_end_matches("-dos")).is_some());
+            // `CITYMAYOR_SERVICE_KINDS=a,b` : seulement ces services, avec une
+            // vue rapprochée de leur cour.
+            if let Ok(kinds) = std::env::var("CITYMAYOR_SERVICE_KINDS") {
+                let kinds: Vec<&str> = kinds.split(',').collect();
+                views.retain(|v| kinds.contains(&v.0.trim_end_matches("-dos")));
+                let close: Vec<_> =
+                    views.iter().filter(|v| !v.0.ends_with("-dos")).map(|v| (format!("{}-cour", v.0), v.1, v.2 + 0.4, 0.75, v.4 * 0.5)).collect();
+                views.extend(close);
+            }
+            views.retain(|v| sim_core::ServiceKind::from_slug(v.0.trim_end_matches("-dos").trim_end_matches("-cour")).is_some());
         }
         let marks = scene::demo_landmarks(world);
         for (name, yaw, pitch, distance) in LANDMARK_VIEWS {

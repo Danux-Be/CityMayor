@@ -182,8 +182,12 @@ captage, poste de transformation, batteries, sortie d'égout.
   poste de transformation, batteries, sortie d'égout.
 - Chacun a un local technique à la peau et au toit du quartier, avec sa
   porte et son pictogramme. Une clôture à poteaux et lisses entoure la
-  parcelle, avec un portail sur rue ; le sol est en gravier, et une allée
-  bétonnée va du portail au local.
+  parcelle, avec un portail sur rue.
+- La cour est en gravier gris mêlé de terre : plaques de terre tassée
+  devant la porte, à l'entrée et çà et là ; une piste de terre va du
+  portail au local, creusée de deux ornières sombres avec une bande
+  herbeuse au milieu ; des touffes de mauvaises herbes poussent au pied de
+  la clôture, du local et entre les ornières (de près seulement).
 - Château d'eau : fût et évasement dans la pierre du quartier, cuve claire
   à bandeau sombre, toit conique du quartier, pictogramme sur la cuve.
 - Station de pompage : salle des pompes de deux niveaux, réservoir enterré
