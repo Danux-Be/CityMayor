@@ -369,6 +369,30 @@ pub struct ServicePlan {
 /// Refus d'une pose, avec l'emprise visée si une route est à portée.
 pub type ServiceRefusal = (ServiceError, Option<Plot>);
 
+/// Ce qui gêne une extension au fond de son service : routes et bâtiments
+/// à démolir pour l'y poser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Obstacles {
+    /// Emprise visée, au fond.
+    pub plot: Plot,
+    pub roads: Vec<crate::ids::SegmentId>,
+    /// Tuiles des bâtiments.
+    pub buildings: Vec<TileId>,
+}
+
+/// Places possibles d'une extension, dans l'ordre d'essai : au fond, à
+/// gauche, à droite ; `None` si le module n'en est pas une.
+fn extension_places(service: &Service, module: crate::module::ServiceModule) -> Option<[Plot; 3]> {
+    let (w, d) = module.extension_cells(service.kind)?;
+    let p = service.plot;
+    let half = |cells: i32| Fixed::from_ratio(cells * CELL_M, 2);
+    let back = Plot { center: p.at(Fixed::ZERO, -(p.half_depth + half(d))), half_depth: half(d), ..p };
+    // Sur un côté : toute la profondeur, la même surface.
+    let side_w = half(w * d / service.kind.cells().1.max(1));
+    let side = |sign: i32| Plot { center: p.at(Fixed::from_int(sign).mul(p.half_width + side_w), Fixed::ZERO), half_width: side_w, ..p };
+    Some([back, side(-1), side(1)])
+}
+
 impl World {
     /// Service sous un point.
     #[must_use]
@@ -384,6 +408,26 @@ impl World {
         // les règles 1 toléraient 1 m.
         let margin = reach - if self.rules() < 2 { Fixed::ONE } else { ROAD_SLACK };
         self.services().iter().any(|s| points.iter().any(|p| s.covers(*p, margin)))
+    }
+
+    /// Extensions (service, module) qu'une route d'emprise `reach` passant
+    /// par ces points couvrirait, quand elle ne touche aucune parcelle
+    /// d'origine : la route se fera si on les démolit (lot A5c).
+    #[must_use]
+    pub fn extensions_in_the_way(&self, points: &[Point], reach: Fixed) -> Vec<(u32, crate::module::ServiceModule)> {
+        let margin = reach - if self.rules() < 2 { Fixed::ONE } else { ROAD_SLACK };
+        if self.services().iter().any(|s| points.iter().any(|p| s.plot.contains(*p, margin))) {
+            return Vec::new();
+        }
+        let mut hit = Vec::new();
+        for s in self.services() {
+            for b in s.modules.iter() {
+                if b.plot.is_some_and(|plot| points.iter().any(|p| plot.contains(*p, margin))) {
+                    hit.push((s.id, b.module));
+                }
+            }
+        }
+        hit
     }
 
     /// Cette parcelle à bâtir mord-elle sur un service ?
@@ -467,7 +511,7 @@ impl World {
         if kind.on_water() && self.dock_of(&plot).is_none() {
             return refuse(ServiceError::NoDock);
         }
-        let changes = match self.plan_ground(&plot, None) {
+        let changes = match self.plan_ground(&plot, None, false) {
             Ok(changes) => changes,
             Err(error) => return refuse(error),
         };
@@ -484,7 +528,7 @@ impl World {
     ///
     /// # Errors
     /// `NotOwned`, `Water`, `Blocked` ou `TooSteep`.
-    fn plan_ground(&self, plot: &Plot, level: Option<i32>) -> Result<Vec<HeightChange>, ServiceError> {
+    fn plan_ground(&self, plot: &Plot, level: Option<i32>, skip_buildings: bool) -> Result<Vec<HeightChange>, ServiceError> {
         let size = self.config().tile_size_m;
         let heights = self.terrain().heights();
         let tile_at = |p: Point| {
@@ -500,14 +544,8 @@ impl World {
                 return Err(ServiceError::Water);
             }
         }
-        let half_tile = Fixed::from_ratio(size, 2);
-        let taken = |tile: TileId| match self.lots().at(tile) {
-            Some(lot) => lot.plot().overlaps(plot),
-            // Bâtiment sans parcelle (route disparue) : sa tuile.
-            None => heights
-                .xy(tile)
-                .is_some_and(|(x, y)| plot.contains(Point::new(crate::tile_center_in(x as i32, size), crate::tile_center_in(y as i32, size)), half_tile)),
-        };
+        // Bâtiment sans parcelle (route disparue) : sa tuile.
+        let taken = |tile: TileId| !skip_buildings && self.building_on(plot, tile);
         if self.buildings().iter().any(|(_, b)| taken(b.tile)) || self.services().iter().any(|s| s.overlaps(plot)) {
             return Err(ServiceError::Blocked);
         }
@@ -541,21 +579,15 @@ impl World {
     /// # Errors
     /// Le refus de l'emprise du fond quand aucune ne convient.
     pub fn plan_extension(&self, service: &Service, module: crate::module::ServiceModule) -> Result<(Plot, Vec<HeightChange>), ServiceError> {
-        let Some((w, d)) = module.extension_cells(service.kind) else { return Err(ServiceError::Unavailable) };
-        let p = service.plot;
-        let half = |cells: i32| Fixed::from_ratio(cells * CELL_M, 2);
-        let level = ((self.altitude_at(p.center).raw() * 100) >> crate::fixed::FRAC_BITS) as i32;
-        let back = Plot { center: p.at(Fixed::ZERO, -(p.half_depth + half(d))), half_depth: half(d), ..p };
-        // Sur un côté : toute la profondeur, la même surface.
-        let side_w = half(w * d / service.kind.cells().1.max(1));
-        let side = |sign: i32| Plot { center: p.at(Fixed::from_int(sign).mul(p.half_width + side_w), Fixed::ZERO), half_width: side_w, ..p };
+        let Some(places) = extension_places(service, module) else { return Err(ServiceError::Unavailable) };
+        let level = self.service_level_cm(service);
         let mut first = None;
-        for plot in [back, side(-1), side(1)] {
+        for plot in places {
             if !self.plot_clear_of_roads(&plot) {
                 first.get_or_insert(ServiceError::Blocked);
                 continue;
             }
-            match self.plan_ground(&plot, Some(level)) {
+            match self.plan_ground(&plot, Some(level), false) {
                 Ok(changes) => return Ok((plot, changes)),
                 Err(error) => {
                     first.get_or_insert(error);
@@ -563,6 +595,54 @@ impl World {
             }
         }
         Err(first.unwrap_or(ServiceError::Blocked))
+    }
+
+    /// Niveau du sol d'un service posé (cm).
+    fn service_level_cm(&self, service: &Service) -> i32 {
+        ((self.altitude_at(service.plot.center).raw() * 100) >> crate::fixed::FRAC_BITS) as i32
+    }
+
+    /// Ce qui empêche l'extension de se poser au fond, quand seules des
+    /// routes et des bâtiments la gênent (le terrain s'y prête, aucun autre
+    /// service) : on peut les démolir pour l'y poser (lot A5c). `None` si
+    /// l'extension se pose déjà, ou si le fond est refusé pour une autre
+    /// raison.
+    #[must_use]
+    pub fn extension_obstacles(&self, service: &Service, module: crate::module::ServiceModule) -> Option<Obstacles> {
+        if self.plan_extension(service, module).is_ok() {
+            return None;
+        }
+        let [plot, ..] = extension_places(service, module)?;
+        if self.services().iter().any(|s| s.id != service.id && s.overlaps(&plot))
+            || self.plan_ground(&plot, Some(self.service_level_cm(service)), true).is_err()
+        {
+            return None;
+        }
+        let mut line = Vec::new();
+        let roads: Vec<crate::ids::SegmentId> = self
+            .roads()
+            .segments()
+            .filter(|(_, seg)| {
+                let gap = seg.spec.reach_m() - ROAD_SLACK;
+                seg.curve.sample_into(seg.curve.suggested_steps().max(2), &mut line);
+                line.iter().any(|p| plot.contains(*p, gap))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let buildings: Vec<TileId> = self.buildings().iter().filter(|(_, b)| self.building_on(&plot, b.tile)).map(|(_, b)| b.tile).collect();
+        (!roads.is_empty() || !buildings.is_empty()).then_some(Obstacles { plot, roads, buildings })
+    }
+
+    /// Le bâtiment de cette tuile (sa parcelle, sinon sa tuile) mord-il sur
+    /// l'emprise ?
+    fn building_on(&self, plot: &Plot, tile: TileId) -> bool {
+        let size = self.config().tile_size_m;
+        match self.lots().at(tile) {
+            Some(lot) => lot.plot().overlaps(plot),
+            None => self.terrain().heights().xy(tile).is_some_and(|(x, y)| {
+                plot.contains(Point::new(crate::tile_center_in(x as i32, size), crate::tile_center_in(y as i32, size)), Fixed::from_ratio(size, 2))
+            }),
+        }
     }
 
     /// Tuiles dont le centre est dans l'emprise élargie, dans l'ordre.
@@ -679,6 +759,47 @@ mod tests {
         let mut old = rich();
         old.set_rules(crate::world::EXTENSION_RULES - 1);
         assert_eq!(extend(&mut old, ServiceKind::Prison, ServiceModule::DetentionWing), [CommandError::Module(ModuleError::Unavailable)]);
+    }
+
+    /// Lot A5c : une route sur une extension se fait une fois l'extension
+    /// démolie ; une extension sans place se fait une fois démolie la rue
+    /// qui occupe le fond.
+    #[test]
+    fn conflicts_resolve_by_demolishing_what_is_in_the_way() {
+        use crate::module::{ModuleError, ServiceModule};
+        let mut w = rich();
+        assert_eq!(extend(&mut w, ServiceKind::Cemetery, ServiceModule::NewSection), []);
+        let s = w.services()[0];
+        let ext = s.modules.get(ServiceModule::NewSection).and_then(|b| b.plot).unwrap();
+        let y = ext.center.y.floor_to_int();
+        let line = [at(150, y), at(350, y)];
+        let reach = RoadSpec::TWO_WAY.reach_m();
+        let along = |y: i32| (150..=350).step_by(4).map(|x| at(x, y)).collect::<Vec<_>>();
+        assert_eq!(w.extensions_in_the_way(&along(y), reach), [(s.id, ServiceModule::NewSection)]);
+        // Sur la parcelle d'origine : rien à proposer.
+        assert!(w.extensions_in_the_way(&along(s.plot.center.y.floor_to_int()), reach).is_empty());
+        w.queue(Command::RemoveModule { service: s.id, module: ServiceModule::NewSection });
+        assert_eq!(errors(&mut w, Command::BuildRoad { from: line[0], to: line[1], spec: RoadSpec::TWO_WAY }), []);
+        // Sens inverse : une rue derrière et des deux côtés, l'extension n'a plus
+        // de place ; démolir la rue du fond la lui rend.
+        let (lx, rx) = (
+            s.plot.at(-(s.plot.half_width + Fixed::from_int(12)), Fixed::ZERO).x.floor_to_int(),
+            s.plot.at(s.plot.half_width + Fixed::from_int(12), Fixed::ZERO).x.floor_to_int(),
+        );
+        for (from, to) in [(at(lx, 262), at(lx, 470)), (at(rx, 262), at(rx, 470))] {
+            assert_eq!(errors(&mut w, Command::BuildRoad { from, to, spec: RoadSpec::TWO_WAY }), []);
+        }
+        assert_eq!(errors(&mut w, Command::BuildModule { service: s.id, module: ServiceModule::NewSection }), [CommandError::Module(ModuleError::NoRoom)]);
+        let s = w.services()[0];
+        let obstacles = w.extension_obstacles(&s, ServiceModule::NewSection).expect("la rue du fond gêne");
+        assert!(!obstacles.roads.is_empty() && obstacles.buildings.is_empty());
+        for segment in obstacles.roads {
+            w.queue(Command::BulldozeRoad { segment });
+        }
+        assert_eq!(errors(&mut w, Command::BuildModule { service: s.id, module: ServiceModule::NewSection }), []);
+        assert_eq!(w.services()[0].modules.get(ServiceModule::NewSection).and_then(|b| b.plot), Some(ext));
+        // Posée : plus rien à démolir.
+        assert_eq!(w.extension_obstacles(&w.services()[0], ServiceModule::NewSection), None);
     }
 
     #[test]

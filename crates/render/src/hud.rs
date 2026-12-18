@@ -157,7 +157,7 @@ impl Plugin for HudPlugin {
                 refresh_alerts,
                 (update_panels, style_panels).chain(),
                 update_line_controls,
-                (module_test, update_module_controls, update_module_ghost).chain(),
+                ((module_test, update_module_controls, update_module_ghost).chain(), update_conflict),
                 update_line_ribbons,
                 update_progression,
                 (update_development, progress_page::update_page, progress_page::scroll_page).chain(),
@@ -230,7 +230,81 @@ pub struct Tools {
     selected: Option<Selected>,
     /// Position du curseur à l'appui du bouton gauche (clic ou glisser ?).
     press_at: Option<Vec2>,
+    /// Choix proposé au joueur : démolir ce qui gêne, ou annuler (lot A5c).
+    conflict: Option<Conflict>,
 }
+
+/// Une route sur une extension, ou une extension sur des routes et des
+/// bâtiments : ce que le panneau propose de démolir, et la suite.
+#[derive(Clone, Debug, PartialEq)]
+struct Conflict {
+    reason: ConflictReason,
+    /// Démolitions, puis la construction voulue.
+    commands: Vec<Command>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ConflictReason {
+    /// La route passe sur ces extensions (service, module).
+    Road(Vec<(u32, sim_core::ServiceModule)>),
+    /// L'extension veut le fond de son service : routes et bâtiments.
+    Extension { kind: ServiceKind, module: sim_core::ServiceModule, roads: usize, buildings: usize },
+}
+
+impl Conflict {
+    /// Démolir les extensions, puis poser la route.
+    fn road(c: city_ui::tools::RoadConflict) -> Self {
+        let mut commands: Vec<Command> = c.extensions.iter().map(|&(service, module)| Command::RemoveModule { service, module }).collect();
+        commands.push(c.command);
+        Self { reason: ConflictReason::Road(c.extensions), commands }
+    }
+
+    /// Démolir routes et bâtiments au fond, puis poser l'extension.
+    fn extension(world: &World, service: &sim_core::Service, module: sim_core::ServiceModule) -> Option<Self> {
+        let obstacles = world.extension_obstacles(service, module)?;
+        let width = world.zoning().width();
+        let mut commands: Vec<Command> = obstacles.roads.iter().map(|&segment| Command::BulldozeRoad { segment }).collect();
+        commands.extend(obstacles.buildings.iter().map(|tile| {
+            let (x, y) = (tile.raw() % width, tile.raw() / width);
+            Command::BulldozeRect { rect: sim_core::Rect::new(x, y, x, y) }
+        }));
+        commands.push(Command::BuildModule { service: service.id, module });
+        let reason = ConflictReason::Extension { kind: service.kind, module, roads: obstacles.roads.len(), buildings: obstacles.buildings.len() };
+        Some(Self { reason, commands })
+    }
+
+    fn text(&self, world: &World, texts: &Texts) -> String {
+        match &self.reason {
+            ConflictReason::Road(extensions) => {
+                let names: Vec<String> = extensions
+                    .iter()
+                    .filter_map(|&(id, module)| {
+                        let kind = world.services().iter().find(|s| s.id == id)?.kind;
+                        Some(format!("{} ({})", texts.text(module.message_key()), texts.text(kind.message_key())))
+                    })
+                    .collect();
+                let refund: i64 = extensions.iter().filter_map(|&(id, module)| world.module_refund_cents(id, module)).sum();
+                texts.format("conflict-road", &[("extensions", Arg::from(names.join(", "))), ("refund", Arg::from(text::money(texts, refund)))])
+            }
+            ConflictReason::Extension { kind, module, roads, buildings } => texts.format(
+                "conflict-extension",
+                &[
+                    ("module", Arg::from(texts.text(module.message_key()))),
+                    ("service", Arg::from(texts.text(kind.message_key()))),
+                    ("roads", Arg::from(*roads as i64)),
+                    ("buildings", Arg::from(*buildings as i64)),
+                ],
+            ),
+        }
+    }
+}
+
+/// Panneau de conflit (lot A5c) et son texte.
+#[derive(Component)]
+struct ConflictPanel;
+
+#[derive(Component)]
+struct ConflictText;
 
 impl Default for Tools {
     fn default() -> Self {
@@ -262,6 +336,7 @@ impl Default for Tools {
             alert_cursor: 0,
             selected: None,
             press_at: None,
+            conflict: None,
         }
     }
 }
@@ -574,6 +649,9 @@ enum Action {
     Line(LineChange),
     /// Module du service inspecté : construire (`true`) ou démolir.
     Module(sim_core::ServiceModule, bool),
+    /// Panneau de conflit d'une extension : démolir et construire (`true`)
+    /// ou annuler.
+    Conflict(bool),
     TaxiStandTool,
     Taxi(TaxiChange),
     TramTracksTool,
@@ -964,7 +1042,8 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::MetroTool(TrackLevel::Underground) => "metro",
         Action::MetroTool(TrackLevel::Ground) => "metro_ground",
         Action::Module(_, true) => "plus",
-        Action::Module(_, false) => "bulldoze",
+        Action::Module(_, false) | Action::Conflict(true) => "bulldoze",
+        Action::Conflict(false) => return None,
         Action::Line(_) | Action::Taxi(_) | Action::BrushStrength(_) => return None,
     })
 }
@@ -1779,6 +1858,42 @@ fn setup_hud(
                 b.spawn((BannerText(1), Text::new(""), font(&hud_font, 13.0, 500), TextColor(TEXT), TextLayout::justify(Justify::Center)));
             });
         });
+    // Conflit d'une extension (lot A5c) : démolir et construire, ou annuler.
+    commands
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(170.0),
+            left: Val::Px(0.0),
+            width: Val::Percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        })
+        .with_children(|wrap| {
+            wrap.spawn((
+                ConflictPanel,
+                Blocker,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    max_width: Val::Px(520.0),
+                    padding: UiRect::all(Val::Px(16.0)),
+                    row_gap: Val::Px(12.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(12.0)),
+                    display: Display::None,
+                    ..default()
+                },
+                Glass,
+                BorderColor::all(BUTTON_EDGE),
+            ))
+            .with_children(|panel| {
+                panel.spawn((ConflictText, Text::new(""), font(&hud_font, 14.0, 500), TextColor(TEXT), TextLayout::justify(Justify::Center)));
+                panel.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(10.0), ..default() }).with_children(|row| {
+                    spawn_button(row, &hud_font, t("conflict-confirm"), Action::Conflict(true), 0.0);
+                    spawn_button(row, &hud_font, t("conflict-cancel"), Action::Conflict(false), 0.0);
+                });
+            });
+        });
     spawn_panel(&mut commands, &hud_font, PanelKind::Alerts, |panel| {
         panel.spawn(Node { height: Val::Px(6.0), ..default() });
         spawn_button(panel, &hud_font, t("alerts-show"), Action::NextAlert, 0.0);
@@ -2188,7 +2303,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         | Action::LineStep(_)
         | Action::Line(_)
         | Action::Taxi(_)
-        | Action::Module(..) => false,
+        | Action::Module(..)
+        | Action::Conflict(_) => false,
     }
 }
 
@@ -2366,6 +2482,13 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                 sim.world.queue(if build { Command::BuildModule { service, module } } else { Command::RemoveModule { service, module } });
             }
         }
+        Action::Conflict(confirm) => {
+            if let Some(conflict) = tools.conflict.take().filter(|_| confirm) {
+                for command in conflict.commands {
+                    sim.world.queue(command);
+                }
+            }
+        }
     }
 }
 
@@ -2501,6 +2624,16 @@ fn hud_buttons(
     for button in &all_buttons {
         if clicked && button.hovered {
             if let Some(lock) = lock(button.action, &sim.world, tools.selected) {
+                // Extension sans place : proposer de démolir ce qui gêne.
+                if let (Lock::Module(sim_core::ModuleError::NoRoom), Action::Module(module, true), Some(Selected::Service(id))) =
+                    (lock, button.action, tools.selected)
+                {
+                    let service = sim.world.services().iter().find(|s| s.id == id).copied();
+                    if let Some(conflict) = service.and_then(|s| Conflict::extension(&sim.world, &s, module)) {
+                        tools.conflict = Some(conflict);
+                        break;
+                    }
+                }
                 feed.push(lock_text(&texts, lock), true);
                 // Un service à acheter : l'arbre s'ouvre.
                 if matches!(lock, Lock::Undeveloped(_)) {
@@ -2768,6 +2901,10 @@ fn tool_input(
         let commands = tools.controller.release(world, ground);
         for command in commands {
             sim.world.queue(command);
+        }
+        // Route sur des extensions : proposer de les démolir.
+        if let Some(conflict) = tools.controller.conflict.take() {
+            tools.conflict = Some(Conflict::road(conflict));
         }
     }
     tools.ghost = Some(tools.controller.ghost(&sim.world, ground));
@@ -5412,6 +5549,51 @@ fn update_module_controls(
         let shown = service.is_some_and(|s| module.fits(s.kind) && sim.world.rules() >= module.rules() && s.modules.has(module) != build);
         if node.display != display(shown) {
             node.display = display(shown);
+        }
+    }
+}
+
+/// Panneau de conflit : visible tant qu'un choix attend ; Échap annule.
+fn update_conflict(
+    mut tools: ResMut<Tools>,
+    sim: Res<Sim>,
+    texts: Res<Texts>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut panels: Query<&mut Node, With<ConflictPanel>>,
+    mut lines: Query<&mut Text, With<ConflictText>>,
+) {
+    if tools.conflict.is_some() && keys.just_pressed(KeyCode::Escape) {
+        tools.conflict = None;
+    }
+    // `CITYMAYOR_CONFLICTTEST=1` : le panneau s'ouvre une fois, pour la
+    // première extension posée (route fictive à travers).
+    static TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TEST.get_or_init(|| std::env::var_os("CITYMAYOR_CONFLICTTEST").is_some()) {
+        let first = sim.world.services().iter().find_map(|s| s.modules.iter().find(|b| b.plot.is_some()).map(|b| (s.id, b.module, b.plot)));
+        if let (Some((id, module, Some(plot))), None) = (first, &tools.conflict) {
+            let road = Command::BuildRoad {
+                from: plot.at(-plot.half_width, sim_core::Fixed::ZERO),
+                to: plot.at(plot.half_width, sim_core::Fixed::ZERO),
+                spec: RoadSpec::TWO_WAY,
+            };
+            tools.conflict = Some(Conflict::road(city_ui::tools::RoadConflict { extensions: vec![(id, module)], command: road }));
+            static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tools.conflict = None;
+            }
+        }
+    }
+    let display = if tools.conflict.is_some() { Display::Flex } else { Display::None };
+    for mut node in &mut panels {
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    let Some(conflict) = &tools.conflict else { return };
+    let line = conflict.text(&sim.world, &texts);
+    for mut text in &mut lines {
+        if text.0 != line {
+            text.0.clone_from(&line);
         }
     }
 }

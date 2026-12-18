@@ -37,6 +37,19 @@ use sim_core::{
 /// Rayon dans lequel un clic vise un arrêt de bus (m).
 pub const STOP_PICK_M: f32 = 9.0;
 
+/// Refus d'un tracé qui ne passe que sur des extensions de services : un
+/// clic propose de les démolir (lot A5c).
+pub const EXTENSION_IN_THE_WAY: &str = "error-extension-under-road";
+
+/// Route refusée parce qu'elle passe sur des extensions : la commande à
+/// rejouer une fois celles-ci démolies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoadConflict {
+    /// Extensions (service, module) sous la route.
+    pub extensions: Vec<(u32, sim_core::ServiceModule)>,
+    pub command: Command,
+}
+
 /// Rayon d'accroche aux nœuds existants (m) : un carrefour se crée en
 /// visant à peu près l'extrémité d'une route.
 pub const SNAP_RADIUS_M: f32 = 7.0;
@@ -431,6 +444,9 @@ pub struct ToolController {
     /// Hauteur voulue des routes posées (m au-dessus du sol, négative
     /// dessous), par pas de [`ELEVATION_STEP_M`].
     pub elevation_m: f32,
+    /// Dernier clic sur un tracé refusé à cause d'extensions : à proposer
+    /// au joueur (le HUD le prend).
+    pub conflict: Option<RoadConflict>,
 }
 
 /// Pas de la hauteur voulue (m), Page précédente / suivante.
@@ -453,6 +469,7 @@ impl Default for ToolController {
             free: false,
             spacing_m: SPACINGS_M[1],
             elevation_m: 0.0,
+            conflict: None,
         }
     }
 }
@@ -791,6 +808,24 @@ impl ToolController {
         };
         let ghost = self.ghost(world, Some(cursor));
         let mut commands = Vec::new();
+        // Tracé refusé à cause d'extensions : la proposition de les démolir.
+        self.conflict = match &ghost {
+            Ghost::Road { from, to, from_handle, to_handle, spec, validity: Err(EXTENSION_IN_THE_WAY), elevation, .. }
+                if !matches!(self.tool, Tool::Road { mode: RoadMode::Grid | RoadMode::Replace, .. }) =>
+            {
+                let extensions = world.extensions_in_the_way(&road_points(*from, *to, *from_handle, *to_handle), spec.reach_m());
+                Some(RoadConflict { extensions, command: road_command(*from, *to, *from_handle, *to_handle, *spec, *elevation) })
+            }
+            Ghost::Roundabout { center, radius_m, spec, validity: Err(EXTENSION_IN_THE_WAY) } => {
+                let extensions = world.extensions_in_the_way(&[point(*center)], Fixed::from_int(*radius_m as i32 + 6));
+                Some(RoadConflict {
+                    extensions,
+                    command: Command::BuildRoundabout { center: point(*center), radius_m: Fixed::from_int(*radius_m as i32), spec: *spec },
+                })
+            }
+            _ => None,
+        }
+        .filter(|c| !c.extensions.is_empty());
         match self.tool {
             Tool::Select => {}
             Tool::Land => {
@@ -1147,8 +1182,8 @@ fn road_ghost_handles(world: &World, from: [f32; 2], to: [f32; 2], from_handle: 
         // Les extrémités sur la terre ferme ; entre les deux, un pont
         // franchit l'eau.
         Err("tool-error-water")
-    } else if world.service_in_the_way(&samples.iter().map(|p| point(*p)).collect::<Vec<_>>(), spec.reach_m()) {
-        Err("error-service-under-road")
+    } else if let Some(error) = under_service(world, &samples.iter().map(|p| point(*p)).collect::<Vec<_>>(), spec.reach_m()) {
+        Err(error)
     } else {
         Ok(())
     };
@@ -1821,10 +1856,32 @@ fn area_validity(world: &World, center: [f32; 2], radius: f32) -> Result<(), &'s
     if all.any(|p| under_water(world, p)) {
         return Err("tool-error-water");
     }
-    if world.service_in_the_way(&[point(center)], Fixed::from_int(radius as i32)) {
-        return Err("error-service-under-road");
+    if let Some(error) = under_service(world, &[point(center)], Fixed::from_int(radius as i32)) {
+        return Err(error);
     }
     Ok(())
+}
+
+/// Refus d'un tracé sur un service : sur sa parcelle, ou seulement sur ses
+/// extensions (à démolir au choix).
+fn under_service(world: &World, points: &[Point], reach: Fixed) -> Option<&'static str> {
+    if !world.service_in_the_way(points, reach) {
+        return None;
+    }
+    Some(if world.extensions_in_the_way(points, reach).is_empty() { "error-service-under-road" } else { EXTENSION_IN_THE_WAY })
+}
+
+/// Points d'un tracé de route (cubique de poignées données).
+fn road_points(from: [f32; 2], to: [f32; 2], from_handle: [f32; 2], to_handle: [f32; 2]) -> Vec<Point> {
+    let (c0, c1) = ([from[0] + from_handle[0], from[1] + from_handle[1]], [to[0] - to_handle[0], to[1] - to_handle[1]]);
+    (0..=32)
+        .map(|k| {
+            let t = k as f32 / 32.0;
+            let u = 1.0 - t;
+            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            point([w[0] * from[0] + w[1] * c0[0] + w[2] * c1[0] + w[3] * to[0], w[0] * from[1] + w[1] * c0[1] + w[2] * c1[1] + w[3] * to[1]])
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1993,6 +2050,42 @@ mod tests {
         let (a, b) = ([a.x.to_f32(), a.y.to_f32()], [b.x.to_f32(), b.y.to_f32()]);
         let cos = (a[0] * b[0] + a[1] * b[1]) / (dist(a, [0.0, 0.0]) * dist(b, [0.0, 0.0]));
         assert!(cos > 0.999, "cassure entre les tronçons ({cos})");
+    }
+
+    /// Lot A5c : un tracé qui ne passe que sur une extension est refusé à
+    /// part, et le clic garde la route à poser après démolition.
+    #[test]
+    fn a_road_over_an_extension_offers_to_demolish_it() {
+        let config = SimConfig { road_construction: false, building_construction: false, water_required: false, power_required: false, ..SimConfig::default() };
+        let mut w = World::new(config, 1, Terrain::flat(64, 64));
+        w.queue(Command::BuildRoad { from: point([40.0, 100.0]), to: point([470.0, 100.0]), spec: RoadSpec::TWO_WAY });
+        w.queue(Command::BuildService { kind: ServiceKind::Cemetery, at: point([250.0, 140.0]) });
+        w.tick();
+        let id = w.services()[0].id;
+        w.queue(Command::BuildModule { service: id, module: sim_core::ServiceModule::NewSection });
+        w.tick();
+        let ext = w.services()[0].modules.get(sim_core::ServiceModule::NewSection).and_then(|b| b.plot).expect("extension posée");
+        let y = ext.center.y.to_f32();
+        let mut tool = ToolController::default();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
+        tool.free = true;
+        assert!(tool.release(&w, Some([150.0, y])).is_empty());
+        assert!(matches!(tool.ghost(&w, Some([350.0, y])), Ghost::Road { validity: Err(EXTENSION_IN_THE_WAY), .. }));
+        assert!(tool.release(&w, Some([350.0, y])).is_empty());
+        let conflict = tool.conflict.take().expect("proposition");
+        assert_eq!(conflict.extensions, [(id, sim_core::ServiceModule::NewSection)]);
+        // Démolie, l'extension laisse passer la route proposée.
+        w.queue(Command::RemoveModule { service: id, module: sim_core::ServiceModule::NewSection });
+        w.queue(conflict.command);
+        assert_eq!(w.tick().rejects().count(), 0);
+        assert_eq!(w.roads().live_segments(), 2);
+        // Sur la parcelle d'origine : refus ordinaire, rien à proposer.
+        let front = w.services()[0].plot.center.y.to_f32();
+        tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });
+        assert!(tool.release(&w, Some([150.0, front])).is_empty());
+        assert!(matches!(tool.ghost(&w, Some([350.0, front])), Ghost::Road { validity: Err("error-service-under-road"), .. }));
+        tool.release(&w, Some([350.0, front]));
+        assert!(tool.conflict.is_none());
     }
 
     #[test]

@@ -74,6 +74,7 @@ error-module-no-service = This service no longer exists.
 error-module-not-for-service = This upgrade does not fit this service.
 error-module-already-built = This upgrade is already built here.
 error-module-not-built = This upgrade is not built here.
+error-extension-under-road = This road crosses a service extension: click to choose whether to demolish it.
 error-module-no-room = No free ground behind or beside this service: a road, a building or another service is in the way.
 error-pier-no-water = Point at a shore beside deep water (2 m or more), away from other piers.
 error-pier-port = This quay belongs to its passenger port: demolish the port.

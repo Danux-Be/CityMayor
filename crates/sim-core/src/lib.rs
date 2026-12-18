@@ -127,7 +127,7 @@ pub use road::{
     EdgeRef, EndInfo, EntryControl, JunctionMode, JunctionSetting, NodeChange, Point, RoadChange, RoadClass, RoadError, RoadFamily, RoadFeatures, RoadMark,
     RoadNetwork, RoadSegment, RoadSpec, Roundabout, SegmentChange, Turn,
 };
-pub use service::{Plot, Service, ServiceError, ServiceGroup, ServiceKind, ServicePlan, ServiceRefusal};
+pub use service::{Obstacles, Plot, Service, ServiceError, ServiceGroup, ServiceKind, ServicePlan, ServiceRefusal};
 pub use spline::BezierCubic;
 pub use terraform::{BrushKind, TerraformError, TerrainPlan, TerrainStroke};
 pub use terrain::Terrain;
