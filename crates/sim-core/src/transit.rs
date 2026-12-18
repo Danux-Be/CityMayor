@@ -723,9 +723,7 @@ impl Transit {
     #[must_use]
     pub fn taxi_upkeep_cents(&self, busy: u32) -> i64 {
         let stands = self.stops.iter().filter(|s| s.kind == StopKind::Taxi).count() as i64;
-        i64::from(self.taxi_fleet / TAXIS_PER_DEPOT) * TAXI_DEPOT_UPKEEP_CENTS
-            + i64::from(busy.min(self.taxi_fleet)) * TAXI_UPKEEP_CENTS
-            + stands * STAND_UPKEEP_CENTS
+        self.taxi_depots.len() as i64 * TAXI_DEPOT_UPKEEP_CENTS + i64::from(busy.min(self.taxi_fleet)) * TAXI_UPKEEP_CENTS + stands * STAND_UPKEEP_CENTS
     }
 
     /// Taxis et cars comptent-ils (règles 16 et plus) ?
@@ -1028,15 +1026,13 @@ impl Transit {
     pub fn refresh(&mut self, network: &RoadNetwork, services: &[Service], now: Tick, size: (u32, u32, i32), taxis: Option<&TaxiInputs>, tracks: Tracks<'_>) {
         let (rails, metro, water) = (tracks.rails, tracks.metro, tracks.water);
         let open = network.segments().filter(|(_, s)| s.is_open(now)).count() as u32;
-        let depots = services.iter().filter(|s| s.kind == ServiceKind::BusDepot).count() as u32;
+        // Flottes logées par les dépôts (remises supplémentaires comprises).
+        let buses: u32 = services.iter().map(Service::depot_buses).sum();
         // Taxis et cars : dépôts, gares, centrale (rien avant les règles 16).
-        let tram_depots = taxis.filter(|t| t.trams).map_or(0, |_| services.iter().filter(|s| s.kind == ServiceKind::TramDepot).count() as u32);
+        let trams: u32 = taxis.filter(|t| t.trams).map_or(0, |_| services.iter().map(Service::depot_trams).sum());
         let more = taxis.map_or(0, |t| {
-            let taxi_depots = services.iter().filter(|s| s.kind == ServiceKind::TaxiDepot).count() as u64;
-            1 | (taxi_depots & 0xFF_FFFF) << 1
-                | (t.stations.len() as u64 & 0xFF_FFFF) << 25
-                | u64::from(t.dispatch) << 49
-                | u64::from(tram_depots & 0x3FFF) << 50
+            let taxi_depots = u64::from(services.iter().map(Service::depot_taxis).sum::<u32>());
+            1 | (taxi_depots & 0xFF_FFFF) << 1 | (t.stations.len() as u64 & 0xFF_FFFF) << 25 | u64::from(t.dispatch) << 49 | u64::from(trams & 0x3FFF) << 50
         });
         let stations = rails.map_or(0, |_| services.iter().filter(|s| s.kind == ServiceKind::TrainStation).count() as u32);
         let rail_key = rails.map_or(0, |r| u64::from(r.revision()) << 20 | u64::from(stations & 0xF_FFFF));
@@ -1044,20 +1040,20 @@ impl Transit {
         let metro_key = metro.map_or(0, |m| u64::from(m.revision()) << 20 | u64::from(metro_stations & 0xF_FFFF));
         let ports = water.map_or(0, |_| services.iter().filter(|s| s.kind == ServiceKind::FerryPort).count() as u32);
         let ferry_key = water.map_or(0, |(_, revision)| u64::from(revision) << 20 | u64::from(ports & 0xF_FFFF));
-        let signature = (network.live_segments(), network.segment_slots() as u32, open, depots, more, rail_key, metro_key, ferry_key);
+        let signature = (network.live_segments(), network.segment_slots() as u32, open, buses, more, rail_key, metro_key, ferry_key);
         if !self.dirty && signature == self.signature {
             return;
         }
         self.taxis_on = taxis.is_some();
         if let Some(t) = taxis {
             self.taxi_depots = services.iter().filter(|s| s.kind == ServiceKind::TaxiDepot).map(|s| s.plot.center).collect();
-            self.taxi_fleet = self.taxi_depots.len() as u32 * TAXIS_PER_DEPOT;
+            self.taxi_fleet = services.iter().map(Service::depot_taxis).sum();
             #[cfg(test)]
             {
                 self.taxi_fleet = self.taxi_cap.map_or(self.taxi_fleet, |c| c.min(self.taxi_fleet));
             }
             self.dispatch = t.dispatch;
-            self.tram_fleet = tram_depots * TRAMS_PER_DEPOT;
+            self.tram_fleet = trams;
             self.coaches.refresh(network, &t.stations, t.map_m, now);
         }
         self.train_fleet = stations * crate::rail::TRAINS_PER_STATION;
@@ -1103,7 +1099,7 @@ impl Transit {
             .collect();
         self.places = places;
         // Tracés, puis flotte dans l'ordre des lignes.
-        let (mut fleet, mut trams, mut trains, mut metros) = (depots * DEPOT_BUSES, self.tram_fleet, self.train_fleet, self.metro_fleet);
+        let (mut fleet, mut trams, mut trains, mut metros) = (buses, self.tram_fleet, self.train_fleet, self.metro_fleet);
         let mut ferries = self.ferry_fleet;
         let mut status = Vec::with_capacity(self.lines.len());
         let mut legs = std::mem::take(&mut self.ferry_legs);

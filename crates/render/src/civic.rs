@@ -2643,7 +2643,8 @@ mod tests {
         let overlap = |a: &Footprint, b: &Footprint| a.r0 < b.r1 - 0.6 && b.r0 < a.r1 - 0.6 && a.f0 < b.f1 - 0.6 && b.f0 < a.f1 - 0.6;
         let mut drawn = 0;
         for kind in ServiceKind::ALL.iter().copied().filter(|k| Program::of(*k).is_some()) {
-            let possible: Vec<ServiceModule> = ServiceModule::for_kind(kind).collect();
+            // Modules des réseaux (règles 39) : dessinés au lot A4b.
+            let possible: Vec<ServiceModule> = ServiceModule::for_kind(kind).filter(|m| m.rules() == sim_core::world::MODULE_RULES).collect();
             if possible.is_empty() {
                 continue;
             }

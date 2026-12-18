@@ -1,4 +1,4 @@
-//! Modules des services (règles 38 et plus).
+//! Modules des services (règles 38 ; réseaux et transports : règles 39).
 //!
 //! Un module s'achète sur un service déjà posé : une aile, un garage, des
 //! cellules, un four. Il coûte une part du prix du service, ajoute une part de
@@ -49,6 +49,20 @@ pub enum ServiceModule {
     CellBlock,
     /// Garage de bennes (décharge +2, incinérateur +4, recyclage +2).
     GarbageGarage,
+    /// Pompe supplémentaire (station de pompage, puits) : débit +50 %.
+    ExtraPump,
+    /// Bassin supplémentaire (station d'épuration) : traitement +50 %.
+    SettlingBasin,
+    /// Seconde cuve (château d'eau) : débit +50 %.
+    SecondTank,
+    /// Rangée de conteneurs (batteries) : stockage et puissance +50 %.
+    ContainerRow,
+    /// Filtres (centrales à charbon et à gaz) : pollution de l'air −30 %.
+    Filters,
+    /// Remise supplémentaire (dépôts de bus, de taxis, de trams) : flotte +50 %.
+    DepotHall,
+    /// Garage d'engins (entretien des routes) : mètres réparés +50 %.
+    MachineGarage,
 }
 
 /// Ce qu'un module change.
@@ -70,10 +84,20 @@ pub enum Gain {
     PatrolCars(u32),
     /// Bennes de plus (le ramassage suit).
     GarbageTrucks(u32),
+    /// Débit d'eau ou traitement des eaux usées, en millièmes de plus.
+    Flow(u64),
+    /// Stockage et puissance des batteries, en millièmes de plus.
+    Storage(u64),
+    /// Pollution de l'air retenue, en millièmes.
+    Filters(u64),
+    /// Véhicules logés par un dépôt, en millièmes de plus.
+    Fleet(u64),
+    /// Mètres de route réparés par jour, en millièmes de plus.
+    Repair(u64),
 }
 
 impl ServiceModule {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 17] = [
         Self::ClassroomWing,
         Self::TeachingBuilding,
         Self::ConsultationWing,
@@ -84,6 +108,13 @@ impl ServiceModule {
         Self::PatrolGarage,
         Self::CellBlock,
         Self::GarbageGarage,
+        Self::ExtraPump,
+        Self::SettlingBasin,
+        Self::SecondTank,
+        Self::ContainerRow,
+        Self::Filters,
+        Self::DepotHall,
+        Self::MachineGarage,
     ];
 
     /// Nom stable (sauvegardes).
@@ -100,6 +131,13 @@ impl ServiceModule {
             Self::PatrolGarage => "patrol_garage",
             Self::CellBlock => "cell_block",
             Self::GarbageGarage => "garbage_garage",
+            Self::ExtraPump => "extra_pump",
+            Self::SettlingBasin => "settling_basin",
+            Self::SecondTank => "second_tank",
+            Self::ContainerRow => "container_row",
+            Self::Filters => "filters",
+            Self::DepotHall => "depot_hall",
+            Self::MachineGarage => "machine_garage",
         }
     }
 
@@ -121,6 +159,24 @@ impl ServiceModule {
             Self::PatrolGarage => "module-patrol-garage",
             Self::CellBlock => "module-cell-block",
             Self::GarbageGarage => "module-garbage-garage",
+            Self::ExtraPump => "module-extra-pump",
+            Self::SettlingBasin => "module-settling-basin",
+            Self::SecondTank => "module-second-tank",
+            Self::ContainerRow => "module-container-row",
+            Self::Filters => "module-filters",
+            Self::DepotHall => "module-depot-hall",
+            Self::MachineGarage => "module-machine-garage",
+        }
+    }
+
+    /// Premières règles où le module s'achète.
+    #[must_use]
+    pub const fn rules(self) -> u32 {
+        match self {
+            Self::ExtraPump | Self::SettlingBasin | Self::SecondTank | Self::ContainerRow | Self::Filters | Self::DepotHall | Self::MachineGarage => {
+                crate::world::NETWORK_MODULE_RULES
+            }
+            _ => crate::world::MODULE_RULES,
         }
     }
 
@@ -143,6 +199,13 @@ impl ServiceModule {
             (Self::CellBlock, K::PoliceStation) => Gain::Jail(500),
             (Self::GarbageGarage, K::Landfill | K::RecyclingCenter) => Gain::GarbageTrucks(2),
             (Self::GarbageGarage, K::IncinerationPlant) => Gain::GarbageTrucks(4),
+            (Self::ExtraPump, K::GroundwaterPump | K::WaterPumpingStation) | (Self::SettlingBasin, K::WastewaterPlant) | (Self::SecondTank, K::WaterTower) => {
+                Gain::Flow(500)
+            }
+            (Self::ContainerRow, K::BatteryStorage) => Gain::Storage(500),
+            (Self::Filters, K::SmallCoalPlant | K::CoalPlant | K::GasPlant) => Gain::Filters(300),
+            (Self::DepotHall, K::BusDepot | K::TaxiDepot | K::TramDepot) => Gain::Fleet(500),
+            (Self::MachineGarage, K::RoadMaintenance) => Gain::Repair(500),
             _ => return None,
         })
     }
@@ -171,7 +234,17 @@ impl ServiceModule {
     #[must_use]
     pub const fn share_permille(self, kind: ServiceKind) -> u64 {
         match self.gain(kind) {
-            Some(Gain::Places(p) | Gain::Patients(p) | Gain::Bodies(p) | Gain::Jail(p)) => p,
+            Some(
+                Gain::Places(p)
+                | Gain::Patients(p)
+                | Gain::Bodies(p)
+                | Gain::Jail(p)
+                | Gain::Flow(p)
+                | Gain::Storage(p)
+                | Gain::Filters(p)
+                | Gain::Fleet(p)
+                | Gain::Repair(p),
+            ) => p,
             Some(Gain::Ambulances(n)) => ratio(n, kind.ambulances()),
             Some(Gain::FireTrucks(n)) => ratio(n, kind.fire_trucks()),
             Some(Gain::PatrolCars(n)) => ratio(n, kind.patrol_cars()),
@@ -278,6 +351,123 @@ impl Service {
     }
 
     /// Entretien en plus des modules, pour un entretien de base de ce genre.
+    /// Entretien que les modules ajoutent à un entretien de base (centimes) :
+    /// dépôts de transport et d'entretien, comptés hors de leur famille.
+    #[must_use]
+    pub fn module_upkeep_cents(&self, base: i64) -> i64 {
+        self.grown_upkeep(base) - base
+    }
+
+    /// Grandeur de base augmentée des millièmes `more`.
+    const fn grown(base: u64, more: u64) -> u64 {
+        base + base * more / 1_000
+    }
+
+    /// Débit d'eau de pointe (L par jour).
+    #[must_use]
+    pub fn water_peak_l(&self) -> u64 {
+        Self::grown(self.kind.water_peak_l(), self.added_permille(|_, g| if let Gain::Flow(p) = g { Some(p) } else { None }))
+    }
+
+    /// Eaux usées traitées ou rejetées (L par jour).
+    #[must_use]
+    pub fn sewage_capacity_l(&self) -> u64 {
+        Self::grown(self.kind.sewage_capacity_l(), self.added_permille(|_, g| if let Gain::Flow(p) = g { Some(p) } else { None }))
+    }
+
+    fn storage_permille(&self) -> u64 {
+        self.added_permille(|_, g| if let Gain::Storage(p) = g { Some(p) } else { None })
+    }
+
+    /// Énergie que la batterie peut stocker (kWh).
+    #[must_use]
+    pub fn battery_capacity_kwh(&self) -> u64 {
+        Self::grown(crate::transmission::BATTERY_KWH, self.storage_permille())
+    }
+
+    /// Puissance de charge et de décharge de la batterie (kW).
+    #[must_use]
+    pub fn battery_power_kw(&self) -> u64 {
+        Self::grown(u64::from(crate::transmission::BATTERY_KW), self.storage_permille())
+    }
+
+    /// Émission dans l'air (millièmes à la source) et portée, filtres
+    /// déduits.
+    #[must_use]
+    pub fn air_emission(&self) -> (u32, i32) {
+        let (air, reach) = self.kind.air_emission();
+        let kept = 1_000u64.saturating_sub(self.added_permille(|_, g| if let Gain::Filters(p) = g { Some(p) } else { None }));
+        ((u64::from(air) * kept / 1_000) as u32, reach)
+    }
+
+    fn fleet(&self, base: u32) -> u32 {
+        Self::grown(u64::from(base), self.added_permille(|_, g| if let Gain::Fleet(p) = g { Some(p) } else { None })) as u32
+    }
+
+    /// Bus logés (dépôt de bus, sinon 0).
+    #[must_use]
+    pub fn depot_buses(&self) -> u32 {
+        if self.kind == ServiceKind::BusDepot { self.fleet(crate::transit::DEPOT_BUSES) } else { 0 }
+    }
+
+    /// Taxis logés (dépôt de taxis, sinon 0).
+    #[must_use]
+    pub fn depot_taxis(&self) -> u32 {
+        if self.kind == ServiceKind::TaxiDepot { self.fleet(crate::transit::TAXIS_PER_DEPOT) } else { 0 }
+    }
+
+    /// Trams logés (dépôt de trams, sinon 0).
+    #[must_use]
+    pub fn depot_trams(&self) -> u32 {
+        if self.kind == ServiceKind::TramDepot { self.fleet(crate::transit::TRAMS_PER_DEPOT) } else { 0 }
+    }
+
+    /// Mètres de route réparés par jour (dépôt d'entretien des routes).
+    #[must_use]
+    pub fn repair_m_per_day(&self) -> u64 {
+        Self::grown(crate::wear::DEPOT_M_PER_DAY, self.added_permille(|_, g| if let Gain::Repair(p) = g { Some(p) } else { None }))
+    }
+
+    /// Entretien des installations électriques (centimes par mois).
+    #[must_use]
+    pub fn power_upkeep_cents(&self) -> i64 {
+        self.grown_upkeep(self.kind.upkeep_cents())
+    }
+
+    /// Entretien d'un dépôt de transport ou d'entretien des routes, remise
+    /// ou garage d'engins compris (centimes par mois ; 0 pour un autre
+    /// service).
+    #[must_use]
+    pub fn depot_upkeep_cents(&self) -> i64 {
+        let base = match self.kind {
+            ServiceKind::BusDepot => crate::transit::DEPOT_UPKEEP_CENTS,
+            ServiceKind::TaxiDepot => crate::transit::TAXI_DEPOT_UPKEEP_CENTS,
+            ServiceKind::TramDepot => crate::transit::TRAM_DEPOT_UPKEEP_CENTS,
+            ServiceKind::RoadMaintenance => crate::wear::DEPOT_UPKEEP_CENTS,
+            _ => 0,
+        };
+        self.grown_upkeep(base)
+    }
+
+    /// Entretien de tout ce que porte le service, modules compris (fiche).
+    #[must_use]
+    pub fn total_upkeep_cents(&self) -> i64 {
+        self.power_upkeep_cents()
+            + self.water_upkeep_cents()
+            + self.garbage_upkeep_cents()
+            + self.health_upkeep_cents()
+            + self.police_upkeep_cents()
+            + self.fire_upkeep_cents()
+            + self.education_upkeep_cents()
+            + self.depot_upkeep_cents()
+    }
+
+    /// Entretien des installations d'eau (centimes par mois).
+    #[must_use]
+    pub fn water_upkeep_cents(&self) -> i64 {
+        self.grown_upkeep(self.kind.water_upkeep_cents())
+    }
+
     fn grown_upkeep(&self, base: i64) -> i64 {
         let share: u64 = self.modules.iter().map(|b| b.module.share_permille(self.kind)).sum();
         base + scale(base, share * PRICE_OF_GAIN_PERMILLE / 1_000)
@@ -457,7 +647,49 @@ mod tests {
             assert_eq!(s.police_upkeep_cents(), kind.police_upkeep_cents());
             assert_eq!(s.fire_upkeep_cents(), kind.fire_upkeep_cents());
             assert_eq!(s.garbage_upkeep_cents(), kind.garbage_upkeep_cents());
+            assert_eq!(s.water_peak_l(), kind.water_peak_l());
+            assert_eq!(s.sewage_capacity_l(), kind.sewage_capacity_l());
+            assert_eq!(s.air_emission(), kind.air_emission());
+            assert_eq!(s.power_upkeep_cents(), kind.upkeep_cents());
+            assert_eq!(s.water_upkeep_cents(), kind.water_upkeep_cents());
+            assert_eq!(s.battery_capacity_kwh(), crate::transmission::BATTERY_KWH);
+            assert_eq!(s.battery_power_kw(), u64::from(crate::transmission::BATTERY_KW));
+            assert_eq!(s.repair_m_per_day(), crate::wear::DEPOT_M_PER_DAY);
+            assert_eq!(s.module_upkeep_cents(250_000), 0);
+            let fleet = |k: ServiceKind, n: u32| if kind == k { n } else { 0 };
+            assert_eq!(s.depot_buses(), fleet(ServiceKind::BusDepot, crate::transit::DEPOT_BUSES));
+            assert_eq!(s.depot_taxis(), fleet(ServiceKind::TaxiDepot, crate::transit::TAXIS_PER_DEPOT));
+            assert_eq!(s.depot_trams(), fleet(ServiceKind::TramDepot, crate::transit::TRAMS_PER_DEPOT));
         }
+    }
+
+    #[test]
+    fn network_modules_raise_flows_storage_fleets_and_cut_smoke() {
+        use ServiceKind as K;
+        use ServiceModule as M;
+        let pump = with(K::GroundwaterPump, &[M::ExtraPump]);
+        assert_eq!(pump.water_peak_l(), K::GroundwaterPump.water_peak_l() * 3 / 2);
+        assert!(pump.water_upkeep_cents() > K::GroundwaterPump.water_upkeep_cents());
+        let plant = with(K::WastewaterPlant, &[M::SettlingBasin]);
+        assert_eq!(plant.sewage_capacity_l(), K::WastewaterPlant.sewage_capacity_l() * 3 / 2);
+        let tower = with(K::WaterTower, &[M::SecondTank]);
+        assert_eq!(tower.water_peak_l(), K::WaterTower.water_peak_l() * 3 / 2);
+        let battery = with(K::BatteryStorage, &[M::ContainerRow]);
+        assert_eq!((battery.battery_capacity_kwh(), battery.battery_power_kw()), (60_000, 15_000));
+        assert!(battery.power_upkeep_cents() > K::BatteryStorage.upkeep_cents());
+        let coal = with(K::CoalPlant, &[M::Filters]);
+        assert_eq!(coal.air_emission(), (700, 8));
+        let depots = [(K::BusDepot, 30), (K::TaxiDepot, 37), (K::TramDepot, 15)];
+        for (kind, fleet) in depots {
+            let d = with(kind, &[M::DepotHall]);
+            assert_eq!(d.depot_buses() + d.depot_taxis() + d.depot_trams(), fleet, "{kind:?}");
+            assert_eq!(d.module_upkeep_cents(250_000), 100_000);
+        }
+        assert_eq!(with(K::RoadMaintenance, &[M::MachineGarage]).repair_m_per_day(), 3_000);
+        for m in [M::ExtraPump, M::SettlingBasin, M::SecondTank, M::ContainerRow, M::Filters, M::DepotHall, M::MachineGarage] {
+            assert_eq!(m.rules(), crate::world::NETWORK_MODULE_RULES);
+        }
+        assert_eq!(M::ClassroomWing.rules(), crate::world::MODULE_RULES);
     }
 
     #[test]

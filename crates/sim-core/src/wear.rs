@@ -69,6 +69,8 @@ pub struct RoadWear {
 pub struct Depot {
     pub id: u32,
     pub front: Point,
+    /// Mètres réparés par jour (garage d'engins compris).
+    pub m_per_day: u64,
 }
 
 impl RoadWear {
@@ -111,9 +113,9 @@ impl RoadWear {
     fn repair(&mut self, roads: &mut RoadNetwork, depots: &[Depot], per_day: u64) {
         // L'avance suit les dépôts présents (un dépôt démoli la perd).
         let mut credit: Vec<(u32, u64)> = depots.iter().map(|d| (d.id, self.credit_m.iter().find(|(id, _)| *id == d.id).map_or(0, |c| c.1))).collect();
-        let gain = DEPOT_M_PER_DAY * ROUND_TICKS / per_day;
         self.last_repaired_m = 0;
         for (depot, (_, credit)) in depots.iter().zip(credit.iter_mut()) {
+            let gain = depot.m_per_day * ROUND_TICKS / per_day;
             *credit = (*credit + gain).min(MAX_CREDIT_M);
             let Some(start) = nearest_node(roads, depot.front) else { continue };
             let mut worn: Vec<(u32, SegmentId, u64)> = in_range(roads, start)
@@ -226,7 +228,7 @@ mod tests {
         }
         // Le dépôt est au bout ouest : un tronçon est à portée si son bout
         // ouest est à moins de 3 km ; les deux derniers ne le sont pas.
-        let depot = Depot { id: 7, front: Point::new(Fixed::from_int(-20), Fixed::ZERO) };
+        let depot = Depot { id: 7, front: Point::new(Fixed::from_int(-20), Fixed::ZERO), m_per_day: DEPOT_M_PER_DAY };
         let mut wear = RoadWear::default();
         let mut repaired = Vec::new();
         for _ in 0..(DAY / ROUND_TICKS * 3) {

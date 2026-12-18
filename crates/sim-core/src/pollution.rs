@@ -235,7 +235,7 @@ impl Pollution {
         for s in input.services {
             let (x, y) = service_xy(s);
             let (cx, cy) = ((x / CELL_TILES) as i32, (y / CELL_TILES) as i32);
-            let (air, reach) = s.kind.air_emission();
+            let (air, reach) = s.air_emission();
             let ground = s.kind.ground_emission();
             if air > 0 || ground > 0 {
                 sources.push((cx, cy, air, reach, ground));

@@ -23,7 +23,7 @@ use crate::lots::LotLayer;
 use crate::road::{Point, RoadNetwork};
 use crate::service::{Service, ServiceGroup, ServiceKind};
 use crate::time::Tick;
-use crate::transmission::{BATTERY_KW, BATTERY_KWH, HvNetwork, OUTSIDE_KW, TRANSFORMER_KW};
+use crate::transmission::{HvNetwork, OUTSIDE_KW, TRANSFORMER_KW};
 use std::collections::BTreeMap;
 
 /// Intervalle normal entre deux bilans (ticks : un tiers d'heure de jeu).
@@ -167,7 +167,9 @@ pub struct PowerGrid {
     pub transfer_kw: u32,
     /// Batteries : identifiant du service, énergie stockée (kWh), puissance
     /// en cours (kW, positive en charge).
-    batteries: BTreeMap<u32, (u64, i64)>,
+    /// Par batterie : énergie stockée (kWh), puissance du moment (kW,
+    /// négative en décharge), capacité (kWh) et puissance maximale (kW).
+    batteries: BTreeMap<u32, (u64, i64, u64, u64)>,
     /// Échanges du mois : kW × ticks achetés, vendus, et ticks comptés.
     ledger: [u64; 3],
     last_update: Option<Tick>,
@@ -287,7 +289,7 @@ impl PowerGrid {
     /// Énergie stockée dans les batteries (kWh) et capacité totale.
     #[must_use]
     pub fn stored_kwh(&self) -> (u64, u64) {
-        (self.batteries.values().map(|b| b.0).sum(), self.batteries.len() as u64 * BATTERY_KWH)
+        (self.batteries.values().map(|b| b.0).sum(), self.batteries.values().map(|b| b.2).sum())
     }
 
     /// Énergie stockée dans la batterie d'identifiant `id` (kWh).
@@ -320,9 +322,9 @@ impl PowerGrid {
         // batteries, échanges du mois.
         let elapsed = self.last_update.map_or(0, |last| input.now.raw().saturating_sub(last.raw()));
         let tph = input.ticks_per_hour.max(1);
-        for (stored, rate) in self.batteries.values_mut() {
+        for (stored, rate, capacity, _) in self.batteries.values_mut() {
             let moved = rate.unsigned_abs() * elapsed / tph;
-            *stored = if *rate >= 0 { (*stored + moved).min(BATTERY_KWH) } else { stored.saturating_sub(moved) };
+            *stored = if *rate >= 0 { (*stored + moved).min(*capacity) } else { stored.saturating_sub(moved) };
         }
         self.ledger[0] += u64::from(self.import_kw) * elapsed;
         self.ledger[1] += u64::from(self.export_kw) * elapsed;
@@ -485,9 +487,10 @@ impl PowerGrid {
         };
         // Batteries présentes (les démolies s'oublient), puissance remise à
         // zéro avant décision.
-        let mut batteries: BTreeMap<u32, (u64, i64)> = BTreeMap::new();
+        let mut batteries: BTreeMap<u32, (u64, i64, u64, u64)> = BTreeMap::new();
         for s in input.services.iter().filter(|s| s.kind.is_battery()) {
-            batteries.insert(s.id, (self.batteries.get(&s.id).map_or(0, |b| b.0), 0));
+            let capacity = s.battery_capacity_kwh();
+            batteries.insert(s.id, (self.batteries.get(&s.id).map_or(0, |b| b.0.min(capacity)), 0, capacity, s.battery_power_kw()));
         }
         self.batteries = batteries;
         let battery_parts: Vec<(u32, u32)> =
@@ -497,7 +500,7 @@ impl PowerGrid {
         for (id, p) in &battery_parts {
             let short = -net.get(p).copied().unwrap_or(0);
             let Some(battery) = self.batteries.get_mut(id) else { continue };
-            let can = (battery.0 * tph / crate::power::UPDATE_TICKS).min(u64::from(BATTERY_KW)) as i64;
+            let can = (battery.0 * tph / crate::power::UPDATE_TICKS).min(battery.3) as i64;
             let kw = short.min(can);
             if kw > 0 {
                 battery.1 = -kw;
@@ -574,7 +577,7 @@ impl PowerGrid {
         for (id, p) in &battery_parts {
             let extra = net.get(p).copied().unwrap_or(0);
             let Some(battery) = self.batteries.get_mut(id) else { continue };
-            let room = ((BATTERY_KWH - battery.0) * tph / crate::power::UPDATE_TICKS).min(u64::from(BATTERY_KW)) as i64;
+            let room = ((battery.2 - battery.0) * tph / crate::power::UPDATE_TICKS).min(battery.3) as i64;
             let kw = extra.min(room);
             if kw > 0 && battery.1 == 0 {
                 battery.1 = kw;
