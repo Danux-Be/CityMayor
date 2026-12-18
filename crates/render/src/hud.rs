@@ -157,7 +157,7 @@ impl Plugin for HudPlugin {
                 refresh_alerts,
                 (update_panels, style_panels).chain(),
                 update_line_controls,
-                (module_test, update_module_controls).chain(),
+                (module_test, update_module_controls, update_module_ghost).chain(),
                 update_line_ribbons,
                 update_progression,
                 (update_development, progress_page::update_page, progress_page::scroll_page).chain(),
@@ -1038,6 +1038,10 @@ struct FeedLine(usize);
 #[derive(Component)]
 struct GhostMesh;
 
+/// Fantôme d'un module survolé dans la fiche d'un service.
+#[derive(Component)]
+struct ModuleGhost;
+
 /// Guides d'accroche du tracé de route, en blanc franc au-dessus du fantôme.
 #[derive(Component)]
 struct GuideMesh;
@@ -1099,6 +1103,15 @@ fn setup_hud(
             ..default()
         }),
     });
+    commands.spawn((
+        ModuleGhost,
+        Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
+        MeshMaterial3d(materials.add(StandardMaterial::default())),
+        Transform::default(),
+        Visibility::Hidden,
+        NoFrustumCulling,
+        bevy::light::NotShadowCaster,
+    ));
     commands.spawn((
         GhostMesh,
         Mesh3d(meshes.add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()))),
@@ -4541,11 +4554,14 @@ fn update_ghost(
                 Ok(plan) => (Some(plan.plot), &materials.valid),
                 Err((_, plot)) => (*plot, &materials.invalid),
             };
-            (plot.map_or_else(urban::UrbanMesh::default, |plot| urban::service_model(world, *kind, &plot, 0.1)), handle.clone())
+            (plot.map_or_else(urban::UrbanMesh::default, |plot| urban::service_model(world, *kind, &plot, &sim_core::Modules::default(), 0.1)), handle.clone())
         }
         Some(Ghost::ServiceTarget { id }) => {
-            let data =
-                world.services().iter().find(|s| s.id == *id).map_or_else(urban::UrbanMesh::default, |s| urban::service_model(world, s.kind, &s.plot, 0.15));
+            let data = world
+                .services()
+                .iter()
+                .find(|s| s.id == *id)
+                .map_or_else(urban::UrbanMesh::default, |s| urban::service_model(world, s.kind, &s.plot, &s.modules, 0.15));
             (data, materials.bulldoze.clone())
         }
         Some(Ghost::PowerLine { from, to, plan }) => {
@@ -5404,6 +5420,53 @@ fn update_module_controls(
             node.display = display(shown);
         }
     }
+}
+
+/// Survol d'un bouton de module : le module en transparence à sa place,
+/// vert (rouge s'il est grisé), ou rouge pour une démolition.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn update_module_ghost(
+    tools: Res<Tools>,
+    sim: Res<Sim>,
+    test: Res<ModuleTest>,
+    materials: Res<GhostMaterials>,
+    buttons: Query<&HudButton>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut ghost: Query<(&Mesh3d, &mut MeshMaterial3d<StandardMaterial>, &mut Visibility), With<ModuleGhost>>,
+    mut last: Local<Option<(u32, sim_core::ServiceModule, bool, bool)>>,
+) {
+    let Ok((mesh, mut material, mut visibility)) = ghost.single_mut() else { return };
+    let hovered = test.hover.or_else(|| buttons.iter().find(|b| b.hovered && matches!(b.action, Action::Module(..))).map(|b| b.action));
+    let world = &sim.world;
+    let target = match (hovered, tools.selected) {
+        (Some(action @ Action::Module(module, build)), Some(Selected::Service(id))) => {
+            Some((id, module, build, build && module_lock(action, world, tools.selected).is_some()))
+        }
+        _ => None,
+    };
+    if *last == target {
+        return;
+    }
+    *last = target;
+    let service = target.and_then(|(id, ..)| world.services().iter().find(|s| s.id == id));
+    let (Some((_, module, build, locked)), Some(service)) = (target, service) else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+    let data = urban::module_model(world, service, module, 0.12);
+    if data.is_empty() {
+        *visibility = Visibility::Hidden;
+        return;
+    }
+    if let Some(mut target) = meshes.get_mut(&mesh.0) {
+        *target = urban_mesh_public(data);
+    }
+    material.0 = match (build, locked) {
+        (true, false) => materials.valid.clone(),
+        (true, true) => materials.invalid.clone(),
+        (false, _) => materials.bulldoze.clone(),
+    };
+    *visibility = Visibility::Visible;
 }
 
 /// Infobulle d'un bouton de module : ce qu'il change, son prix et son

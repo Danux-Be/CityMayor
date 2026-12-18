@@ -1171,6 +1171,16 @@ pub fn civic_parade() -> World {
             x += width + 8;
         }
     }
+    // `CITYMAYOR_MODULES=all` : chaque service reçoit tous ses modules.
+    if std::env::var_os("CITYMAYOR_MODULES").is_some() {
+        world.tick();
+        let services: Vec<_> = world.services().iter().map(|s| (s.id, s.kind)).collect();
+        for (id, kind) in services {
+            for module in sim_core::ServiceModule::for_kind(kind) {
+                world.queue(Command::BuildModule { service: id, module });
+            }
+        }
+    }
     world
 }
 

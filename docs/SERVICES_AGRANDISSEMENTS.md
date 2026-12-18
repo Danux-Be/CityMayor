@@ -164,7 +164,7 @@ avec la fiche.
 |---|---|---|
 | **A1** Socle (fait) | `ServiceModule`, `Service::modules`, commandes d'achat et de démolition, prix et entretien au budget, effets sur l'éducation, la santé, les pompiers, la police et les déchets ; tests bit-exacts sans module | 38 |
 | **A2** Fiche (fait) | section « Upgrades » de la fiche : boutons, prix, entretien, avant / après, raisons du gris, paliers et nœuds de l'arbre, toasts ; textes anglais | — |
-| **A3** Rendu procédural | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
+| **A3** Rendu procédural (fait) | modules dessinés sur les 34 services procéduraux, fantôme au survol | — |
 | **A4** Réseaux et transports | pompes, bassins, cuves, batteries, filtres, remises des dépôts et engins de voirie (effets sur l'eau, l'électricité, la pollution, les flottes) ; annexes procédurales des services du catalogue | 39 |
 | **A5** Extensions | parcelle agrandie (cimetière, décharge, champ solaire, prison) : place libre, terrassement, refus, démolition, rendu | 40 |
 
@@ -209,6 +209,40 @@ le plus.
 - Test à l'écran : `CITYMAYOR_SERVICES=civic CITYMAYOR_MODULETEST=1`
   (hôpital inspecté, aile achetée, survols simulés, captures
   `citymayor-modules-*.png`).
+
+## Ce que fait A3
+
+- `Civic::of` réserve la place de **chaque** module possible
+  (`Annex::reserves`) ; arbres, parkings et cours l'évitent. Un achat
+  ajoute le volume sans rien déplacer.
+- Places retenues :
+  - primaire : aile de classes fermant le fond de la cour ;
+  - lycée : aile de classes à côté du gymnase ;
+  - collège : bâtiment d'enseignement à côté du gymnase, galerie vitrée
+    sur poteaux au-dessus de la cour ;
+  - université : bâtiment d'enseignement au fond à droite, galerie au sol
+    vers la bibliothèque ;
+  - dispensaire et commissariat : aile basse derrière à gauche
+    (consultations ; cellules aveugles à fentes), garage sur rue à droite
+    du corps, rétréci pour lui ;
+  - hôpital : seconde barre de chambres (5 niveaux) derrière à gauche,
+    garage d'ambulances sur rue à côté des urgences ;
+  - petite caserne et caserne : une ou deux travées de portes rouges à
+    gauche de la remise ;
+  - hôtel de police : garage de patrouille au fond de la cour ;
+  - recyclage : garage de bennes derrière les bureaux.
+- Garages : portes blanches (ambulances), bleues (police), vertes
+  (bennes), aire bétonnée et un véhicule garé.
+- De loin, un module n'est qu'un volume et son toit.
+- Survol d'un bouton de module dans la fiche : fantôme du module à sa
+  place, vert, rouge s'il est grisé ou pour une démolition.
+- Test : toutes les combinaisons de modules de chaque service tiennent
+  dans la parcelle et les budgets (5 000 / 400 sommets), sans chevaucher
+  le bâtiment ni une autre réserve. `CITYMAYOR_MODULES=all` sur la carte
+  civique achète tous les modules.
+- Services du catalogue (crématorium, décharge, incinérateur) : leur
+  modèle remplit la parcelle ; leurs annexes viennent avec les extensions
+  (A5).
 
 ## Décisions (2026-12-18)
 
