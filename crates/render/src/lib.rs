@@ -35,6 +35,7 @@ pub mod civic;
 pub mod contours;
 pub mod corners;
 pub mod daylight;
+pub mod helicopters;
 pub mod kit;
 pub mod lift;
 pub mod map_preview;
