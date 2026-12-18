@@ -2405,6 +2405,102 @@ fn vehicle(mesh: &mut UrbanMesh, lot: &Lot, v: &Vehicle, ground: f32) {
     walls_only(mesh, lot, &glass, ground + h * 0.58, ground + h * 0.88, [0.16, 0.2, 0.26]);
 }
 
+/// Place d'une annexe de module sur un service du catalogue : droite
+/// `r0..r1` et profondeur depuis la rue `d0..d1` (m), là où le modèle
+/// Blender laisse le sol libre (vérifié par un test).
+const fn catalog_place(kind: ServiceKind, module: ServiceModule) -> Option<[f32; 4]> {
+    use ServiceKind as K;
+    use ServiceModule as M;
+    Some(match (kind, module) {
+        (K::Crematorium, M::CremationFurnace) => [14.5, 18.0, 6.0, 13.0],
+        (K::Landfill, M::GarbageGarage) => [14.0, 28.0, 2.5, 12.0],
+        (K::IncinerationPlant, M::GarbageGarage) => [5.0, 18.0, 1.5, 10.5],
+        (K::WastewaterPlant, M::SettlingBasin) => [-7.5, -2.5, 2.5, 21.0],
+        (K::SmallCoalPlant, M::Filters) => [10.0, 24.0, 16.5, 23.5],
+        (K::CoalPlant, M::Filters) => [20.0, 40.0, 16.5, 25.5],
+        (K::GasPlant, M::Filters) => [13.0, 24.0, 14.5, 19.0],
+        _ => return None,
+    })
+}
+
+/// Emprise d'une annexe du catalogue sur sa parcelle.
+#[must_use]
+pub(crate) fn catalog_reserve(kind: ServiceKind, module: ServiceModule, lot: &Lot) -> Option<Footprint> {
+    let [r0, r1, d0, d1] = catalog_place(kind, module)?;
+    Some(Footprint { r0, r1, f0: lot.ahead - d1, f1: lot.ahead - d0 })
+}
+
+/// Annexes des modules d'un service du catalogue : garage de bennes, four,
+/// bassin, filtres. `ground` : l'aire bétonnée du garage aussi.
+pub(crate) fn push_catalog_modules(world: &World, mesh: &mut UrbanMesh, lot: &Lot, kind: ServiceKind, modules: &[ServiceModule], ground: bool) {
+    let floor = service_floor(world, lot);
+    let near = !lot.far;
+    for &module in modules {
+        let Some(fp) = catalog_reserve(kind, module, lot) else { continue };
+        match module {
+            ServiceModule::GarbageGarage => {
+                if ground {
+                    patch(world, mesh, lot, Footprint { f0: fp.f1, f1: lot.ahead, ..fp }, (Layer::Concrete, [0.78, 0.78, 0.76]), 0.13);
+                }
+                cuboid(mesh, lot, &fp, floor - 0.3, floor + 5.5, SANDWICH.0, Layer::FlatRoof, SANDWICH.1);
+                if near {
+                    let doors = ((fp.width() / 4.5).floor() as u32).max(1);
+                    let pitch = (fp.width() - 0.6) / doors as f32;
+                    for k in 0..doors {
+                        let r0 = fp.r0 + 0.3 + pitch * k as f32 + 0.35;
+                        let door = Footprint { r0, r1: r0 + pitch - 0.7, f0: fp.f1, f1: fp.f1 + 0.06 };
+                        cuboid(mesh, lot, &door, floor, floor + 4.2, Layer::Siding, Layer::Siding, [0.25, 0.55, 0.3]);
+                    }
+                    let truck = Vehicle::truck([fp.r0 + pitch * 0.5 + 0.3, (fp.f1 + 4.2).min(lot.ahead - 4.2)], [0.25, 0.55, 0.3]);
+                    vehicle(mesh, lot, &truck, floor - 0.3);
+                }
+            }
+            ServiceModule::CremationFurnace => {
+                let hall = Footprint { f1: fp.f1 - 2.0, ..fp };
+                cuboid(mesh, lot, &hall, floor - 0.3, floor + 4.5, Layer::BrickWorks, Layer::FlatRoof, WHITE);
+                let c = lot.at((fp.r0 + fp.r1) * 0.5, fp.f0 + 1.4);
+                let n = if near { 0.7 } else { 0.9 };
+                tube(mesh, [c[0], floor + 4.5, c[1]], [c[0], floor + 16.0, c[1]], n, Layer::Brick, WHITE);
+            }
+            ServiceModule::SettlingBasin => {
+                let wall = [0.78, 0.77, 0.74];
+                let rims = [
+                    Footprint { f1: fp.f0 + 0.4, ..fp },
+                    Footprint { f0: fp.f1 - 0.4, ..fp },
+                    Footprint { r1: fp.r0 + 0.4, ..fp },
+                    Footprint { r0: fp.r1 - 0.4, ..fp },
+                ];
+                for rim in &rims {
+                    cuboid(mesh, lot, rim, floor - 0.3, floor + 0.9, Layer::Concrete, Layer::Concrete, wall);
+                }
+                let water = grow(&fp, -0.4);
+                let pts: Vec<[f32; 3]> = water.corners(lot).iter().map(|q| [q[0], floor + 0.6, q[1]]).collect();
+                mesh.surface(&pts, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Layer::Plaster, [0.3, 0.36, 0.3], [0.0, 1.0, 0.0]);
+                if near {
+                    // Pont racleur en travers, à mi-longueur.
+                    let f = (fp.f0 + fp.f1) * 0.5;
+                    let bridge = Footprint { r0: fp.r0, r1: fp.r1, f0: f - 0.5, f1: f + 0.5 };
+                    cuboid(mesh, lot, &bridge, floor + 1.3, floor + 1.7, Layer::Concrete, Layer::Concrete, [0.55, 0.57, 0.6]);
+                }
+            }
+            ServiceModule::Filters => {
+                cuboid(mesh, lot, &fp, floor - 0.3, floor + 11.0, SANDWICH.0, Layer::FlatRoof, SANDWICH.1);
+                if near {
+                    // Trémies sous le bâtiment, gaines sur le toit.
+                    let n = ((fp.width() / 5.0).floor() as u32).max(1);
+                    for k in 0..n {
+                        let r = fp.r0 + fp.width() * (k as f32 + 0.5) / n as f32;
+                        let p = lot.at(r, fp.f0 + 1.5);
+                        let q = lot.at(r, fp.f1 - 1.5);
+                        tube(mesh, [p[0], floor + 11.8, p[1]], [q[0], floor + 11.8, q[1]], 0.6, Layer::Concrete, [0.6, 0.62, 0.64]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Toit sur poteaux (quais, carports).
 fn carport(mesh: &mut UrbanMesh, lot: &Lot, fp: &Footprint, h: f32, floor: f32, near: bool) {
     let steel = [0.36, 0.38, 0.42];
@@ -2872,6 +2968,31 @@ mod tests {
             }
         }
         assert!(drawn > 100);
+    }
+
+    /// Les annexes du catalogue tombent là où le modèle Blender laisse le
+    /// sol libre, et chaque module du catalogue en a une.
+    #[test]
+    fn catalog_annexes_sit_on_free_ground() {
+        for kind in ServiceKind::ALL.iter().copied().filter(|k| Program::of(*k).is_none()) {
+            for module in ServiceModule::for_kind(kind) {
+                let near = lot(kind, 400.0, 400.0, false);
+                let fp = catalog_reserve(kind, module, &near).unwrap_or_else(|| panic!("{kind:?} : pas de place pour {module:?}"));
+                assert!(fp.r0 >= -near.half_width && fp.r1 <= near.half_width && fp.f0 >= -near.back && fp.f1 <= near.ahead, "{kind:?} {fp:?}");
+                let part = &crate::catalog::ServiceDesign::of(kind).near;
+                for t in part.indices.chunks_exact(3) {
+                    let ps: Vec<[f32; 3]> = t.iter().map(|i| part.positions[*i as usize]).collect();
+                    if ps.iter().all(|p| p[1] < 0.4) {
+                        continue;
+                    }
+                    let (r0, r1) = (ps.iter().map(|p| p[0]).fold(f32::MAX, f32::min), ps.iter().map(|p| p[0]).fold(f32::MIN, f32::max));
+                    let (f0, f1) =
+                        (ps.iter().map(|p| near.ahead + p[2]).fold(f32::MAX, f32::min), ps.iter().map(|p| near.ahead + p[2]).fold(f32::MIN, f32::max));
+                    let hit = r0 < fp.r1 && fp.r0 < r1 && f0 < fp.f1 && fp.f0 < f1;
+                    assert!(!hit, "{kind:?} {module:?} : le modèle occupe [{r0}..{r1}] × [{f0}..{f1}]");
+                }
+            }
+        }
     }
 
     /// Emprises au sol des équipements d'un ouvrage.

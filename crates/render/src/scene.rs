@@ -1108,6 +1108,7 @@ pub fn service_parade() -> World {
         world.queue(Command::BuildService { kind: *kind, at: at(x + width / 2, street + side * 20) });
         x += width + 8;
     }
+    all_modules(&mut world);
     world
 }
 
@@ -1171,7 +1172,12 @@ pub fn civic_parade() -> World {
             x += width + 8;
         }
     }
-    // `CITYMAYOR_MODULES=all` : chaque service reçoit tous ses modules.
+    all_modules(&mut world);
+    world
+}
+
+/// `CITYMAYOR_MODULES=all` : chaque service reçoit tous ses modules.
+fn all_modules(world: &mut World) {
     if std::env::var_os("CITYMAYOR_MODULES").is_some() {
         world.tick();
         let services: Vec<_> = world.services().iter().map(|s| (s.id, s.kind)).collect();
@@ -1181,7 +1187,6 @@ pub fn civic_parade() -> World {
             }
         }
     }
-    world
 }
 
 /// Côté de la carte des échangeurs (tuiles).
