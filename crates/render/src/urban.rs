@@ -2041,13 +2041,15 @@ pub(crate) fn service_floor(world: &World, lot: &Lot) -> f32 {
     ground_altitude_m(world, c[0], c[1]) + 0.3
 }
 
-/// Modèle d'un service seul (fantôme, cible de démolition).
+/// Modèle d'un service seul (fantôme, cible de démolition), avec ses
+/// modules construits.
 #[must_use]
-pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core::Plot, lift: f32) -> UrbanMesh {
+pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core::Plot, modules: &sim_core::Modules, lift: f32) -> UrbanMesh {
     let mut mesh = UrbanMesh::default();
     let lot = service_lot(plot, false);
     if let Some(civic) = crate::civic::Civic::of(kind, &lot) {
         civic.push_building(world, &mut mesh, &lot);
+        civic.push_modules(world, &mut mesh, &lot, modules);
         if lift != 0.0 {
             for p in &mut mesh.positions {
                 p[1] += lift;
@@ -2059,11 +2061,26 @@ pub fn service_model(world: &World, kind: sim_core::ServiceKind, plot: &sim_core
     mesh
 }
 
+/// Un module seul, à sa place sur le service (fantôme de la fiche) ; vide
+/// si le service ne lui réserve pas de place.
+#[must_use]
+pub fn module_model(world: &World, service: &sim_core::Service, module: sim_core::ServiceModule, lift: f32) -> UrbanMesh {
+    let mut mesh = UrbanMesh::default();
+    let lot = service_lot(&service.plot, false);
+    if let Some(civic) = crate::civic::Civic::of(service.kind, &lot) {
+        civic.push_module(world, &mut mesh, &lot, module);
+        for p in &mut mesh.positions {
+            p[1] += lift;
+        }
+    }
+    mesh
+}
+
 fn push_service(world: &World, mesh: &mut UrbanMesh, service: &sim_core::Service, far: bool) {
     let lot = service_lot(&service.plot, far);
     // Bâtiments civiques procéduraux (`civic.rs`).
     if let Some(civic) = crate::civic::Civic::of(service.kind, &lot) {
-        civic.push(world, mesh, &lot);
+        civic.push(world, mesh, &lot, &service.modules);
         return;
     }
     let design = crate::catalog::ServiceDesign::of(service.kind);
@@ -2298,7 +2315,9 @@ pub fn buildings_signature(world: &World, x0: u32, y0: u32, x1: u32, y1: u32) ->
         let (x, y) = service_home(world, service);
         if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
             let base = 0x5E7F_0000_0000 ^ u64::from(service.id);
-            signature = hash(signature ^ base);
+            // Un module construit ou démoli redessine le carré.
+            let built = service.modules.iter().fold(0u64, |h, b| h | 1 << b.module as u64);
+            signature = hash(signature ^ base ^ built << 40);
             occupancy = hash(occupancy ^ base);
         }
     }
