@@ -1117,7 +1117,7 @@ pub fn service_parade() -> World {
 #[must_use]
 pub fn civic_parade() -> World {
     use crate::massing::District;
-    const TILES: u32 = 384;
+    const TILES: u32 = 416;
     let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
     let config = SimConfig { road_construction: false, road_prices: false, budget, ..SimConfig::default() };
     let mut world = World::new(config, 7, Terrain::at_altitude(TILES, TILES, 500));
@@ -1125,9 +1125,14 @@ pub fn civic_parade() -> World {
     let (left, right) = (60, TILES as i32 * 8 - 60);
     // (rue, début, genres) : une rangée par quartier et par famille.
     let mut rows: Vec<(i32, i32, Vec<sim_core::ServiceKind>)> = Vec::new();
-    for program in
-        [crate::civic::Program::Hall, crate::civic::Program::School, crate::civic::Program::Care, crate::civic::Program::Rescue, crate::civic::Program::Depot]
-    {
+    for program in [
+        crate::civic::Program::Hall,
+        crate::civic::Program::School,
+        crate::civic::Program::Care,
+        crate::civic::Program::Rescue,
+        crate::civic::Program::Depot,
+        crate::civic::Program::Works,
+    ] {
         let all: Vec<sim_core::ServiceKind> = sim_core::ServiceKind::ALL.iter().copied().filter(|k| crate::civic::Program::of(*k) == Some(program)).collect();
         // Sept au plus par rangée, pour qu’elle tienne dans un quartier.
         for (kinds, district) in all.chunks(7).flat_map(|c| District::ALL.into_iter().map(move |d| (c.to_vec(), d))) {
