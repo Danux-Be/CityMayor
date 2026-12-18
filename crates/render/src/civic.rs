@@ -228,6 +228,23 @@ enum Works {
     Outlet { channel: Footprint },
 }
 
+/// Cour d'un petit ouvrage : gravier mêlé de terre, tassé par les
+/// passages, quelques herbes folles.
+#[derive(Clone, Debug)]
+struct Yard {
+    /// Teinte du gravier (gris plus ou moins chaud).
+    gravel: [f32; 3],
+    /// Piste du portail : axe (droite) et bout côté fond.
+    lane: (f32, f32),
+    /// Tronçons d'ornières et de bande herbeuse du milieu.
+    ruts: Vec<Footprint>,
+    ridge: Vec<Footprint>,
+    /// Plaques de terre tassée : centre, rayon, contour irrégulier.
+    worn: Vec<([f32; 2], f32, [f32; 12])>,
+    /// Touffes d'herbes : pied, hauteur, graine.
+    weeds: Vec<([f32; 2], f32, u64)>,
+}
+
 /// Soins et secours (repère de la parcelle).
 #[derive(Clone, Debug, Default)]
 struct Annex {
@@ -279,6 +296,8 @@ struct Annex {
     works: Option<Works>,
     /// Clôture (portail sur rue, à l'axe du local).
     fence: Option<Footprint>,
+    /// Cour de gravier dans la clôture.
+    yard: Option<Yard>,
 }
 
 /// Un bâtiment civique entièrement décrit.
@@ -648,7 +667,7 @@ impl Civic {
                 Works::Transformers { units, gantry: (r0 - 1.0, r1 + 1.0, -back + 3.0) }
             }
             ServiceKind::BatteryStorage => {
-                let (r0, r1) = (hut.r1 + 2.5, hw - 2.0);
+                let (r0, r1) = (hut.r1 + 4.2, hw - 2.0);
                 let n = ((r1 - r0 + 0.8) / 6.8).floor().max(1.0) as u32;
                 let mut units = Vec::new();
                 let mut f = lot.ahead - 4.0;
@@ -666,8 +685,109 @@ impl Civic {
                 Works::Outlet { channel }
             }
         };
+        annex.yard = Some(Self::works_yard(kind, lot, hut, &fence, &works, dice));
         annex.taken.push(Footprint { r0: -hw, r1: hw, f0: -back, f1: lot.ahead });
         annex.works = Some(works);
+    }
+
+    /// Cour d'un petit ouvrage : piste du portail (au local, ou le long du
+    /// local quand il borde la rue), plaques de terre là où l'on manœuvre,
+    /// herbes au pied de la clôture, du local et entre les ornières.
+    fn works_yard(kind: ServiceKind, lot: &Lot, hut: &Footprint, fence: &Footprint, works: &Works, dice: &mut Dice) -> Yard {
+        let axis = (hut.r0 + hut.r1) * 0.5;
+        let gravel = dice.pick(&[[1.0, 1.45, 1.9], [1.05, 1.45, 1.8], [0.95, 1.42, 1.9]]);
+        let lane = match kind {
+            ServiceKind::WaterTower | ServiceKind::SewageOutlet => (axis, hut.f1),
+            ServiceKind::WaterPumpingStation => (hut.r1 + 2.0, hut.f0 + 2.0),
+            _ => (hut.r1 + 2.0, hut.f0 - 2.0),
+        };
+        let (f0, f1) = (lane.1, lot.ahead);
+        // Ornières et bande herbeuse : des tronçons de largeur inégale.
+        let mut ruts = Vec::new();
+        let mut ridge = Vec::new();
+        for side in [-0.8f32, 0.8] {
+            let mut f = f0;
+            while f < f1 {
+                let next = (f + dice.range(1.5, 3.5)).min(f1);
+                let (half, shift) = (dice.range(0.18, 0.28), dice.range(-0.06, 0.06));
+                let r = lane.0 + side + shift;
+                ruts.push(Footprint { r0: r - half, r1: r + half, f0: f, f1: next });
+                f = next;
+            }
+        }
+        let mut f = f0 + dice.range(0.3, 1.5);
+        while f < f1 - 0.5 {
+            let next = (f + dice.range(1.0, 4.0)).min(f1);
+            let half = dice.range(0.15, 0.3);
+            ridge.push(Footprint { r0: lane.0 - half, r1: lane.0 + half, f0: f, f1: next });
+            f = next + dice.range(0.4, 2.0);
+        }
+        let shape = |dice: &mut Dice| std::array::from_fn(|_| dice.range(0.55, 1.0));
+        // Terre tassée : au bout de la piste (demi-tour), à l'entrée, et
+        // quelques plaques çà et là.
+        let inner = grow(fence, -0.8);
+        let mut worn = Vec::new();
+        let mut spot = |dice: &mut Dice, c: [f32; 2], rad: f32| {
+            let rad = rad.min(inner.width() * 0.5).min(inner.depth() * 0.5);
+            let c = [c[0].clamp(inner.r0 + rad, inner.r1 - rad), c[1].clamp(inner.f0 + rad, inner.f1 - rad)];
+            worn.push((c, rad, shape(dice)));
+        };
+        spot(dice, [lane.0, f0 + 0.8], 3.0);
+        let r = lane.0 + dice.range(-0.5, 0.5);
+        spot(dice, [r, lot.ahead], 2.0);
+        for _ in 0..dice.range(3.0, 6.0) as u32 {
+            let rad = dice.range(1.0, 2.4);
+            let c = [dice.range(inner.r0, inner.r1), dice.range(inner.f0, inner.f1)];
+            spot(dice, c, rad);
+        }
+        // Herbes : au pied de la clôture (hors portail et canal), du local,
+        // et sur la bande du milieu entre les ornières ; par petits groupes.
+        let channel = match works {
+            Works::Outlet { channel } => Some((channel.r0 - 0.8, channel.r1 + 0.8)),
+            _ => None,
+        };
+        let mut weeds = Vec::new();
+        let mut weed = |dice: &mut Dice, at: [f32; 2], spread: f32| {
+            for k in 0..1 + dice.next() % 3 {
+                let a = dice.range(0.0, std::f32::consts::TAU);
+                let d = if k == 0 { 0.0 } else { dice.range(0.25, 0.6) * spread };
+                let height = dice.range(0.35, 0.75);
+                let seed = dice.next();
+                weeds.push(([at[0] + d * a.cos(), at[1] + d * a.sin()], height, seed));
+            }
+        };
+        let edges = [
+            ((fence.r0, fence.f0 + 0.35), (fence.r1, fence.f0 + 0.35)),
+            ((fence.r0 + 0.35, fence.f0), (fence.r0 + 0.35, fence.f1)),
+            ((fence.r1 - 0.35, fence.f0), (fence.r1 - 0.35, fence.f1)),
+            ((fence.r0, fence.f1 - 0.35), (fence.r1, fence.f1 - 0.35)),
+        ];
+        for (k, ((ra, fa), (rb, fb))) in edges.into_iter().enumerate() {
+            let len = (rb - ra).hypot(fb - fa);
+            let mut t = dice.range(1.0, 5.0);
+            while t < len - 1.0 {
+                let at = [ra + (rb - ra) * t / len, fa + (fb - fa) * t / len];
+                let gate = k == 3 && (at[0] - lane.0).abs() < 3.2;
+                let canal = k == 0 && channel.is_some_and(|(a, b)| (a..b).contains(&at[0]));
+                if !gate && !canal && dice.chance(0.6) {
+                    weed(dice, at, 0.5);
+                }
+                t += dice.range(3.0, 7.0);
+            }
+        }
+        for at in [[hut.r0 - 0.35, hut.f0 + 1.0], [hut.r0 - 0.35, hut.f1 - 1.2], [axis + dice.range(-2.0, 2.0), hut.f0 - 0.35]] {
+            if dice.chance(0.6) && (fence.r0..fence.r1).contains(&at[0]) && (fence.f0..fence.f1).contains(&at[1]) {
+                weed(dice, at, 0.4);
+            }
+        }
+        for band in &ridge {
+            if dice.chance(0.7) {
+                let f = dice.range(band.f0, band.f1).min(fence.f1 - 1.2);
+                weed(dice, [lane.0, f], 0.2);
+            }
+        }
+        weeds.truncate(36);
+        Yard { gravel, lane, ruts, ridge, worn, weeds }
     }
 
     /// Dépôts et halles : halle, cour, véhicules, annexes.
@@ -1127,14 +1247,33 @@ impl Civic {
         if self.annex.plaza {
             patch(world, mesh, lot, Footprint { r0: -hw, r1: hw, f0: -lot.back, f1: lot.ahead }, PAVING, 0.11);
         }
-        if let Some(fence) = self.annex.fence {
-            // Gravier dans la clôture, allée bétonnée du portail au local.
-            patch(world, mesh, lot, Footprint { f1: fence.f1, ..fence }, (Layer::Gravel, [0.7, 0.8, 0.9]), 0.11);
-            let drive = Footprint { r0: self.axis - 2.2, r1: self.axis + 2.2, f0: self.body.f1, f1: lot.ahead };
-            patch(world, mesh, lot, drive, (Layer::Concrete, [0.82, 0.82, 0.8]), 0.13);
+        if let (Some(fence), Some(yard)) = (self.annex.fence, &self.annex.yard) {
+            self.yard_ground(world, mesh, lot, &fence, yard);
         }
         self.school_grounds(world, mesh, lot);
         self.aid_grounds(world, mesh, lot);
+    }
+
+    /// Cour d'un petit ouvrage : gravier gris, plaques de terre, piste du
+    /// portail au local creusée de deux ornières, bande herbeuse au milieu.
+    fn yard_ground(&self, world: &World, mesh: &mut UrbanMesh, lot: &Lot, fence: &Footprint, yard: &Yard) {
+        patch(world, mesh, lot, *fence, (Layer::Gravel, yard.gravel), 0.11);
+        let (r, f0) = yard.lane;
+        let band = Footprint { r0: r - 1.3, r1: r + 1.3, f0, f1: lot.ahead };
+        patch(world, mesh, lot, band, (Layer::Works, [1.3, 1.85, 2.2]), 0.15);
+        if lot.far {
+            return;
+        }
+        for (c, radius, shape) in &yard.worn {
+            blotch(world, mesh, lot, *c, radius * 1.25, shape, (Layer::Works, [1.45, 2.05, 2.4]), 0.12);
+            blotch(world, mesh, lot, *c, *radius, shape, (Layer::Works, [1.1, 1.6, 1.9]), 0.13);
+        }
+        for rut in &yard.ruts {
+            patch(world, mesh, lot, *rut, (Layer::Works, [0.75, 1.05, 1.25]), 0.17);
+        }
+        for strip in &yard.ridge {
+            patch(world, mesh, lot, *strip, (Layer::Lawn, [0.5, 0.6, 0.42]), 0.17);
+        }
     }
 
     /// Murs d'un bloc ; `gap` : morceau de la façade avant caché par
@@ -1698,7 +1837,11 @@ impl Civic {
             }
         }
         if let (Some(fence), true) = (self.annex.fence, near) {
-            fence_with_gate(mesh, lot, &fence, self.axis, floor - 0.3);
+            let gate = self.annex.yard.as_ref().map_or(self.axis, |y| y.lane.0);
+            fence_with_gate(mesh, lot, &fence, gate, floor - 0.3);
+            for (at, height, seed) in self.annex.yard.iter().flat_map(|y| &y.weeds) {
+                tuft(world, mesh, lot, *at, *height, *seed);
+            }
         }
     }
 
@@ -1744,6 +1887,51 @@ impl Civic {
             tube(mesh, [p[0], ground, p[1]], [p[0], ground + 8.5, p[1]], 0.05, Layer::Concrete, [0.85, 0.86, 0.88]);
             let cloth = Footprint { r0: r + 0.06, r1: r + 1.7, f0: f - 0.02, f1: f + 0.02 };
             cuboid(mesh, lot, &cloth, ground + 7.3, ground + 8.3, Layer::Plaster, Layer::Plaster, colours[k as usize % colours.len()]);
+        }
+    }
+}
+
+/// Plaque de sol irrégulière (étoile, un rayon par valeur de `shape`) qui
+/// épouse le terrain.
+#[allow(clippy::too_many_arguments)]
+fn blotch(world: &World, mesh: &mut UrbanMesh, lot: &Lot, c: [f32; 2], radius: f32, shape: &[f32], (layer, tint): Skin, lift: f32) {
+    let point = |r: f32, f: f32| {
+        let q = lot.at(r, f);
+        [q[0], crate::nature::ground_altitude_m(world, q[0], q[1]) + lift, q[1]]
+    };
+    let mut ring = vec![point(c[0], c[1])];
+    let n = shape.len();
+    for k in 0..=n {
+        let t = std::f32::consts::TAU * (k % n) as f32 / n as f32;
+        let rad = radius * shape[k % n];
+        ring.push(point(c[0] + rad * t.cos(), c[1] + rad * t.sin()));
+    }
+    mesh.surface(&ring, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], layer, tint, [0.0, 1.0, 0.0]);
+}
+
+/// Touffe de mauvaises herbes : une tache verte et quelques pointes
+/// inclinées.
+fn tuft(world: &World, mesh: &mut UrbanMesh, lot: &Lot, at: [f32; 2], height: f32, seed: u64) {
+    use std::f32::consts::TAU;
+    let mut dice = Dice(seed);
+    let tint = dice.pick(&[[0.5, 0.78, 0.36], [0.62, 0.82, 0.4], [0.74, 0.76, 0.42]]);
+    let shape: [f32; 6] = std::array::from_fn(|_| dice.range(0.5, 1.0));
+    blotch(world, mesh, lot, at, height * 0.6, &shape, (Layer::Lawn, tint), 0.18);
+    let q = lot.at(at[0], at[1]);
+    let y = crate::nature::ground_altitude_m(world, q[0], q[1]) + 0.08;
+    for _ in 0..3 + dice.next() % 2 {
+        let a = dice.range(0.0, TAU);
+        let foot = [q[0] + 0.08 * a.cos(), y, q[1] + 0.08 * a.sin()];
+        let lean = height * dice.range(0.2, 0.5);
+        let tip = [foot[0] + lean * a.cos(), y + height * dice.range(0.55, 1.0), foot[2] + lean * a.sin()];
+        let base: [[f32; 3]; 3] = std::array::from_fn(|k| {
+            let t = a + TAU * k as f32 / 3.0;
+            [foot[0] + 0.07 * t.cos(), y, foot[2] + 0.07 * t.sin()]
+        });
+        for k in 0..3 {
+            let (p, r) = (base[k], base[(k + 1) % 3]);
+            let out = [(p[0] + r[0]) * 0.5 - foot[0], 0.0, (p[2] + r[2]) * 0.5 - foot[2]];
+            mesh.surface(&[p, r, tip], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Layer::Lawn, tint, out);
         }
     }
 }
