@@ -259,6 +259,7 @@ mod tests {
         keys.extend(BuildingKind::ALL.iter().map(|k| k.message_key()));
         keys.extend(Overlay::ALL.iter().map(|o| o.message_key()));
         keys.extend(RoadError::ALL.iter().map(RoadError::message_key));
+        keys.extend(sim_core::RoundaboutIsland::ALL.iter().map(|i| i.message_key()));
         keys.extend(sim_core::TerraformError::ALL.iter().map(|e| e.message_key()));
         keys.extend(sim_core::BrushKind::ALL.iter().map(|k| k.message_key()));
         keys.extend(sim_core::LandError::ALL.iter().map(|e| e.message_key()));
@@ -342,7 +343,8 @@ mod tests {
             Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Continuous },
             Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Grid },
             Tool::Road { spec: RoadSpec::TWO_WAY, mode: crate::tools::RoadMode::Parallel },
-            Tool::Roundabout { radius_m: 20 },
+            Tool::Roundabout { radius_m: Some(20), lanes: 2, island: sim_core::RoundaboutIsland::Lawn },
+            Tool::Roundabout { radius_m: None, lanes: 2, island: sim_core::RoundaboutIsland::Lawn },
             Tool::Interchange { kind: sim_core::interchange::InterchangeKind::Diamond },
             Tool::Junction { edit: crate::tools::JunctionEdit::Crossings },
             Tool::Zone { zone: ZoneType::Residential, brush_m: None },

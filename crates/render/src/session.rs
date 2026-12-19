@@ -38,6 +38,7 @@ pub fn scenario_with_rules(name: &str, rules: u32) -> Option<World> {
         "corners" => Some(scene::corner_district()),
         "interchanges" => Some(scene::interchange_test()),
         "streets" => Some(scene::streets_test()),
+        "roundabouts" => Some(scene::roundabouts_test()),
         "interchanges-built" => Some(scene::interchanges_built()),
         _ => {
             let (map, seed, large, free) = parse_map(name)?;

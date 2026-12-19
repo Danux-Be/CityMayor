@@ -195,7 +195,11 @@ pub struct Tools {
     /// Paramètres mémorisés de chaque outil.
     road: usize,
     road_mode: RoadMode,
+    /// Taille du rond-point : indice de `ROUNDABOUT_RADII_M`, ou au-delà
+    /// le rayon libre ; voies de l'anneau ; îlot (règles 42).
     roundabout: usize,
+    roundabout_lanes: u8,
+    roundabout_island: sim_core::RoundaboutIsland,
     /// Point au sol sous le curseur (m, plan de la carte).
     cursor: Option<[f32; 2]>,
     ghost: Option<Ghost>,
@@ -313,7 +317,9 @@ impl Default for Tools {
             open: None,
             road: 0,
             road_mode: RoadMode::Straight,
-            roundabout: 0,
+            roundabout: 2,
+            roundabout_lanes: 1,
+            roundabout_island: sim_core::RoundaboutIsland::Lawn,
             cursor: None,
             ghost: None,
             overlay: None,
@@ -612,7 +618,11 @@ enum Action {
     Junction(city_ui::tools::JunctionEdit),
     /// Famille de routes montrée dans le menu (règles 32 : catalogue).
     RoadFamily(sim_core::RoadFamily),
+    /// Taille du rond-point (au-delà des tailles proposées : rayon libre).
     Roundabout(usize),
+    /// Voies de l'anneau (1 à 3).
+    RoundaboutLanes(u8),
+    RoundaboutIsland(sim_core::RoundaboutIsland),
     Zone(ZoneType),
     ServiceGroup(ServiceGroup),
     Service(ServiceKind),
@@ -953,11 +963,26 @@ fn action_icon(action: Action) -> Option<&'static str> {
         Action::Interchange(InterchangeKind::Parclo) => "interchange_parclo",
         Action::Junction(edit) => edit.icon(),
         Action::Snap(kind) => kind.icon(),
+        Action::Roundabout(i) if i >= ROUNDABOUT_RADII_M.len() => "snap_length",
         Action::Roundabout(i) => {
             if i >= 2 {
                 "roundabout_large"
             } else {
                 "roundabout_small"
+            }
+        }
+        Action::RoundaboutLanes(1) => "road_one_way",
+        Action::RoundaboutLanes(2) => "road_avenue",
+        Action::RoundaboutLanes(_) => "road_boulevard",
+        Action::RoundaboutIsland(island) => {
+            use sim_core::RoundaboutIsland as I;
+            match island {
+                I::Lawn => "meadow",
+                I::Flowers => "parks",
+                I::Trees => "forest",
+                I::Fountain => "water",
+                I::Monument => "administration",
+                I::Mountable => "roundabout_small",
             }
         }
         Action::Zone(ZoneType::Residential) => "zone_residential",
@@ -1491,8 +1516,20 @@ fn setup_hud(
         spawn_button(p, &hud_font, t("terrain-undo"), Action::Undo, 0.0);
     });
     sub(&mut commands, Category::Roundabout, &|p| {
-        for (i, key) in ["tool-roundabout-small", "tool-roundabout-medium", "tool-roundabout-large"].iter().enumerate() {
-            spawn_button(p, &hud_font, t(key), Action::Roundabout(i), 0.0);
+        // Taille : diamètre proposé, ou libre (centre, puis bord).
+        for (i, radius) in ROUNDABOUT_RADII_M.iter().enumerate() {
+            let label = texts.format("tool-roundabout-size", &[("meters", Arg::from(*radius as u32 * 2))]);
+            spawn_button(p, &hud_font, label, Action::Roundabout(i), 0.0);
+        }
+        spawn_button(p, &hud_font, t("tool-roundabout-free"), Action::Roundabout(ROUNDABOUT_RADII_M.len()), 0.0);
+        for lanes in 1..=3u8 {
+            let label = texts.format("tool-roundabout-lanes", &[("count", Arg::from(u32::from(lanes)))]);
+            spawn_button(p, &hud_font, label, Action::RoundaboutLanes(lanes), 0.0);
+        }
+        // Retour à la ligne : l'îlot, puis le régime des carrefours.
+        p.spawn(Node { width: Val::Percent(100.0), height: Val::Px(0.0), ..default() });
+        for island in sim_core::RoundaboutIsland::ALL {
+            spawn_button(p, &hud_font, t(island.message_key()), Action::RoundaboutIsland(island), 0.0);
         }
         // Régime des carrefours (règles 34).
         for edit in city_ui::tools::JunctionEdit::ALL {
@@ -2264,6 +2301,8 @@ fn is_active(action: Action, tools: &Tools, sim: &Sim) -> bool {
         Action::Spacing(i) => (tools.controller.spacing_m - SPACINGS_M[i]).abs() < 0.1,
         Action::Snap(kind) => *kind.flag(&mut tools.controller.snaps.clone()),
         Action::Roundabout(i) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout == i,
+        Action::RoundaboutLanes(n) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout_lanes == n,
+        Action::RoundaboutIsland(island) => matches!(tools.controller.tool, Tool::Roundabout { .. }) && tools.roundabout_island == island,
         Action::Interchange(kind) => tools.controller.tool == Tool::Interchange { kind },
         Action::Junction(edit) => tools.controller.tool == Tool::Junction { edit },
         Action::Zone(z) => matches!(tools.controller.tool, Tool::Zone { .. }) && tools.zone == z,
@@ -2326,7 +2365,7 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
                     Tool::Select
                 }
                 Category::Roads => road_tool(tools),
-                Category::Roundabout => Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[tools.roundabout] },
+                Category::Roundabout => roundabout_tool(tools),
                 Category::Zoning => zone_tool(tools),
                 Category::Bulldoze => Tool::Bulldoze,
                 Category::Land => Tool::Land,
@@ -2361,7 +2400,18 @@ fn apply(action: Action, tools: &mut Tools, sim: &mut Sim) {
         }
         Action::Roundabout(i) => {
             tools.roundabout = i;
-            tools.controller.set_tool(Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[i] });
+            let tool = roundabout_tool(tools);
+            tools.controller.set_tool(tool);
+        }
+        Action::RoundaboutLanes(n) => {
+            tools.roundabout_lanes = n;
+            let tool = roundabout_tool(tools);
+            tools.controller.set_tool(tool);
+        }
+        Action::RoundaboutIsland(island) => {
+            tools.roundabout_island = island;
+            let tool = roundabout_tool(tools);
+            tools.controller.set_tool(tool);
         }
         Action::Zone(z) => {
             tools.zone = z;
@@ -2508,12 +2558,19 @@ fn road_tool(tools: &Tools) -> Tool {
     Tool::Road { spec: RoadSpec::CATALOGUE[tools.road].1, mode: tools.road_mode }
 }
 
+/// Outil rond-point avec les réglages mémorisés.
+fn roundabout_tool(tools: &Tools) -> Tool {
+    Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M.get(tools.roundabout).copied(), lanes: tools.roundabout_lanes, island: tools.roundabout_island }
+}
+
 /// Palier qui débloque l'action d'un bouton (`None` : toujours permise).
 fn action_milestone(action: Action) -> Option<u8> {
     use sim_core::progression::{Feature, road_milestone};
     Some(match action {
         Action::Road(i) => road_milestone(RoadSpec::CATALOGUE[i].1),
-        Action::Roundabout(_) | Action::Category(Category::Roundabout) => Feature::Roundabouts.milestone(),
+        Action::Roundabout(_) | Action::RoundaboutLanes(_) | Action::RoundaboutIsland(_) | Action::Category(Category::Roundabout) => {
+            Feature::Roundabouts.milestone()
+        }
         Action::Service(kind) => kind.milestone(),
         Action::Category(Category::Land) => Feature::Land.milestone(),
         Action::Category(Category::Dam) => Feature::Dams.milestone(),
@@ -4558,11 +4615,20 @@ fn update_ghost(
             let strip = ghost_strip(world, *from, *control, [0.0, 0.0], [0.0, 0.0], RoadSpec::GRAVEL, [0.0; 2]);
             (roads::road_mesh(world, &[strip]), materials.valid.clone())
         }
-        Some(Ghost::Roundabout { center, radius_m, spec, validity }) => {
-            let mut network = sim_core::RoadNetwork::new();
+        Some(Ghost::Roundabout { center, radius_m, spec, island, validity }) => {
+            // Règles 42 : posé sur une copie du réseau, raccordé comme il le sera.
+            let new_rules = world.rules() >= sim_core::ROUNDABOUT_RULES;
+            let mut network = if new_rules { world.roads().clone() } else { sim_core::RoadNetwork::new() };
             let point = city_ui::tools::point(*center);
+            let radius = Fixed::from_int(radius_m.round() as i32);
+            let mut placed = if new_rules { network.place_roundabout(point, radius, *spec, *island) } else { network.add_roundabout(point, radius, *spec) };
+            // Refusé : l'anneau seul, en rouge, pour voir où il mord.
+            if placed.is_err() {
+                network = sim_core::RoadNetwork::new();
+                placed = network.add_roundabout(point, radius, *spec);
+            }
             let mut strips = Vec::new();
-            if let Ok(segments) = network.add_roundabout(point, Fixed::from_int(*radius_m as i32), *spec) {
+            if let Ok(segments) = placed {
                 for id in segments {
                     let Some(polyline) = network.segment_polyline(id, 8) else { continue };
                     let points: Vec<[f32; 3]> = polyline
@@ -5012,7 +5078,21 @@ fn update_tooltip(
                 Err(key) => (format!("{details}\n{}", texts.text(key)), true),
             }
         }
-        Some(Ghost::Roundabout { validity: Err(key), .. }) => (texts.text(key), true),
+        Some(Ghost::Roundabout { radius_m, spec, validity, .. }) => {
+            // Diamètre extérieur et longueur de l'anneau.
+            let details = texts.format(
+                "tool-roundabout-details",
+                &[
+                    ("diameter", Arg::from(((radius_m + spec.reach_m().to_f32()) * 2.0).round())),
+                    ("ring", Arg::from((radius_m * std::f32::consts::TAU).round())),
+                    ("lanes", Arg::from(u32::from(spec.forward_lanes))),
+                ],
+            );
+            match validity {
+                Ok(()) => (format!("{details}\n{hint}"), false),
+                Err(key) => (format!("{details}\n{}", texts.text(key)), true),
+            }
+        }
         Some(Ghost::Junction { now, next, validity, .. }) => {
             let crossings = |on: bool| texts.text(if on { "tool-junction-crossings-on" } else { "tool-junction-crossings-off" });
             let details = texts.format(
@@ -5820,7 +5900,7 @@ struct TestPanels {
 }
 
 fn tool_test_panels(step: usize) -> TestPanels {
-    if interchange_test() || streets_test() {
+    if interchange_test() || streets_test() || roundabouts_test() {
         return TestPanels::default();
     }
     match step {
@@ -5844,6 +5924,41 @@ use crate::scene::INTERCHANGE_TEST_X;
 #[must_use]
 pub fn streets_test() -> bool {
     std::env::var_os("CITYMAYOR_TOOLTEST").is_some_and(|v| v == "rues")
+}
+
+/// Test des ronds-points (`CITYMAYOR_TOOLTEST=ronds-points`) ?
+#[must_use]
+pub fn roundabouts_test() -> bool {
+    std::env::var_os("CITYMAYOR_TOOLTEST").is_some_and(|v| v == "ronds-points")
+}
+
+/// Ronds-points posés à l'outil sur les carrefours de la carte (clic à
+/// quelques mètres : le centre s'y accroche), un par îlot ; un à la taille
+/// libre ; un refus ; puis chacun de près et l'ensemble.
+fn roundabouts_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
+    use sim_core::RoundaboutIsland as I;
+    let c = crate::scene::ROUNDABOUTS_TEST;
+    let off = |k: usize| [c[k][0] + 5.0, c[k][1] - 6.0];
+    let tool = |radius: Option<i32>, lanes, island| Tool::Roundabout { radius_m: radius, lanes, island };
+    let edge = [c[3][0], c[3][1] + 26.0];
+    vec![
+        ("o01-fantome", tool(Some(20), 1, I::Lawn), vec![(false, false, off(0))]),
+        ("o02-pelouse", tool(Some(20), 1, I::Lawn), vec![(true, true, off(0))]),
+        ("o03-fleurs", tool(Some(14), 1, I::Flowers), vec![(true, true, off(1))]),
+        ("o04-arbres-biais", tool(Some(28), 2, I::Trees), vec![(true, true, off(2))]),
+        ("o05-libre-fantome", tool(None, 2, I::Fountain), vec![(true, true, off(3)), (false, false, edge)]),
+        ("o06-fontaine", tool(None, 2, I::Fountain), vec![(true, true, edge)]),
+        ("o07-monument-3-voies", tool(Some(20), 3, I::Monument), vec![(true, true, off(4))]),
+        ("o08-franchissable", tool(Some(10), 1, I::Mountable), vec![(true, true, off(5))]),
+        ("o09-refus", tool(Some(28), 2, I::Lawn), vec![(false, false, [c[5][0] + 30.0, c[5][1] + 4.0])]),
+        ("o10-pelouse", Tool::Select, vec![]),
+        ("o11-fleurs", Tool::Select, vec![]),
+        ("o12-arbres-biais", Tool::Select, vec![]),
+        ("o13-fontaine", Tool::Select, vec![]),
+        ("o14-monument-3-voies", Tool::Select, vec![]),
+        ("o15-franchissable", Tool::Select, vec![]),
+        ("o16-ensemble", Tool::Select, vec![]),
+    ]
 }
 
 /// Une vue rapprochée de chaque type de rue, puis l'ensemble.
@@ -5899,6 +6014,9 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
     if streets_test() {
         return streets_test_steps();
     }
+    if roundabouts_test() {
+        return roundabouts_test_steps();
+    }
     let road = Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight };
     let curve = Tool::Road { spec: RoadSpec::BOULEVARD, mode: RoadMode::Curved };
     let brush = |kind| Tool::Terrain { kind, radius_m: BRUSH_RADII_M[1], strength: 2 };
@@ -5922,7 +6040,11 @@ fn tool_test_steps() -> Vec<(&'static str, Tool, Vec<Gesture>)> {
         ),
         ("4b-zonage", zoning(None), vec![(true, true, p(-70.0, 40.0)), (true, true, p(-90.0, 14.0)), (false, false, p(0.0, 170.0))]),
         ("4c-zonage-pinceau", zoning(Some(12)), vec![(true, false, p(-60.0, 90.0)), (false, false, p(0.0, 110.0)), (false, false, p(60.0, 80.0))]),
-        ("5-rond-point-fantome", Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[1] }, vec![(false, false, p(0.0, -70.0))]),
+        (
+            "5-rond-point-fantome",
+            Tool::Roundabout { radius_m: Some(ROUNDABOUT_RADII_M[1]), lanes: 2, island: sim_core::RoundaboutIsland::Fountain },
+            vec![(false, false, p(0.0, -70.0))],
+        ),
         ("6-demolition-fantome", Tool::Bulldoze, vec![(false, false, p(0.0, 1.0))]),
         ("7-budget", Tool::Select, vec![]),
         ("8-vue-valeur-fonciere", Tool::Select, vec![]),
@@ -6016,7 +6138,28 @@ fn tool_test(
     };
     if test.elapsed == 0.0 {
         for mut camera in &mut orbit {
-            if streets_test() {
+            if roundabouts_test() {
+                // Ronds-points : celui qu'on pose, de trois quarts ; puis
+                // chacun de près ; puis l'ensemble.
+                let c = crate::scene::ROUNDABOUTS_TEST;
+                let n = name.get(1..3).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
+                let k = match n {
+                    1 | 2 => 0,
+                    3 => 1,
+                    4 => 2,
+                    5 | 6 => 3,
+                    7 => 4,
+                    8 | 9 => 5,
+                    10..=15 => n - 10,
+                    _ => 6,
+                };
+                if let Some([x, z]) = c.get(k) {
+                    let near = n >= 10;
+                    camera.look_at(Vec3::new(*x, 0.0, *z), 0.55, if near { 0.62 } else { 0.85 }, if near { 62.0 } else { 120.0 });
+                } else {
+                    camera.look_at(Vec3::new(620.0, 0.0, 480.0), 0.35, 0.95, 720.0);
+                }
+            } else if streets_test() {
                 // Types de rues : chacune de trois quarts, de près ; puis les
                 // carrefours avec l'avenue.
                 let i = name.get(1..3).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
@@ -6088,6 +6231,7 @@ fn tool_test(
             Tool::Paint { .. } => Some(Category::Paint),
             Tool::Zone { .. } => Some(Category::Zoning),
             Tool::Interchange { .. } => Some(Category::Roads),
+            Tool::Roundabout { .. } => Some(Category::Roundabout),
             Tool::Road { .. } if name.split('-').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 25) => Some(Category::Roads),
             Tool::Service(kind) => {
                 tools.service_group = kind.group();

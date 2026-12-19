@@ -594,7 +594,7 @@ fn highways_do_not_serve_lots() {
 fn roundabouts_are_closed_one_way_rings_that_streets_can_join() {
     let mut world = World::new(instant_roads(), 23, Terrain::flat(32, 32));
     let center = Point::new(tile_center_m(16), tile_center_m(16));
-    world.queue(Command::BuildRoundabout { center, radius_m: Fixed::from_int(18), spec: RoadSpec::ONE_WAY });
+    world.queue(Command::BuildRoundabout { center, radius_m: Fixed::from_int(18), spec: RoadSpec::ONE_WAY, island: sim_core::RoundaboutIsland::Lawn });
     // Une rue qui arrive au nœud est de l'anneau (18 m à l'est du centre).
     world.queue(Command::BuildRoad {
         from: Point::new(center.x + Fixed::from_int(18), center.y),

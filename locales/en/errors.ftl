@@ -11,6 +11,7 @@ error-road-too-short = This road is too short.
 error-road-same-type = This road is already of that type.
 error-road-not-replaceable = This road can't change type (highways and roundabouts keep theirs).
 error-road-no-junction = There is no adjustable junction here.
+error-road-roundabout-blocked = No room for this roundabout: another roundabout, a highway or two roads meeting the ring too close together.
 error-land-not-owned = This land does not belong to your city.
 error-land-owned = Your city already owns this land.
 error-land-not-adjacent = Buy land next to your city first.

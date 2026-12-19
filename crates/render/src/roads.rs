@@ -1914,10 +1914,7 @@ pub(crate) fn road_network_cached(world: &World, strips: &[RoadStrip], cache: Op
         let c = [roundabout.center.x.to_f32(), strip.points[0][1], roundabout.center.y.to_f32()];
         let r = roundabout.radius_m.to_f32() - Profile::of(roundabout.spec).half_width();
         if r > 1.0 {
-            disc(&mut mesh, c, r, CURB_M, Layer::Lawn, [0.85, 1.0, 0.85]);
-            island_bed(&mut mesh, c, r);
-            disc(&mut mesh, c, r - 0.05, 0.0, Layer::Asphalt, WHITE);
-            ring_wall(&mut mesh, c, r, CURB_M);
+            draw_island(&mut mesh, c, r, roundabout.island, roundabout.center.x.to_f32() * 0.37 + roundabout.center.y.to_f32() * 0.11);
             skirt_disc(world, &mut mesh, c, r);
         }
     }
@@ -3080,6 +3077,167 @@ fn island_bed(mesh: &mut UrbanMesh, center: [f32; 3], radius: f32) {
             mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Layer::Lawn, tint, [mid.cos(), 0.0, mid.sin()]);
         }
         disc(mesh, center, rr, CURB_M + 0.03 + h, Layer::Lawn, tint);
+    }
+}
+
+/// Îlot central d'un rond-point (règles 42 : aménagement au choix).
+/// `seed` varie la pose des plantes d'un rond-point à l'autre.
+fn draw_island(mesh: &mut UrbanMesh, c: [f32; 3], r: f32, island: sim_core::RoundaboutIsland, seed: f32) {
+    use sim_core::RoundaboutIsland as I;
+    let kit = crate::kit::Kit::get();
+    disc(mesh, c, r - 0.05, 0.0, Layer::Asphalt, WHITE);
+    if island == I::Mountable {
+        // Dôme pavé franchissable, bordure basse, couronne peinte.
+        let low = 0.08;
+        disc(mesh, c, r, low, Layer::Concrete, [0.78, 0.76, 0.72]);
+        ring_wall(mesh, c, r, low);
+        annulus(mesh, c, r * 0.72, r * 0.72 + 0.3, low + 0.01, Layer::Marking, WHITE);
+        drum(mesh, c, r * 0.55, low, low + 0.07, Layer::Concrete, [0.72, 0.7, 0.66]);
+        return;
+    }
+    disc(mesh, c, r, CURB_M, Layer::Lawn, [0.85, 1.0, 0.85]);
+    ring_wall(mesh, c, r, CURB_M);
+    let top = c[1] + CURB_M + 0.03;
+    let on = |rr: f32, a: f32| [c[0] + rr * a.cos(), top, c[2] + rr * a.sin()];
+    match island {
+        I::Lawn => island_bed(mesh, c, r),
+        I::Flowers => {
+            // Couronnes fleuries de couleurs alternées, bordées de pierre,
+            // séparées de pelouse ; massifs et arbuste au centre.
+            const BLOOMS: [[f32; 3]; 5] = [[0.9, 0.24, 0.28], [0.98, 0.8, 0.22], [0.66, 0.4, 0.82], [0.98, 0.96, 0.9], [0.98, 0.52, 0.22]];
+            let first = (seed.abs() * 10.0) as usize;
+            let rim = [c[0], c[1] + CURB_M, c[2]];
+            let mut rr = r - 0.7;
+            let mut k = 0usize;
+            while rr > 2.4 {
+                let w = (rr * 0.28).clamp(1.0, 2.2);
+                annulus(mesh, c, rr - w, rr, CURB_M + 0.16, Layer::Lawn, BLOOMS[(first + k) % BLOOMS.len()]);
+                ring_wall(mesh, rim, rr, 0.16);
+                ring_wall(mesh, rim, rr - w, 0.16);
+                rr -= w + (rr * 0.12).clamp(0.6, 1.4);
+                k += 1;
+            }
+            drum(mesh, c, rr.max(1.0), CURB_M, CURB_M + 0.2, Layer::Lawn, BLOOMS[(first + k) % BLOOMS.len()]);
+            place_part(mesh, kit.part("sol.arbuste_21"), [c[0], top + 0.17, c[2]], seed);
+        }
+        I::Trees => {
+            // Bosquet : une couronne d'arbres, un arbre au centre.
+            place_part(mesh, kit.part("sol.arbre_rue_0"), [c[0], top, c[2]], seed);
+            let mut rr = r * 0.58;
+            let mut k = 0usize;
+            while rr > 4.0 {
+                let n = ((std::f32::consts::TAU * rr) / 7.0).floor().max(3.0) as usize;
+                for i in 0..n {
+                    let a = i as f32 / n as f32 * std::f32::consts::TAU + seed * 1.3 + k as f32;
+                    place_part(mesh, kit.part(&format!("sol.arbre_rue_{}", (i + k + 1) % 3)), on(rr, a), a * 2.1);
+                }
+                rr -= 6.5;
+                k += 1;
+            }
+            // Arbustes au pied, près de la bordure.
+            if r > 5.0 {
+                let n = ((std::f32::consts::TAU * (r - 1.2)) / 4.5).floor() as usize;
+                for i in 0..n {
+                    let a = (i as f32 + 0.5) / n as f32 * std::f32::consts::TAU + seed;
+                    place_part(mesh, kit.part(["sol.arbuste_00", "sol.arbuste_11", "sol.arbuste_02"][i % 3]), on(r - 1.2, a), a);
+                }
+            }
+        }
+        I::Fountain => {
+            // Allée de gravier, bassin de pierre, vasque et jet d'eau.
+            let basin = (r * 0.55).clamp(1.6, 7.0);
+            annulus(mesh, c, basin, (basin + 1.4).min(r - 0.4), CURB_M + 0.02, Layer::Gravel, [0.92, 0.86, 0.76]);
+            let rim = [c[0], c[1] + CURB_M, c[2]];
+            ring_wall(mesh, rim, basin, 0.55);
+            ring_wall(mesh, rim, basin - 0.35, 0.55);
+            annulus(mesh, c, basin - 0.35, basin, CURB_M + 0.55, Layer::Stone, [0.86, 0.83, 0.78]);
+            disc(mesh, c, basin - 0.35, CURB_M + 0.4, Layer::Plaster, [0.32, 0.52, 0.66]);
+            let base = c[1] + CURB_M + 0.4;
+            let column = (basin * 0.12).clamp(0.25, 0.6);
+            crate::urban::tube(mesh, [c[0], base, c[2]], [c[0], base + 1.1, c[2]], column, Layer::Stone, [0.86, 0.83, 0.78]);
+            let bowl = (basin * 0.38).clamp(0.7, 2.4);
+            drum(mesh, [c[0], c[1], c[2]], bowl, CURB_M + 1.5, CURB_M + 1.7, Layer::Stone, [0.86, 0.83, 0.78]);
+            disc(mesh, c, bowl - 0.15, CURB_M + 1.71, Layer::Plaster, [0.4, 0.6, 0.74]);
+            // Jet et retombée.
+            crate::urban::tube(mesh, [c[0], base + 1.3, c[2]], [c[0], base + 1.3 + basin * 0.6 + 1.0, c[2]], 0.09, Layer::Plaster, [0.82, 0.92, 1.0]);
+            drum(mesh, c, bowl * 0.45, CURB_M + 1.72, CURB_M + 1.95, Layer::Plaster, [0.75, 0.88, 0.98]);
+            if r - basin > 3.0 {
+                let n = ((std::f32::consts::TAU * (r - 1.0)) / 2.2).floor() as usize;
+                for i in 0..n {
+                    let a = (i as f32 + 0.5) / n as f32 * std::f32::consts::TAU + seed;
+                    place_part(mesh, kit.part(&format!("sol.massif_{}", i % 3)), on(r - 1.0, a), a + std::f32::consts::FRAC_PI_2);
+                }
+            }
+        }
+        I::Monument => {
+            // Parterre de gravier, socle à gradins, obélisque.
+            let yard = (r * 0.5).clamp(1.8, 6.0);
+            disc(mesh, c, yard, CURB_M + 0.025, Layer::Gravel, [0.9, 0.86, 0.78]);
+            let s = (yard * 0.45).clamp(1.0, 2.2);
+            prism(mesh, c, s, s, CURB_M, CURB_M + 0.5, Layer::Stone, [0.82, 0.79, 0.74]);
+            prism(mesh, c, s * 0.72, s * 0.72, CURB_M + 0.5, CURB_M + 1.6, Layer::Stone, [0.86, 0.83, 0.78]);
+            let h = (s * 5.0).clamp(4.0, 10.0);
+            prism(mesh, c, s * 0.42, s * 0.22, CURB_M + 1.6, CURB_M + 1.6 + h, Layer::Stone, [0.9, 0.87, 0.82]);
+            if r - yard > 2.5 {
+                let n = ((std::f32::consts::TAU * (yard + 0.9)) / 2.0).floor() as usize;
+                for i in 0..n {
+                    let a = i as f32 / n as f32 * std::f32::consts::TAU + seed;
+                    place_part(mesh, kit.part("sol.buis"), on(yard + 0.9, a), a);
+                }
+            }
+        }
+        I::Mountable => {}
+    }
+}
+
+/// Couronne plate entre les rayons `r0` et `r1`, à `dy` au-dessus du centre.
+fn annulus(mesh: &mut UrbanMesh, c: [f32; 3], r0: f32, r1: f32, dy: f32, layer: Layer, tint: [f32; 3]) {
+    if r1 <= r0 {
+        return;
+    }
+    let n = 40;
+    for k in 0..n {
+        let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+        let at = |a: f32, rr: f32| [c[0] + rr * a.cos(), c[1] + dy, c[2] + rr * a.sin()];
+        let quad = [at(a0, r1), at(a1, r1), at(a1, r0), at(a0, r0)];
+        mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], layer, tint, UP);
+    }
+}
+
+/// Cylindre plein de rayon `r`, de `y0` à `y1` au-dessus du centre.
+fn drum(mesh: &mut UrbanMesh, c: [f32; 3], r: f32, y0: f32, y1: f32, layer: Layer, tint: [f32; 3]) {
+    let n = 24;
+    for k in 0..n {
+        let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+        let p = |a: f32, y: f32| [c[0] + r * a.cos(), c[1] + y, c[2] + r * a.sin()];
+        let mid = (a0 + a1) * 0.5;
+        mesh.surface(&[p(a0, y0), p(a1, y0), p(a1, y1), p(a0, y1)], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], layer, tint, [mid.cos(), 0.0, mid.sin()]);
+    }
+    disc(mesh, c, r, y1, layer, tint);
+}
+
+/// Prisme carré qui s'amincit (demi-côté `h0` en bas, `h1` en haut), de
+/// `y0` à `y1` au-dessus du centre ; pointe en pyramide s'il s'amincit.
+#[allow(clippy::too_many_arguments)]
+fn prism(mesh: &mut UrbanMesh, c: [f32; 3], h0: f32, h1: f32, y0: f32, y1: f32, layer: Layer, tint: [f32; 3]) {
+    let corner = |h: f32, k: usize, y: f32| {
+        let (sx, sz) = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)][k % 4];
+        [c[0] + sx * h, c[1] + y, c[2] + sz * h]
+    };
+    let normals = [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]];
+    for (k, normal) in normals.iter().enumerate() {
+        let quad = [corner(h0, k, y0), corner(h0, k + 1, y0), corner(h1, k + 1, y1), corner(h1, k, y1)];
+        mesh.surface(&quad, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], layer, tint, *normal);
+    }
+    if h1 < h0 * 0.8 {
+        let apex = [c[0], c[1] + y1 + h1 * 1.4, c[2]];
+        for (k, normal) in normals.iter().enumerate() {
+            let tri = [corner(h1, k, y1), corner(h1, k + 1, y1), apex];
+            mesh.surface(&tri, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], layer, tint, *normal);
+        }
+    } else {
+        let top: Vec<[f32; 3]> = (0..4).map(|k| corner(h1, k, y1)).collect();
+        mesh.surface(&top, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], layer, tint, UP);
     }
 }
 

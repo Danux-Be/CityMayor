@@ -125,7 +125,12 @@ pub fn demo_city_with_rules(rules: u32) -> World {
 
     // --- rond-point sur le boulevard, puis le boulevard qui serpente.
     let ring = Point::new(m_of(cx), m_of(cy));
-    world.queue(Command::BuildRoundabout { center: ring, radius_m: Fixed::from_int(DEMO_ROUNDABOUT_RADIUS_M), spec: RoadSpec::ONE_WAY });
+    world.queue(Command::BuildRoundabout {
+        center: ring,
+        radius_m: Fixed::from_int(DEMO_ROUNDABOUT_RADIUS_M),
+        spec: RoadSpec::ONE_WAY,
+        island: sim_core::RoundaboutIsland::Lawn,
+    });
     plan.ring = Some(([tile_m(cx), tile_m(cy)], DEMO_ROUNDABOUT_RADIUS_M as f32));
     let boulevard_west = plan.road(&mut world, &[[14.0, 55.0], [32.0, 61.0], [52.0, 56.0], [cx - r_tiles, cy]], RoadSpec::BOULEVARD);
     // Le boulevard franchit le fleuve (pont) vers le quartier de la rive est.
@@ -1238,6 +1243,44 @@ pub fn interchange_test() -> World {
     let at = |x: f64, y: f64| sim_core::interchange::point((x, y));
     world.queue(Command::BuildRoad { from: at(20.0, axis + d), to: at(end, axis + d), spec: RoadSpec::HIGHWAY_ONE_WAY });
     world.queue(Command::BuildRoad { from: at(end, axis - d), to: at(20.0, axis - d), spec: RoadSpec::HIGHWAY_ONE_WAY });
+    world
+}
+
+/// Carrefours de la carte « ronds-points » (`CITYMAYOR_TOOLTEST=ronds-points`) :
+/// trois rues nord-sud (la troisième en biais) croisent une rue et une
+/// avenue est-ouest.
+pub const ROUNDABOUTS_TEST: [[f32; 2]; 6] = [[300.0, 300.0], [600.0, 300.0], [857.0, 300.0], [300.0, 650.0], [600.0, 650.0], [909.0, 650.0]];
+
+/// Carte « ronds-points » : un quadrillage de carrefours, des logements,
+/// des commerces et des bureaux (de la circulation), rien d'autre.
+#[must_use]
+pub fn roundabouts_test() -> World {
+    let budget = sim_core::BudgetParams { start_funds_cents: 1_000_000_000, ..Default::default() };
+    let config = SimConfig {
+        road_construction: false,
+        building_construction: false,
+        road_prices: false,
+        budget,
+        power_required: false,
+        water_required: false,
+        pollution: false,
+        ..SimConfig::default()
+    };
+    let mut world = World::new(config, 9, Terrain::at_altitude(150, 120, 500));
+    let at = |x: f32, z: f32| Point::new(Fixed::from_int(x as i32), Fixed::from_int(z as i32));
+    world.queue(Command::BuildRoad { from: at(100.0, 300.0), to: at(1_100.0, 300.0), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::BuildRoad { from: at(100.0, 650.0), to: at(1_100.0, 650.0), spec: RoadSpec::AVENUE });
+    world.queue(Command::BuildRoad { from: at(300.0, 120.0), to: at(300.0, 860.0), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::BuildRoad { from: at(600.0, 120.0), to: at(600.0, 860.0), spec: RoadSpec::TWO_WAY });
+    world.queue(Command::BuildRoad { from: at(830.0, 120.0), to: at(940.0, 860.0), spec: RoadSpec::TWO_WAY });
+    for (rect, zone) in [
+        (Rect::new(42, 30, 68, 35), ZoneType::Residential),
+        (Rect::new(82, 41, 104, 46), ZoneType::Residential),
+        (Rect::new(42, 76, 68, 79), ZoneType::Commercial),
+        (Rect::new(82, 84, 104, 88), ZoneType::Industrial),
+    ] {
+        world.queue(Command::ZoneRect { rect, zone });
+    }
     world
 }
 

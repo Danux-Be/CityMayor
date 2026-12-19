@@ -493,6 +493,103 @@ pub struct Roundabout {
     /// Nœuds de l'anneau, dans le sens de circulation.
     pub nodes: Vec<NodeId>,
     pub spec: RoadSpec,
+    /// Aménagement de l'îlot central (dessin seulement).
+    pub island: RoundaboutIsland,
+}
+
+/// Écart minimal entre deux branches d'un rond-point, et entre deux
+/// ronds-points (m), règles 42.
+pub const ROUNDABOUT_ARM_GAP_M: i32 = 6;
+
+/// Pseudo-angle d'un vecteur unitaire, croissant avec l'angle
+/// trigonométrique sur [0, 4) (« angle losange ») : sert à ordonner sans
+/// trigonométrie.
+fn pseudo_angle((x, y): (Fixed, Fixed)) -> Fixed {
+    let one = Fixed::ONE;
+    let s = x.abs() + y.abs();
+    if s.is_zero() {
+        return Fixed::ZERO;
+    }
+    if y >= Fixed::ZERO {
+        if x >= Fixed::ZERO { y.div(s) } else { one + (-x).div(s) }
+    } else if x < Fixed::ZERO {
+        Fixed::from_int(2) + (-y).div(s)
+    } else {
+        Fixed::from_int(3) + x.div(s)
+    }
+}
+
+/// Rayon d'anneau le plus petit et le plus grand admis (m), règles 42.
+pub const ROUNDABOUT_MIN_RADIUS_M: i32 = 8;
+pub const ROUNDABOUT_MAX_RADIUS_M: i32 = 48;
+
+/// Aménagement de l'îlot central d'un rond-point (règles 42) : un choix de
+/// dessin, sans effet sur la circulation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RoundaboutIsland {
+    /// Pelouse bordée d'un massif (l'îlot d'avant les règles 42).
+    #[default]
+    Lawn,
+    /// Massifs de fleurs en couronnes.
+    Flowers,
+    /// Bosquet d'arbres.
+    Trees,
+    /// Bassin et jet d'eau.
+    Fountain,
+    /// Statue sur socle, au milieu d'un parterre.
+    Monument,
+    /// Îlot franchissable : dôme pavé peint, sans bordure haute (petits
+    /// ronds-points, les camions roulent dessus).
+    Mountable,
+}
+
+impl RoundaboutIsland {
+    pub const ALL: [Self; 6] = [Self::Lawn, Self::Flowers, Self::Trees, Self::Fountain, Self::Monument, Self::Mountable];
+
+    /// Code du journal.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Lawn => 0,
+            Self::Flowers => 1,
+            Self::Trees => 2,
+            Self::Fountain => 3,
+            Self::Monument => 4,
+            Self::Mountable => 5,
+        }
+    }
+
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|i| i.code() == code)
+    }
+
+    /// Clé du nom affiché (fichiers de langue).
+    #[must_use]
+    pub const fn message_key(self) -> &'static str {
+        match self {
+            Self::Lawn => "roundabout-island-lawn",
+            Self::Flowers => "roundabout-island-flowers",
+            Self::Trees => "roundabout-island-trees",
+            Self::Fountain => "roundabout-island-fountain",
+            Self::Monument => "roundabout-island-monument",
+            Self::Mountable => "roundabout-island-mountable",
+        }
+    }
+}
+
+/// Spécification de l'anneau : `lanes` voies à sens unique (1 à 3), rue à
+/// 40 km/h, avec le profil en travers voulu.
+#[must_use]
+pub const fn roundabout_spec(lanes: u8, features: RoadFeatures) -> RoadSpec {
+    let lanes = if lanes < 1 {
+        1
+    } else if lanes > 3 {
+        3
+    } else {
+        lanes
+    };
+    RoadSpec { forward_lanes: lanes, backward_lanes: 0, speed_kph: 40, class: RoadClass::Street, features }
 }
 
 /// Arête orientée d'adjacence CSR.
@@ -553,6 +650,10 @@ pub enum RoadError {
     NoJunction,
     /// Pas assez d'argent pour la pose (règles 36).
     InsufficientFunds,
+    /// Rond-point impossible ici (règles 42) : un autre rond-point, une
+    /// voie rapide au sol, ou deux routes qui arrivent trop près l'une de
+    /// l'autre sur l'anneau.
+    RoundaboutBlocked,
 }
 
 impl RoadError {
@@ -571,12 +672,13 @@ impl RoadError {
             RoadError::NotReplaceable => "error-road-not-replaceable",
             RoadError::NoJunction => "error-road-no-junction",
             RoadError::InsufficientFunds => "error-insufficient-funds",
+            RoadError::RoundaboutBlocked => "error-road-roundabout-blocked",
         }
     }
 
     /// Toutes les variantes (valeurs d'exemple pour les identifiants) : sert
     /// aux tests de complétude des fichiers de langue.
-    pub const ALL: [RoadError; 11] = [
+    pub const ALL: [RoadError; 12] = [
         RoadError::UnknownNode(NodeId::new(0)),
         RoadError::UnknownSegment(SegmentId::new(0)),
         RoadError::SelfLoop,
@@ -588,6 +690,7 @@ impl RoadError {
         RoadError::NotReplaceable,
         RoadError::NoJunction,
         RoadError::InsufficientFunds,
+        RoadError::RoundaboutBlocked,
     ];
 }
 
@@ -605,6 +708,7 @@ impl core::fmt::Display for RoadError {
             RoadError::NotReplaceable => write!(f, "cette route ne peut pas changer de type"),
             RoadError::NoJunction => write!(f, "pas de carrefour réglable ici"),
             RoadError::InsufficientFunds => write!(f, "pas assez d’argent pour cette route"),
+            RoadError::RoundaboutBlocked => write!(f, "pas de place pour ce rond-point"),
         }
     }
 }
@@ -1418,7 +1522,191 @@ impl RoadNetwork {
             let curve = BezierCubic::from_handles(pa, tangent(i), pb, tangent(j));
             segments.push(self.connect_curve(a, b, spec, curve)?);
         }
-        self.roundabouts.push(Roundabout { center, radius_m, nodes, spec });
+        self.roundabouts.push(Roundabout { center, radius_m, nodes, spec, island: RoundaboutIsland::Lawn });
+        Ok(segments)
+    }
+
+    /// Pose un rond-point raccordé au réseau (règles 42).
+    ///
+    /// Chaque route au sol qui croise le cercle de l'axe y est coupée : sa
+    /// partie intérieure disparaît (avec le carrefour qu'elle remplace) et
+    /// son bout extérieur devient un nœud de l'anneau. Des nœuds de
+    /// remplissage aux multiples de 45° complètent l'anneau loin des
+    /// branches, pour qu'aucun arc ne dépasse 90° ; chaque arc est une
+    /// cubique de poignée `4/3·tan(Δθ/4)·r` (calcul entier, racines
+    /// carrées de [`Fixed`]). Les ponts et les tunnels passent par-dessus
+    /// ou par-dessous sans être touchés.
+    ///
+    /// Renvoie les segments de l'anneau.
+    ///
+    /// # Errors
+    /// Spécification invalide, rayon hors bornes, autre rond-point trop
+    /// proche, voie rapide au sol dans le cercle, deux branches à moins de
+    /// [`ROUNDABOUT_ARM_GAP_M`] l'une de l'autre.
+    pub fn place_roundabout(&mut self, center: Point, radius_m: Fixed, spec: RoadSpec, island: RoundaboutIsland) -> Result<Vec<SegmentId>, RoadError> {
+        // Un refus ne laisse aucune route coupée.
+        let mark = self.mark();
+        let placed = self.lay_roundabout(center, radius_m, spec, island);
+        if placed.is_err() {
+            if let Some(change) = self.changes_since(&mark) {
+                self.restore(&change);
+            }
+            self.ensure_topology();
+        }
+        placed
+    }
+
+    fn lay_roundabout(&mut self, center: Point, radius_m: Fixed, spec: RoadSpec, island: RoundaboutIsland) -> Result<Vec<SegmentId>, RoadError> {
+        spec.validate()?;
+        if radius_m < Fixed::from_int(ROUNDABOUT_MIN_RADIUS_M) || radius_m > Fixed::from_int(ROUNDABOUT_MAX_RADIUS_M) {
+            return Err(RoadError::DegenerateLength);
+        }
+        let gap = Fixed::from_int(ROUNDABOUT_ARM_GAP_M);
+        if self.roundabouts.iter().any(|r| r.center.distance(center) < r.radius_m + radius_m + gap) {
+            return Err(RoadError::RoundaboutBlocked);
+        }
+        // Routes touchées : paramètres où elles croisent le cercle, ou
+        // entièrement dedans.
+        let inside = |p: Point| p.distance_squared(center) < radius_m.mul(radius_m);
+        let mut touched: Vec<(SegmentId, Vec<Fixed>)> = Vec::new();
+        let mut samples = Vec::new();
+        let reach = radius_m + Fixed::from_int(2);
+        for (id, seg) in self.segments() {
+            let (x0, y0, x1, y1) = seg.curve.control_bounds();
+            if x0 > center.x + reach || x1 < center.x - reach || y0 > center.y + reach || y1 < center.y - reach {
+                continue;
+            }
+            let steps = seg.curve.suggested_steps().max(32);
+            seg.curve.sample_into(steps, &mut samples);
+            let ins: Vec<bool> = samples.iter().map(|p| inside(*p)).collect();
+            if !ins.iter().any(|b| *b) {
+                continue;
+            }
+            if !self.at_grade(seg) {
+                continue; // pont ou tunnel : il passe
+            }
+            if seg.spec.class == RoadClass::Highway {
+                return Err(RoadError::RoundaboutBlocked);
+            }
+            let at = |k: usize| Fixed::from_raw(((k as i64) << 16) / i64::from(steps));
+            let mut cuts = Vec::new();
+            for k in 0..samples.len() - 1 {
+                if ins[k] != ins[k + 1] {
+                    // Dichotomie sur la courbe, entre les deux échantillons.
+                    let (mut lo, mut hi) = (at(k), at(k + 1));
+                    for _ in 0..24 {
+                        let mid = Fixed::from_raw((lo.raw() + hi.raw()) / 2);
+                        if inside(seg.curve.eval(mid)) == ins[k] {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    cuts.push(Fixed::from_raw((lo.raw() + hi.raw()) / 2));
+                }
+            }
+            touched.push((id, cuts));
+        }
+        // Coupe : chaque route garde ses morceaux extérieurs ; leurs bouts
+        // sur le cercle sont les branches.
+        let mut arms: Vec<NodeId> = Vec::new();
+        for (id, cuts) in touched {
+            // Coupes de la fin vers le début : le morceau de gauche garde
+            // son paramétrage, ramené à `t / t_coupe`.
+            let mut pieces: Vec<SegmentId> = Vec::new();
+            let mut current = id;
+            let mut scale = Fixed::ONE;
+            for t in cuts.iter().rev() {
+                let local = t.div(scale);
+                let length = self.segment(current).map_or(Fixed::ZERO, |s| s.length_m);
+                let node = if local.mul(length) < Fixed::ONE || (Fixed::ONE - local).mul(length) < Fixed::ONE {
+                    // Coupe au ras d'un bout : ce bout est la branche.
+                    let s = self.segment(current).copied().ok_or(RoadError::UnknownSegment(current))?;
+                    if local < Fixed::from_ratio(1, 2) { s.a } else { s.b }
+                } else {
+                    let s = self.segment(current).copied().ok_or(RoadError::UnknownSegment(current))?;
+                    let node = self.split_segment(current, local)?;
+                    let right = self.find_segment(node, s.b).ok_or(RoadError::UnknownSegment(current))?;
+                    pieces.push(right);
+                    current = self.find_segment(s.a, node).ok_or(RoadError::UnknownSegment(current))?;
+                    scale = *t;
+                    node
+                };
+                if !arms.contains(&node) {
+                    arms.push(node);
+                }
+            }
+            pieces.push(current);
+            for piece in pieces {
+                let Some(p) = self.segment(piece).copied() else { continue };
+                if inside(p.curve.eval(Fixed::from_ratio(1, 2))) {
+                    self.disconnect(piece)?;
+                }
+            }
+        }
+        // Une branche qui n'a plus de route (morceau extérieur trop court)
+        // ne compte pas.
+        arms.retain(|n| self.segments().any(|(_, s)| s.a == *n || s.b == *n));
+        // Directions unitaires depuis le centre.
+        let unit = |p: Point| {
+            let (dx, dy) = (p.x - center.x, p.y - center.y);
+            let l = p.distance(center);
+            if l.is_zero() { (Fixed::ONE, Fixed::ZERO) } else { (dx.div(l), dy.div(l)) }
+        };
+        let positions: Vec<Point> = arms.iter().filter_map(|n| self.node(*n).map(|n| n.pos)).collect();
+        for (i, p) in positions.iter().enumerate() {
+            if positions[i + 1..].iter().any(|q| q.distance(*p) < gap) {
+                return Err(RoadError::RoundaboutBlocked);
+            }
+        }
+        let half_sqrt2 = Fixed::from_raw(46_341);
+        let fillers: [(Fixed, Fixed); 8] = [
+            (Fixed::ONE, Fixed::ZERO),
+            (half_sqrt2, -half_sqrt2),
+            (Fixed::ZERO, -Fixed::ONE),
+            (-half_sqrt2, -half_sqrt2),
+            (-Fixed::ONE, Fixed::ZERO),
+            (-half_sqrt2, half_sqrt2),
+            (Fixed::ZERO, Fixed::ONE),
+            (half_sqrt2, half_sqrt2),
+        ];
+        // cos 25° : un remplissage plus proche d'une branche est inutile.
+        let close = Fixed::from_raw(59_396);
+        let mut ring: Vec<NodeId> = arms.clone();
+        for (ux, uy) in fillers {
+            let crowded = positions.iter().any(|p| {
+                let (vx, vy) = unit(*p);
+                ux.mul(vx) + uy.mul(vy) > close
+            });
+            if !crowded {
+                ring.push(self.add_node(Point::new(center.x + ux.mul(radius_m), center.y + uy.mul(radius_m))));
+            }
+        }
+        // Sens de circulation : angle décroissant (anti-horaire vu du ciel).
+        // L'est (angle 0) compté comme un tour complet : l'anneau commence
+        // à l'est, comme avant les règles 42.
+        let angle_of = |n: &NodeId| {
+            let a = self.node(*n).map_or(Fixed::ZERO, |n| pseudo_angle(unit(n.pos)));
+            if a.is_zero() { Fixed::from_int(4) } else { a }
+        };
+        ring.sort_by_key(|n| (core::cmp::Reverse(angle_of(n).raw()), n.raw()));
+        // Arcs.
+        let four_thirds = Fixed::from_ratio(4, 3);
+        let half = Fixed::from_ratio(1, 2);
+        let mut segments = Vec::with_capacity(ring.len());
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            let (pa, pb) = (self.nodes[a.index()].pos, self.nodes[b.index()].pos);
+            let (ua, ub) = (unit(pa), unit(pb));
+            let cos = (ua.0.mul(ub.0) + ua.1.mul(ub.1)).clamp(-Fixed::ONE, Fixed::ONE);
+            let cos_half = ((Fixed::ONE + cos).mul(half)).sqrt();
+            let sin_half = ((Fixed::ONE - cos).mul(half)).sqrt();
+            let handle = four_thirds.mul(sin_half.div(Fixed::ONE + cos_half)).mul(radius_m);
+            let tangent = |u: (Fixed, Fixed)| Point::new(u.1.mul(handle), (-u.0).mul(handle));
+            let curve = BezierCubic::from_handles(pa, tangent(ua), pb, tangent(ub));
+            segments.push(self.connect_curve(a, b, spec, curve)?);
+        }
+        self.roundabouts.push(Roundabout { center, radius_m, nodes: ring, spec, island });
         Ok(segments)
     }
 

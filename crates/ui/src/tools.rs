@@ -27,8 +27,8 @@
 
 use sim_core::{
     BrushKind, Command, Dam, DamError, Fixed, JunctionMode, JunctionSetting, LandError, LineError, MAX_ZONE_CORNERS, PaintChange, PaintStroke, Point,
-    PowerLine, RailPlan, Rect, RoadClass, RoadPiece, RoadSegment, RoadSpec, SegmentId, ServiceKind, ServicePlan, ServiceRefusal, Surface, TerraformError,
-    TerrainPlan, TerrainStroke, TransitError, World, ZoneChange, ZoneError, ZoneShape, ZoneType,
+    PowerLine, RailPlan, Rect, RoadClass, RoadFeatures, RoadPiece, RoadSegment, RoadSpec, RoundaboutIsland, SegmentId, ServiceKind, ServicePlan,
+    ServiceRefusal, Surface, TerraformError, TerrainPlan, TerrainStroke, TransitError, World, ZoneChange, ZoneError, ZoneShape, ZoneType,
     interchange::InterchangeKind,
     rail::{RailError, TrackLevel},
     transit::StopPlace,
@@ -61,8 +61,11 @@ pub const REPEAT_RADIUS_M: f32 = 2.0;
 pub const KERB_SNAP_M: f32 = 3.0;
 /// Longueur minimale d'un tronçon (m).
 pub const MIN_ROAD_M: f32 = 8.0;
-/// Rayons proposés pour les ronds-points (m), petit/moyen/grand.
-pub const ROUNDABOUT_RADII_M: [i32; 3] = [14, 20, 28];
+/// Rayons proposés pour les ronds-points (m), du mini au très grand ;
+/// `None` dans l'outil : rayon libre, au second clic.
+pub const ROUNDABOUT_RADII_M: [i32; 5] = [10, 14, 20, 28, 40];
+/// Un clic à moins de cette distance d'un carrefour y centre le rond-point (m).
+pub const ROUNDABOUT_SNAP_M: f32 = 16.0;
 
 /// Outil actif.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +76,12 @@ pub enum Tool {
         spec: RoadSpec,
         mode: RoadMode,
     },
+    /// Rond-point : rayon de l'axe (`None` : libre, centre puis bord),
+    /// voies de l'anneau, îlot (règles 42).
     Roundabout {
-        radius_m: i32,
+        radius_m: Option<i32>,
+        lanes: u8,
+        island: RoundaboutIsland,
     },
     /// Échangeur sur une autoroute (règles 30) : un clic sur une section
     /// droite.
@@ -172,6 +179,13 @@ impl Tool {
             },
             Tool::Road { mode: RoadMode::Parallel, .. } => "tool-hint-parallel",
             Tool::Road { mode: RoadMode::Replace, .. } => "tool-hint-replace",
+            Tool::Roundabout { radius_m: None, .. } => {
+                if step == 0 {
+                    "tool-hint-roundabout-center"
+                } else {
+                    "tool-hint-roundabout-size"
+                }
+            }
             Tool::Roundabout { .. } => "tool-hint-roundabout",
             Tool::Interchange { .. } => "tool-hint-interchange",
             Tool::Junction { .. } => "tool-hint-junction",
@@ -278,6 +292,7 @@ pub enum Ghost {
         center: [f32; 2],
         radius_m: f32,
         spec: RoadSpec,
+        island: RoundaboutIsland,
         validity: Result<(), &'static str>,
     },
     /// Échangeur : routes à poser (avenue puis bretelles), longueur totale.
@@ -668,10 +683,19 @@ impl ToolController {
                     _ => Ghost::None,
                 }
             }
-            Tool::Roundabout { radius_m } => {
-                let spec = RoadSpec::ONE_WAY;
-                let r = radius_m as f32;
-                Ghost::Roundabout { center: cursor, radius_m: r, spec, validity: area_validity(world, cursor, r + 6.0) }
+            Tool::Roundabout { radius_m, lanes, island } => {
+                let spec =
+                    if world.rules() >= sim_core::ROUNDABOUT_RULES { sim_core::road::roundabout_spec(lanes, RoadFeatures::NONE) } else { RoadSpec::ONE_WAY };
+                let smallest = roundabout_min_radius(spec);
+                let (center, r) = match (radius_m, self.points.first()) {
+                    (None, Some(c)) => {
+                        let d = ((cursor[0] - c[0]).powi(2) + (cursor[1] - c[1]).powi(2)).sqrt();
+                        (*c, d.round().clamp(smallest, sim_core::road::ROUNDABOUT_MAX_RADIUS_M as f32))
+                    }
+                    (Some(r), _) => (roundabout_center(world, cursor), (r as f32).max(smallest)),
+                    (None, None) => (roundabout_center(world, cursor), (ROUNDABOUT_RADII_M[2] as f32).max(smallest)),
+                };
+                Ghost::Roundabout { center, radius_m: r, spec, island, validity: roundabout_validity(world, center, r, spec, island) }
             }
             Tool::Interchange { kind } => interchange_ghost(world, kind, cursor),
             Tool::Junction { edit } => junction_ghost(world, edit, cursor),
@@ -816,11 +840,11 @@ impl ToolController {
                 let extensions = world.extensions_in_the_way(&road_points(*from, *to, *from_handle, *to_handle), spec.reach_m());
                 Some(RoadConflict { extensions, command: road_command(*from, *to, *from_handle, *to_handle, *spec, *elevation) })
             }
-            Ghost::Roundabout { center, radius_m, spec, validity: Err(EXTENSION_IN_THE_WAY) } => {
+            Ghost::Roundabout { center, radius_m, spec, island, validity: Err(EXTENSION_IN_THE_WAY) } => {
                 let extensions = world.extensions_in_the_way(&[point(*center)], Fixed::from_int(*radius_m as i32 + 6));
                 Some(RoadConflict {
                     extensions,
-                    command: Command::BuildRoundabout { center: point(*center), radius_m: Fixed::from_int(*radius_m as i32), spec: *spec },
+                    command: Command::BuildRoundabout { center: point(*center), radius_m: Fixed::from_int(*radius_m as i32), spec: *spec, island: *island },
                 })
             }
             _ => None,
@@ -969,11 +993,15 @@ impl ToolController {
                     }
                 }
             }
-            Tool::Roundabout { radius_m } => {
-                if let Ghost::Roundabout { validity: Ok(()), spec, .. } = ghost {
-                    commands.push(Command::BuildRoundabout { center: point(cursor), radius_m: Fixed::from_int(radius_m), spec });
+            Tool::Roundabout { radius_m, .. } => match ghost {
+                // Rayon libre : le premier clic fixe le centre.
+                Ghost::Roundabout { center, .. } if radius_m.is_none() && self.points.is_empty() => self.points.push(center),
+                Ghost::Roundabout { center, radius_m: r, spec, island, validity: Ok(()) } => {
+                    commands.push(Command::BuildRoundabout { center: point(center), radius_m: Fixed::from_int(r.round() as i32), spec, island });
+                    self.points.clear();
                 }
-            }
+                _ => {}
+            },
             Tool::Interchange { .. } => {
                 if let Ghost::Interchange { pieces, validity: Ok(()), .. } = ghost {
                     commands.push(Command::BuildRoads { pieces });
@@ -1841,6 +1869,45 @@ fn under_water(world: &World, p: [f32; 2]) -> bool {
 }
 
 /// Emprise circulaire constructible : dans la carte, hors de l'eau.
+/// Rayon d'axe le plus petit pour un anneau : la demi-largeur de sa
+/// chaussée plus un îlot de 3 m (8 m au moins).
+#[must_use]
+pub fn roundabout_min_radius(spec: RoadSpec) -> f32 {
+    (spec.reach_m().to_f32() + 3.0).ceil().max(sim_core::road::ROUNDABOUT_MIN_RADIUS_M as f32)
+}
+
+/// Centre d'un rond-point visé : le carrefour proche (à
+/// [`ROUNDABOUT_SNAP_M`]), sinon le point de route sous le curseur.
+#[must_use]
+pub fn roundabout_center(world: &World, cursor: [f32; 2]) -> [f32; 2] {
+    let p = point(cursor);
+    if world.rules() < sim_core::ROUNDABOUT_RULES {
+        return cursor;
+    }
+    let roads = world.roads();
+    if let Some(node) = roads.junction_near(p, Fixed::from_int(ROUNDABOUT_SNAP_M as i32)).and_then(|n| roads.node(n)) {
+        return [node.pos.x.to_f32(), node.pos.y.to_f32()];
+    }
+    if let Some((seg, t, _)) = roads.nearest_on_road(p, Fixed::from_int(6)) {
+        if let Some(s) = roads.segment(seg) {
+            let q = s.curve.eval(t);
+            return [q.x.to_f32(), q.y.to_f32()];
+        }
+    }
+    cursor
+}
+
+/// Le rond-point peut-il se poser ? Terrain d'abord, puis (règles 42) le
+/// raccordement essayé sur une copie du réseau.
+fn roundabout_validity(world: &World, center: [f32; 2], radius: f32, spec: RoadSpec, island: RoundaboutIsland) -> Result<(), &'static str> {
+    area_validity(world, center, radius + 6.0)?;
+    if world.rules() >= sim_core::ROUNDABOUT_RULES {
+        let mut roads = world.roads().clone();
+        roads.place_roundabout(point(center), Fixed::from_int(radius.round() as i32), spec, island).map_err(|e| e.message_key())?;
+    }
+    Ok(())
+}
+
 fn area_validity(world: &World, center: [f32; 2], radius: f32) -> Result<(), &'static str> {
     let probes = (0..16).map(|k| {
         let a = k as f32 / 16.0 * std::f32::consts::TAU;
@@ -2466,10 +2533,40 @@ mod tests {
     }
 
     #[test]
+    fn a_roundabout_centres_on_a_junction_and_takes_a_free_size() {
+        let mut w = world();
+        w.queue(Command::BuildRoad { from: point([40.0, 200.0]), to: point([360.0, 200.0]), spec: RoadSpec::TWO_WAY });
+        w.queue(Command::BuildRoad { from: point([200.0, 40.0]), to: point([200.0, 360.0]), spec: RoadSpec::TWO_WAY });
+        w.tick();
+        let mut tool = ToolController::default();
+        // Taille proposée : un clic à 9 m du carrefour s'y centre.
+        tool.set_tool(Tool::Roundabout { radius_m: Some(14), lanes: 1, island: RoundaboutIsland::Trees });
+        let Ghost::Roundabout { center, validity, .. } = tool.ghost(&w, Some([206.0, 207.0])) else { panic!("fantôme") };
+        assert_eq!(center, [200.0, 200.0]);
+        assert_eq!(validity, Ok(()));
+        // Taille libre : centre, puis bord (rayon arrondi au mètre).
+        tool.set_tool(Tool::Roundabout { radius_m: None, lanes: 2, island: RoundaboutIsland::Fountain });
+        assert!(tool.release(&w, Some([203.0, 196.0])).is_empty());
+        assert_eq!(tool.step(), 1);
+        let Ghost::Roundabout { center, radius_m, .. } = tool.ghost(&w, Some([200.0, 223.4])) else { panic!("fantôme") };
+        assert_eq!((center, radius_m), ([200.0, 200.0], 23.0));
+        let commands = tool.release(&w, Some([200.0, 223.4]));
+        let [Command::BuildRoundabout { radius_m, spec, island, .. }] = commands.as_slice() else { panic!("{commands:?}") };
+        assert_eq!((*radius_m, spec.forward_lanes, *island), (Fixed::from_int(23), 2, RoundaboutIsland::Fountain));
+        // Libre, bord trop près du centre pour trois voies : le rayon
+        // remonte au minimum (îlot de 3 m).
+        tool.set_tool(Tool::Roundabout { radius_m: None, lanes: 3, island: RoundaboutIsland::Lawn });
+        tool.release(&w, Some([200.0, 200.0]));
+        let Ghost::Roundabout { radius_m, spec, .. } = tool.ghost(&w, Some([200.0, 202.0])) else { panic!("fantôme") };
+        assert_eq!(radius_m, roundabout_min_radius(spec));
+        assert!(radius_m - spec.reach_m().to_f32() >= 3.0, "{radius_m}");
+    }
+
+    #[test]
     fn cancel_unwinds_the_gesture_then_the_tool() {
         let w = world();
         let mut tool = ToolController::default();
-        tool.set_tool(Tool::Roundabout { radius_m: ROUNDABOUT_RADII_M[1] });
+        tool.set_tool(Tool::Roundabout { radius_m: Some(ROUNDABOUT_RADII_M[1]), lanes: 2, island: RoundaboutIsland::Lawn });
         assert!(matches!(tool.ghost(&w, Some([200.0, 200.0])), Ghost::Roundabout { validity: Ok(()), .. }));
         assert_eq!(tool.release(&w, Some([200.0, 200.0])).len(), 1);
         tool.set_tool(Tool::Road { spec: RoadSpec::TWO_WAY, mode: RoadMode::Straight });

@@ -73,9 +73,22 @@ tool-replace = Replace
 tool-raise = Raise
 tool-lower = Lower
 tool-road-height = Height { $meters } m
-tool-roundabout-small = Small
-tool-roundabout-medium = Medium
-tool-roundabout-large = Large
+tool-roundabout-size = Ø { $meters } m
+tool-roundabout-free = Free size
+tool-roundabout-lanes = { $count ->
+    [one] 1 lane
+   *[other] { $count } lanes
+}
+tool-roundabout-details = Ø { $diameter } m · ring { $ring } m · { $lanes ->
+    [one] 1 lane
+   *[other] { $lanes } lanes
+}
+roundabout-island-lawn = Lawn
+roundabout-island-flowers = Flower beds
+roundabout-island-trees = Trees
+roundabout-island-fountain = Fountain
+roundabout-island-monument = Monument
+roundabout-island-mountable = Mountable
 tool-road-details = { $name } · { $length } m
 tool-road-angle = { $angle }°
 tool-snap-angle = Snap angles
@@ -99,7 +112,9 @@ tool-grid-details = { $streets } streets · { $length } m
 tool-error-grid-too-large = Too many streets: widen the spacing or draw a smaller grid.
 tool-error-too-steep = Too steep: lengthen the ramp between these two heights.
 tool-error-parallel-too-close = Too close to the road: widen the spacing.
-tool-hint-roundabout = Click to place the roundabout.
+tool-hint-roundabout = Click to place the roundabout: near a junction it centres on it and takes over the roads that cross it.
+tool-hint-roundabout-center = Click the centre of the roundabout (it snaps to a nearby junction).
+tool-hint-roundabout-size = Move to set the size, then click to build. Right-click to start again.
 tool-hint-interchange = Click on a straight stretch of motorway to place the interchange.
 tool-interchange-details = { $name } · { $length } m of road
 tool-error-interchange-rules = Interchanges need a newer save: start a new city.
