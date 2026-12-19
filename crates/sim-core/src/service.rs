@@ -924,7 +924,11 @@ mod tests {
             w.tick();
             let radius_m = Fixed::from_int(24);
             let center = Point::new(Fixed::from_int(200), back + radius_m + RoadSpec::TWO_WAY.reach_m() + gap);
-            assert_eq!(errors(&mut w, Command::BuildRoundabout { center, radius_m, spec: RoadSpec::TWO_WAY }), expected, "rond-point à {gap_dm} dm");
+            assert_eq!(
+                errors(&mut w, Command::BuildRoundabout { center, radius_m, spec: RoadSpec::TWO_WAY, island: crate::road::RoundaboutIsland::Lawn }),
+                expected,
+                "rond-point à {gap_dm} dm"
+            );
         }
     }
 

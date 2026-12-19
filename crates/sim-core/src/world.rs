@@ -727,7 +727,11 @@ pub struct World {
 /// 41. Hélicoptères : hélistation achetable (police, caserne) ; largages
 ///     sur les feux, évacuations sanitaires et affaires hors de portée de
 ///     la route, à vol d'oiseau.
-pub const RULES: u32 = 41;
+/// 42. Ronds-points raccordés : posé sur un carrefour ou sur une route, le
+///     rond-point coupe les routes qui croisent son anneau, retire leurs
+///     bouts intérieurs et s'y raccorde ; rayon libre (8 à 48 m), une à
+///     trois voies, îlot au choix.
+pub const RULES: u32 = 42;
 
 /// Premières règles où les routes s'annulent et se remplacent.
 pub const ROAD_UNDO_RULES: u32 = 28;
@@ -760,6 +764,9 @@ pub const EXTENSION_RULES: u32 = 40;
 
 /// Premières règles des hélicoptères des services.
 pub const HELICOPTER_RULES: u32 = 41;
+
+/// Premières règles des ronds-points raccordés au réseau.
+pub const ROUNDABOUT_RULES: u32 = 42;
 
 /// Premières règles où les routes se paient au mètre.
 pub const ROAD_PRICE_RULES: u32 = 36;
@@ -1727,8 +1734,8 @@ impl World {
                     let elevation = if self.rules >= ELEVATION_RULES { elevation } else { [Fixed::ZERO; 2] };
                     self.road_gesture(|w| w.build_road(from, to, from_handle, to_handle, spec, elevation));
                 }
-                Command::BuildRoundabout { center, radius_m, spec } => {
-                    self.road_gesture(|w| w.build_roundabout(center, radius_m, spec));
+                Command::BuildRoundabout { center, radius_m, spec, island } => {
+                    self.road_gesture(|w| w.build_roundabout(center, radius_m, spec, island));
                 }
                 Command::BuildRoadGrid { lines, spec } => self.road_gesture(|w| {
                     for (from, to) in lines {
@@ -4066,7 +4073,7 @@ impl World {
         }
     }
 
-    fn build_roundabout(&mut self, center: Point, radius_m: Fixed, spec: RoadSpec) {
+    fn build_roundabout(&mut self, center: Point, radius_m: Fixed, spec: RoadSpec, island: crate::road::RoundaboutIsland) {
         let spec = self.ruled_spec(spec);
         let reach = Point::new(radius_m, radius_m);
         let corners = [Point::new(center.x - reach.x, center.y - reach.y), Point::new(center.x + reach.x, center.y + reach.y)];
@@ -4083,8 +4090,16 @@ impl World {
             self.events.push(SimEvent::CommandRejected { error: CommandError::Service(ServiceError::UnderRoad) });
             return;
         }
-        match self.roads.add_roundabout(center, radius_m, spec) {
+        // Règles 42 : raccordé aux routes qu'il croise.
+        let placed = if self.rules >= ROUNDABOUT_RULES {
+            self.roads.place_roundabout(center, radius_m, spec, island)
+        } else {
+            self.roads.add_roundabout(center, radius_m, spec)
+        };
+        match placed {
             Ok(segments) => {
+                self.next_road_opening = self.roads.next_opening(self.tick);
+                self.transit.mark_dirty();
                 for segment in &segments {
                     self.schedule_road_works(*segment);
                 }
@@ -5999,7 +6014,12 @@ mod tests {
         assert_eq!(rejects(&mut town, school.clone()), [CommandError::Locked { milestone: 2 }]);
         let taxes = Command::SetTaxes { residential_percent: 12, business_percent: 12 };
         assert_eq!(rejects(&mut town, taxes.clone()), [CommandError::Locked { milestone: Feature::Taxes.milestone() }]);
-        let roundabout = Command::BuildRoundabout { center: tile_point(60, 40), radius_m: Fixed::from_int(20), spec: crate::road::RoadSpec::TWO_WAY };
+        let roundabout = Command::BuildRoundabout {
+            center: tile_point(60, 40),
+            radius_m: Fixed::from_int(20),
+            spec: crate::road::RoadSpec::TWO_WAY,
+            island: crate::road::RoundaboutIsland::Lawn,
+        };
         assert_eq!(rejects(&mut town, roundabout), [CommandError::Locked { milestone: Feature::Roundabouts.milestone() }]);
         let line = Command::BuildPowerLine { from: tile_point(5, 40), to: tile_point(40, 40) };
         assert_eq!(rejects(&mut town, line), [CommandError::Locked { milestone: Feature::PowerLines.milestone() }]);
@@ -7991,5 +8011,137 @@ mod tests {
         world.tick();
         assert_eq!(world.roads.live_segments(), 4, "au sol : un carrefour");
         assert!(world.roads.nodes().all(|(_, n)| n.elevation == Fixed::ZERO));
+    }
+}
+
+#[cfg(test)]
+mod roundabout_tests {
+    use super::*;
+    use crate::road::{RoadSpec, RoundaboutIsland, roundabout_spec};
+
+    fn m(v: i32) -> Fixed {
+        Fixed::from_int(v)
+    }
+
+    /// Route d'un point à l'autre (m).
+    type Line = ((i32, i32), (i32, i32));
+
+    fn crossroads(rules: u32, roads: &[Line]) -> World {
+        let mut w = World::new(SimConfig::default(), 1, Terrain::flat(64, 64));
+        w.set_rules(rules);
+        for ((x0, y0), (x1, y1)) in roads {
+            w.queue(Command::BuildRoad { from: Point::new(m(*x0), m(*y0)), to: Point::new(m(*x1), m(*y1)), spec: RoadSpec::TWO_WAY });
+        }
+        w.tick();
+        w
+    }
+
+    fn place(w: &mut World, at: (i32, i32), radius: i32, lanes: u8) -> Vec<SimEvent> {
+        let spec = roundabout_spec(lanes, crate::road::RoadFeatures::NONE);
+        w.queue(Command::BuildRoundabout { center: Point::new(m(at.0), m(at.1)), radius_m: m(radius), spec, island: RoundaboutIsland::Fountain });
+        let events = w.tick().events;
+        w.roads.ensure_topology();
+        events
+    }
+
+    /// Plus aucun bout de route dans l'îlot ; chaque branche est un nœud
+    /// de l'anneau qui a sa route, l'arc entrant et l'arc sortant.
+    fn check_connected(w: &World, arms: usize) {
+        let ring = &w.roads().roundabouts()[0];
+        let (c, r) = (ring.center, ring.radius_m);
+        let mut samples = Vec::new();
+        for (id, seg) in w.roads().segments() {
+            seg.curve.sample_into(24, &mut samples);
+            if w.roads().is_ring_segment(id) {
+                // L'anneau suit le cercle à 1 % près.
+                for p in &samples {
+                    let gap = (p.distance(c) - r).abs();
+                    assert!(gap < r.div(m(100)), "anneau à {} m du cercle", gap.to_f32());
+                }
+            } else {
+                for p in &samples[1..samples.len() - 1] {
+                    assert!(p.distance(c) > r - m(1), "route dans l'îlot en {:?}", (p.x.to_f32(), p.y.to_f32()));
+                }
+            }
+        }
+        let ends = |n: NodeId| w.roads().segments().filter(|(_, s)| s.a == n || s.b == n).count();
+        let with_road: Vec<_> = ring.nodes.iter().filter(|n| ends(**n) >= 3).collect();
+        assert_eq!(with_road.len(), arms, "branches raccordées");
+        assert_eq!(ring.island, RoundaboutIsland::Fountain);
+    }
+
+    #[test]
+    fn a_roundabout_on_a_crossroads_takes_its_four_arms() {
+        let mut w = crossroads(RULES, &[((100, 250), (400, 250)), ((250, 100), (250, 400))]);
+        let events = place(&mut w, (250, 250), 20, 2);
+        assert!(events.iter().any(|e| matches!(e, SimEvent::RoundaboutBuilt { .. })), "{events:?}");
+        check_connected(&w, 4);
+        // Les quatre branches aux points cardinaux, plus quatre remplissages.
+        assert_eq!(w.roads().roundabouts()[0].nodes.len(), 8);
+        // On passe d'une branche à l'autre en faisant le tour.
+        let arm = |x: i32, y: i32| {
+            w.roads()
+                .segments()
+                .find(|(id, s)| !w.roads().is_ring_segment(*id) && [s.a, s.b].iter().any(|n| w.roads().node(*n).unwrap().pos == Point::new(m(x), m(y))))
+                .unwrap()
+                .0
+        };
+        let west = arm(100, 250);
+        let north = arm(250, 100);
+        let to = w.roads().segment(north).unwrap().curve.eval(Fixed::from_ratio(1, 2));
+        let path = crate::traffic::route_between(w.roads(), west, (north, to), w.tick).expect("itinéraire par l'anneau");
+        assert!(path.iter().any(|(id, _)| w.roads().is_ring_segment(*id)));
+    }
+
+    #[test]
+    fn a_roundabout_fits_roads_at_any_angle_and_mid_road() {
+        // Une route de biais (≈ 31°) qui croise une droite, plus une rue qui
+        // finit dans le cercle.
+        let mut w = crossroads(RULES, &[((100, 250), (400, 250)), ((150, 190), (350, 310)), ((262, 120), (262, 255))]);
+        place(&mut w, (250, 250), 24, 1);
+        check_connected(&w, 5);
+        // Sur une route droite, loin des carrefours : deux branches.
+        let mut w = crossroads(RULES, &[((100, 250), (400, 250))]);
+        place(&mut w, (200, 250), 12, 1);
+        check_connected(&w, 2);
+    }
+
+    #[test]
+    fn roundabouts_refuse_crowded_arms_highways_and_overlaps() {
+        // Deux routes parallèles à 4 m : trop près sur l'anneau.
+        let mut w = crossroads(RULES, &[((100, 250), (400, 250)), ((100, 254), (400, 254))]);
+        let events = place(&mut w, (250, 252), 20, 2);
+        assert!(events.iter().any(|e| matches!(e, SimEvent::CommandRejected { error: CommandError::Road(RoadError::RoundaboutBlocked) })), "{events:?}");
+        assert!(w.roads().roundabouts().is_empty());
+        assert_eq!(w.roads().live_segments(), 2, "refus : routes intactes");
+        // Un second rond-point qui mord sur le premier.
+        let mut w = crossroads(RULES, &[((100, 250), (400, 250))]);
+        place(&mut w, (200, 250), 16, 1);
+        let events = place(&mut w, (230, 250), 16, 1);
+        assert!(events.iter().any(|e| matches!(e, SimEvent::CommandRejected { .. })), "{events:?}");
+        // Une voie rapide au sol.
+        let mut w = World::new(SimConfig::default(), 1, Terrain::flat(64, 64));
+        w.queue(Command::BuildRoad { from: Point::new(m(100), m(250)), to: Point::new(m(400), m(250)), spec: RoadSpec::HIGHWAY });
+        w.tick();
+        let events = place(&mut w, (250, 250), 20, 2);
+        assert!(events.iter().any(|e| matches!(e, SimEvent::CommandRejected { .. })), "{events:?}");
+    }
+
+    #[test]
+    fn undo_gives_the_crossroads_back_and_old_rules_lay_a_lone_ring() {
+        let mut w = crossroads(RULES, &[((100, 250), (400, 250)), ((250, 100), (250, 400))]);
+        let before: Vec<_> = w.roads().segments().map(|(_, s)| (s.a, s.b)).collect();
+        place(&mut w, (250, 250), 20, 3);
+        assert_eq!(w.roads().roundabouts()[0].spec.forward_lanes, 3);
+        w.queue(Command::Undo);
+        w.tick();
+        let after: Vec<_> = w.roads().segments().map(|(_, s)| (s.a, s.b)).collect();
+        assert_eq!(before, after);
+        assert!(w.roads().roundabouts().is_empty());
+        // Règles 41 : l'anneau seul, les routes traversent l'îlot.
+        let mut w = crossroads(ROUNDABOUT_RULES - 1, &[((100, 250), (400, 250)), ((250, 100), (250, 400))]);
+        place(&mut w, (250, 250), 20, 2);
+        assert_eq!(w.roads().live_segments(), 4 + 8);
+        assert_eq!(w.roads().roundabouts()[0].island, RoundaboutIsland::Lawn);
     }
 }

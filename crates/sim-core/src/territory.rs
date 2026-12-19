@@ -251,7 +251,12 @@ mod tests {
         // Extrémités dedans, ventre dehors.
         let bulge = Command::BuildCurve { from: at(1_900, 400), to: at(1_900, 900), from_handle: at(600, 0), to_handle: at(-600, 0), spec: RoadSpec::TWO_WAY };
         assert_eq!(errors(&mut w, bulge), [CommandError::NotOwned]);
-        let ring = Command::BuildRoundabout { center: at(2_040, 1_000), radius_m: Fixed::from_int(20), spec: RoadSpec::ONE_WAY };
+        let ring = Command::BuildRoundabout {
+            center: at(2_040, 1_000),
+            radius_m: Fixed::from_int(20),
+            spec: RoadSpec::ONE_WAY,
+            island: crate::road::RoundaboutIsland::Lawn,
+        };
         assert_eq!(errors(&mut w, ring), [CommandError::NotOwned]);
         assert_eq!(w.roads().live_segments(), roads);
 

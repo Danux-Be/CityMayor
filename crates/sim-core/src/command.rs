@@ -103,7 +103,8 @@ pub enum Command {
     /// Pose un rond-point de rayon `radius_m` (axe de l'anneau) centré sur
     /// `center`. Les rues qui y aboutissent se raccordent à ses 8 nœuds
     /// (aux points cardinaux et diagonaux) par l'accroche habituelle.
-    BuildRoundabout { center: Point, radius_m: Fixed, spec: RoadSpec },
+    /// Rond-point ; l'îlot ne compte qu'à partir des règles 42.
+    BuildRoundabout { center: Point, radius_m: Fixed, spec: RoadSpec, island: crate::road::RoundaboutIsland },
     /// Démolit un segment de route. Un arc de rond-point emporte tout
     /// l'anneau (un rond-point ouvert n'a pas de sens).
     BulldozeRoad { segment: SegmentId },

@@ -126,7 +126,7 @@ pub use resources::{Resource, ResourceParams, Resources};
 pub use rng::Pcg32;
 pub use road::{
     EdgeRef, EndInfo, EntryControl, JunctionMode, JunctionSetting, NodeChange, Point, RoadChange, RoadClass, RoadError, RoadFamily, RoadFeatures, RoadMark,
-    RoadNetwork, RoadSegment, RoadSpec, Roundabout, SegmentChange, Turn,
+    RoadNetwork, RoadSegment, RoadSpec, Roundabout, RoundaboutIsland, SegmentChange, Turn,
 };
 pub use service::{Obstacles, Plot, Service, ServiceError, ServiceGroup, ServiceKind, ServicePlan, ServiceRefusal};
 pub use spline::BezierCubic;
@@ -141,8 +141,8 @@ pub use waterworks::{Tap, WaterGrid};
 pub use world::{
     AIR_RULES, BRIDGE_RULES, DEVELOPMENT_RULES, EDUCATION_RULES, FERRY_RULES, FIRE_RULES, FREE_MERGE_RULES, FREIGHT_RULES, GARBAGE_RULES, HEALTH_RULES,
     HELICOPTER_RULES, HIGHWAY_RULES, INSTANT_ROADS_RULES, INTERCHANGE_RULES, JUNCTION_RULES, LEVEL_RULES, MAX_LEVEL, METRO_RULES, PARCEL_RULES, POLICE_RULES,
-    POLLUTION_RULES, POWER_RULES, PROFILE_EFFECT_RULES, PROFILE_RULES, PROGRESSION_RULES, RAIL_RULES, ROAD_PRICE_RULES, ROAD_UNDO_RULES, RULES, RailPlan,
-    SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TURN_RULES, TickReport, WATER_RULES, WEAR_RULES, World,
+    POLLUTION_RULES, POWER_RULES, PROFILE_EFFECT_RULES, PROFILE_RULES, PROGRESSION_RULES, RAIL_RULES, ROAD_PRICE_RULES, ROAD_UNDO_RULES, ROUNDABOUT_RULES,
+    RULES, RailPlan, SimConfig, SimEvent, TAXI_RULES, TRAM_RULES, TRANSIT_RULES, TRANSMISSION_RULES, TURN_RULES, TickReport, WATER_RULES, WEAR_RULES, World,
 };
 pub use worldgen::{MapType, RiverParams, SeaKind, SeaParams, WorldGen, WorldGenParams};
 pub use zone_shape::{MAX_ZONE_CORNERS, ZONE_BRUSH_RADII_M, ZONE_ROAD_GAP_M, ZoneChange, ZoneError, ZoneShape};

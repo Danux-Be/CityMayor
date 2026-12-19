@@ -190,8 +190,8 @@ pub fn encode(command: &Command) -> String {
             ]
             .concat(),
         ),
-        Command::BuildRoundabout { center, radius_m, spec } => {
-            join("roundabout", &[&point_fields(*center)[..], &[radius_m.raw()], &spec_fields(*spec)[..]].concat())
+        Command::BuildRoundabout { center, radius_m, spec, island } => {
+            join("roundabout", &[&point_fields(*center)[..], &[radius_m.raw()], &spec_fields(*spec)[..], &[i64::from(island.code())]].concat())
         }
         Command::BulldozeRoad { segment } => join("bulldoze-road", &[i64::from(segment.raw())]),
         Command::ReplaceRoad { segment, spec } => join("replace-road", &[&[i64::from(segment.raw())][..], &spec_fields(*spec)[..]].concat()),
@@ -353,8 +353,15 @@ pub fn decode(text: &str) -> Result<Command, String> {
             }
         }
         "roundabout" => {
-            need(7)?;
-            Command::BuildRoundabout { center: point(&f[0..2]), radius_m: Fixed::from_raw(f[2]), spec: spec(&f[3..7])? }
+            if f.len() != 8 {
+                need(7)?;
+            }
+            // L'îlot (8e champ) vient des règles 42 ; avant, une pelouse.
+            let island = match f.get(7) {
+                Some(code) => crate::road::RoundaboutIsland::from_code(u8_of(*code)?).ok_or_else(|| format!("îlot inconnu : {code}"))?,
+                None => crate::road::RoundaboutIsland::Lawn,
+            };
+            Command::BuildRoundabout { center: point(&f[0..2]), radius_m: Fixed::from_raw(f[2]), spec: spec(&f[3..7])?, island }
         }
         "bulldoze-road" => {
             need(1)?;
@@ -602,7 +609,12 @@ mod tests {
             Command::BulldozeRect { rect: Rect::new(0, 0, 3, 3) },
             Command::BuildRoad { from: p(123_456, -7), to: p(9, 10), spec: RoadSpec::AVENUE },
             Command::BuildCurve { from: p(1, 2), to: p(3, 4), from_handle: p(-5, 6), to_handle: p(7, -8), spec: RoadSpec::HIGHWAY_RAMP },
-            Command::BuildRoundabout { center: p(65_536 * 100, 65_536 * 200), radius_m: Fixed::from_int(20), spec: RoadSpec::ONE_WAY },
+            Command::BuildRoundabout {
+                center: p(65_536 * 100, 65_536 * 200),
+                radius_m: Fixed::from_int(20),
+                spec: RoadSpec::ONE_WAY,
+                island: crate::road::RoundaboutIsland::Fountain,
+            },
             Command::BulldozeRoad { segment: SegmentId::new(42) },
             Command::ReplaceRoad { segment: SegmentId::new(7), spec: RoadSpec::AVENUE },
             Command::BuildRoadAt {

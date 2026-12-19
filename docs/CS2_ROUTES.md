@@ -574,6 +574,53 @@ R6 se livre en deux parties :
   carte « rues » use la rue (rangée 2) et l'avenue (rangée 9) pour les
   captures `r03` et `r10`.
 
+## Ce que fait R7 : ronds-points raccordés et réglables (règles 42)
+
+- **Défaut corrigé.** Avant les règles 42, un rond-point posé sur un
+  carrefour ajoutait son anneau sans toucher aux routes : elles
+  traversaient l'îlot, sans branche sur l'anneau.
+- **Raccordement** (`RoadNetwork::place_roundabout`). Chaque route au sol
+  qui croise le cercle de l'axe y est coupée (dichotomie sur la courbe).
+  Ses bouts intérieurs disparaissent, avec le carrefour remplacé, et son
+  bout extérieur devient un nœud de l'anneau.
+  - Des nœuds de remplissage aux multiples de 45°, sauf à moins de 25°
+    d'une branche, gardent chaque arc sous 90°.
+  - Chaque arc est une cubique de poignée `4/3·tan(Δθ/4)·r`, calculée par
+    demi-angles et racines carrées en virgule fixe (déterministe).
+  - Les nœuds sont ordonnés par pseudo-angle, sans trigonométrie.
+  - Ponts et tunnels passent sans être touchés.
+  - Refus (`error-road-roundabout-blocked`) : un autre rond-point trop
+    proche, une voie rapide au sol, ou deux branches à moins de 6 m. Un
+    refus ne laisse aucune route coupée.
+- **Réglages.**
+  - Rayon de 8 à 48 m : cinq tailles proposées (Ø 20 à 80 m), ou taille
+    libre (clic au centre, puis au bord, rayon arrondi au mètre). Le
+    rayon ne descend pas sous la demi-largeur de la chaussée plus un îlot
+    de 3 m.
+  - Une à trois voies (`roundabout_spec`, rue à 40 km/h).
+  - Îlot (`RoundaboutIsland`, 8e champ du journal) : pelouse, massifs
+    fleuris, bosquet, fontaine, monument (obélisque), îlot franchissable
+    (dôme pavé peint, bordure basse).
+- **Outil.**
+  - Un clic à moins de 16 m d'un carrefour centre le rond-point dessus ;
+    près d'une route, sur son axe.
+  - Le fantôme est le rond-point posé sur une copie du réseau, tel qu'il
+    sera raccordé. Refusé, l'anneau seul s'affiche en rouge.
+  - La bulle donne le diamètre extérieur, la longueur de l'anneau et les
+    voies.
+- **Règles 41 et avant** : l'anneau seul, comme avant.
+- **Tests.**
+  - Module `roundabout_tests` du monde :
+    - carrefour en croix (quatre branches, l'anneau suit le cercle à 1 %,
+      un itinéraire passe par l'anneau) ;
+    - routes de biais et rue qui finit dans le cercle ;
+    - refus ;
+    - annulation ;
+    - règles 41.
+  - `a_roundabout_centres_on_a_junction_and_takes_a_free_size` (outil).
+  - Test d'outils `CITYMAYOR_TOOLTEST=ronds-points` : un rond-point par
+    îlot, posé sur une carte de carrefours, un refus, puis chacun de près.
+
 ## Points d'attention
 
 - **Déterminisme.** Accroches et guides sont dans l'interface. La

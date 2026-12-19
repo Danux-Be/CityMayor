@@ -263,6 +263,8 @@ pub fn run() {
             ("interchanges", 3_600)
         } else if crate::hud::streets_test() {
             ("streets", 3_600)
+        } else if crate::hud::roundabouts_test() {
+            ("roundabouts", 3_600)
         } else {
             ("block", 1_500)
         };
