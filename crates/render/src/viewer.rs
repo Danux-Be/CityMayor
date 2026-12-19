@@ -3581,11 +3581,29 @@ impl Tour {
         // Échangeurs d'autoroute (`CITYMAYOR_MOTORWAY`) : trois vues chacun.
         if std::env::var_os("CITYMAYOR_MOTORWAY").is_some() {
             let mut views = Vec::new();
+            // Musoirs : nœuds où trois rubans d'autoroute se rejoignent.
+            let gore_nodes: Vec<[f32; 3]> = {
+                let mut count: std::collections::BTreeMap<u32, (u32, [f32; 3])> = std::collections::BTreeMap::new();
+                for strip in scene::roads(world).iter().filter(|s| s.spec.class == sim_core::RoadClass::Highway) {
+                    for (node, q) in [(strip.nodes[0], strip.points[0]), (strip.nodes[1], *strip.points.last().unwrap_or(&strip.points[0]))] {
+                        let e = count.entry(node).or_insert((0, q));
+                        e.0 += 1;
+                    }
+                }
+                count.into_values().filter(|(n, _)| *n == 3).map(|(_, q)| q).collect()
+            };
             for (k, p) in scene::interchange_centers(world).into_iter().enumerate() {
                 let at = Vec3::new(p[0], nature::ground_altitude_m(world, p[0], p[1]), p[1]);
                 views.push((format!("echangeur-{k}-dessus"), at, 0.0, 1.45, 620.0));
                 views.push((format!("echangeur-{k}-biais"), at, 0.7, 0.55, 560.0));
                 views.push((format!("echangeur-{k}-rasant"), at, 2.3, 0.22, 230.0));
+                // De près : le passage inférieur, puis les raccords des bretelles.
+                views.push((format!("echangeur-{k}-passage"), at + Vec3::new(0.0, 0.0, 40.0), 0.25, 0.3, 70.0));
+                let mut gores: Vec<[f32; 3]> = gore_nodes.iter().copied().filter(|g| (g[0] - p[0]).hypot(g[2] - p[1]) < 320.0).collect();
+                gores.sort_by(|a, b| (a[0] - p[0]).hypot(a[2] - p[1]).total_cmp(&(b[0] - p[0]).hypot(b[2] - p[1])));
+                for (n, g) in gores.into_iter().take(3).enumerate() {
+                    views.push((format!("echangeur-{k}-raccord-{n}"), Vec3::from(g), 0.6, 0.55, 55.0));
+                }
             }
             views.push(("autoroute-vue".to_owned(), Vec3::new(w * 0.5, 0.0, h * 0.5), 0.0, 1.5, 6_000.0));
             return Self { active, step: 0, elapsed: 0.0, shot_taken: false, positioned: false, frames: 0, frame_time: 0.0, views, times: Vec::new() };

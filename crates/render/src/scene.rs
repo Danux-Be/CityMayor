@@ -1657,6 +1657,69 @@ pub fn buildings(world: &World) -> Vec<BuildingBlock> {
     blocks
 }
 
+/// Bretelle qui quitte (ou rejoint) une chaussée d'autoroute : là où elle
+/// court sous la chaussée (musoir), elle en prend la hauteur, puis s'en
+/// écarte en douceur sur [`FOLLOW_FADE_M`]. Sinon, sur un dévers, son
+/// remblai recouvre la chaussée voisine (plaques et talus en travers).
+fn follow_carriageway(
+    points: &mut [[f32; 3]],
+    segment: &sim_core::RoadSegment,
+    plans: &[(&sim_core::RoadSegment, Vec<[f32; 2]>)],
+    done: &[Option<RoadStrip>],
+    main: &dyn Fn(RoadSpec) -> bool,
+) {
+    let n = points.len();
+    if n < 2 {
+        return;
+    }
+    let mut along = vec![0.0f32; n];
+    for i in 1..n {
+        along[i] = along[i - 1] + (points[i][0] - points[i - 1][0]).hypot(points[i][2] - points[i - 1][2]);
+    }
+    let total = along[n - 1];
+    for (j, (other, _)) in plans.iter().enumerate() {
+        let Some(deck) = done[j].as_ref() else { continue };
+        if !main(other.spec) {
+            continue;
+        }
+        for (node, from_start) in [(segment.a, true), (segment.b, false)] {
+            if node != other.a && node != other.b {
+                continue;
+            }
+            // Hauteur de la chaussée au plus près de chaque point.
+            let nearest = |p: [f32; 3]| -> (f32, f32) {
+                let mut best = (f32::MAX, p[1]);
+                for w in deck.points.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+                    let l2 = (dx * dx + dz * dz).max(1e-6);
+                    let t = (((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / l2).clamp(0.0, 1.0);
+                    let d = (p[0] - a[0] - dx * t).hypot(p[2] - a[2] - dz * t);
+                    if d < best.0 {
+                        best = (d, a[1] + (b[1] - a[1]) * t);
+                    }
+                }
+                best
+            };
+            let from = |i: usize| if from_start { along[i] } else { total - along[i] };
+            let near: Vec<(f32, f32)> = points.iter().map(|p| nearest(*p)).collect();
+            // Fin du tronçon caché sous la chaussée.
+            let hidden = (0..n).filter(|&i| near[i].0 < deck.half_width_m).map(from).fold(0.0f32, f32::max).min(total * 0.5);
+            for (i, p) in points.iter_mut().enumerate() {
+                let d = from(i);
+                let w = if d <= hidden { 1.0 } else { (1.0 - (d - hidden) / FOLLOW_FADE_M).max(0.0) };
+                if w > 0.0 {
+                    let w = w * w * (3.0 - 2.0 * w);
+                    p[1] += (near[i].1 - p[1]) * w;
+                }
+            }
+        }
+    }
+}
+
+/// Raccord d'une bretelle à la hauteur de sa chaussée (m).
+const FOLLOW_FADE_M: f32 = 30.0;
+
 /// Rubans de chaussée, un par segment routier.
 #[must_use]
 pub fn roads(world: &World) -> Vec<RoadStrip> {
@@ -1670,15 +1733,43 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
         let flat: Vec<[f32; 2]> = polyline.iter().map(|p| [p.x.to_f32(), p.y.to_f32()]).collect();
         plans.push((segment, densify(&flat)));
     }
-    // Routes ordinaires d'abord, puis les autoroutes : elles passent
-    // au-dessus des routes qu'elles croisent sans carrefour.
+    // Autoroutes d'abord : elles passent au-dessus des routes qu'elles
+    // croisent sans carrefour, aussi haut que leur pente le permet ; ces
+    // routes descendent ensuite sous leur tablier (passage inférieur).
     let mut strips: Vec<RoadStrip> = Vec::with_capacity(plans.len());
     let mut order: Vec<usize> = (0..plans.len()).collect();
-    order.sort_by_key(|&k| plans[k].0.spec.class == sim_core::RoadClass::Highway);
+    // Ordre : chaussées d'autoroute, routes qui passent dessous (leurs
+    // bouts peuvent descendre), puis le reste (bretelles comprises, qui
+    // rejoignent ces bouts à leur niveau).
+    let main_highway = |spec: RoadSpec| spec.class == sim_core::RoadClass::Highway && spec.speed_kph >= 100;
+    let crosses_under: Vec<bool> = plans
+        .iter()
+        .map(|(segment, plan)| {
+            !main_highway(segment.spec)
+                && segment.spec.class != sim_core::RoadClass::Highway
+                && plans.iter().any(|(other, oplan)| {
+                    main_highway(other.spec)
+                        && ![segment.a, segment.b].iter().any(|n| *n == other.a || *n == other.b)
+                        && plan.windows(2).any(|w| oplan.windows(2).any(|v| cross(w[0], w[1], v[0], v[1]).is_some()))
+                })
+        })
+        .collect();
+    order.sort_by_key(|&k| {
+        if main_highway(plans[k].0.spec) {
+            0
+        } else if crosses_under[k] {
+            1
+        } else {
+            2
+        }
+    });
+    // Bouts abaissés des passages inférieurs (nœud → niveau de chaussée).
+    let mut lowered: HashMap<u32, f32> = HashMap::new();
+    let length = |p: &[[f32; 2]]| p.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt()).collect::<Vec<f32>>();
+    let span =
+        |p: &[[f32; 2]]| p.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]);
+    let plan_boxes: Vec<[f32; 4]> = plans.iter().map(|(_, p)| span(p)).collect();
     let mut done: Vec<Option<RoadStrip>> = vec![None; plans.len()];
-    // Emprise `[x0, z0, x1, z1]` des rubans déjà faits : une autoroute ne
-    // cherche ses croisements que dans les rubans qu'elle peut toucher.
-    let mut boxes: Vec<[f32; 4]> = vec![[f32::MAX, f32::MAX, f32::MIN, f32::MIN]; plans.len()];
     // Ronds-points plats : un niveau par anneau (moyenne du sol sous ses
     // nœuds), imposé à l'anneau et aux bouts des routes qui y entrent.
     let mut ring_level: HashMap<u32, f32> = HashMap::new();
@@ -1697,45 +1788,97 @@ pub fn roads(world: &World) -> Vec<RoadStrip> {
     for k in order {
         let (segment, plan) = &plans[k];
         let mut above = Vec::new();
-        if segment.spec.class == sim_core::RoadClass::Highway {
-            let mut s = 0.0;
-            for w in plan.windows(2) {
-                let len = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-                let reach = [w[0][0].min(w[1][0]), w[0][1].min(w[1][1]), w[0][0].max(w[1][0]), w[0][1].max(w[1][1])];
-                let touches = |b: &[f32; 4]| b[0] <= reach[2] && reach[0] <= b[2] && b[1] <= reach[3] && reach[1] <= b[3];
-                let near = done.iter().zip(&boxes).filter(|(_, b)| touches(b)).filter_map(|(o, _)| o.as_ref());
-                for other in near.filter(|o| o.spec.class != sim_core::RoadClass::Highway) {
-                    if other.nodes.contains(&segment.a.raw()) || other.nodes.contains(&segment.b.raw()) {
-                        continue;
-                    }
-                    for v in other.points.windows(2) {
-                        if let Some((t, u)) = cross(w[0], w[1], [v[0][0], v[0][2]], [v[1][0], v[1][2]]) {
-                            let y = v[0][1] + (v[1][1] - v[0][1]) * u;
-                            above.push((s + len * t, y + OVERPASS_CLEARANCE_M));
-                        }
+        // Croisements par-dessus (abscisse, demi-largeur de la route
+        // enjambée) : là, l'autoroute est un pont, si bas soit-il.
+        let mut spans: Vec<(f32, f32)> = Vec::new();
+        // Passage inférieur : plafonds sous les autoroutes déjà faites.
+        let mut below = Vec::new();
+        let highway = segment.spec.class == sim_core::RoadClass::Highway;
+        let b = plan_boxes[k];
+        let lens = length(plan);
+        for (j, (other, oplan)) in plans.iter().enumerate() {
+            let ob = plan_boxes[j];
+            if j == k || ob[0] > b[2] || b[0] > ob[2] || ob[1] > b[3] || b[1] > ob[3] {
+                continue;
+            }
+            let other_highway = other.spec.class == sim_core::RoadClass::Highway;
+            if highway == other_highway || [segment.a, segment.b].iter().any(|n| *n == other.a || *n == other.b) {
+                continue;
+            }
+            let olens = length(oplan);
+            let mut sa = 0.0;
+            for (w, la) in plan.windows(2).zip(&lens) {
+                for ((v, _), oi) in oplan.windows(2).zip(&olens).zip(0..) {
+                    let Some((t, u)) = cross(w[0], w[1], v[0], v[1]) else { continue };
+                    let at = sa + la * t;
+                    if highway {
+                        // Au-dessus d'une route au sol.
+                        let (x, z) = (w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t);
+                        above.push((at, altitude_at(world, x, z).max(0.0) + ROAD_LIFT_M + OVERPASS_CLEARANCE_M));
+                        spans.push((at, crate::roads::Profile::of(other.spec).half_width()));
+                    } else if let Some(deck) = done[j].as_ref() {
+                        // Sous le tablier tel qu'il est.
+                        let (p, q) = (deck.points[oi], deck.points[oi + 1]);
+                        below.push((at, p[1] + (q[1] - p[1]) * u - crate::profile::UNDERPASS_CLEARANCE_M));
                     }
                 }
-                s += len;
+                sa += la;
             }
         }
-        let ends = [ring_level.get(&segment.a.raw()).copied(), ring_level.get(&segment.b.raw()).copied()];
+        let ring = ring_level.contains_key(&segment.a.raw()) && ring_level.contains_key(&segment.b.raw());
+        let level = |n: sim_core::NodeId| ring_level.get(&n.raw()).or_else(|| lowered.get(&n.raw())).copied();
+        let mut ends = [level(segment.a), level(segment.b)];
+        if !below.is_empty() && !ring {
+            // Trop peu de longueur pour descendre sous le tablier depuis le
+            // sol : les bouts descendent aussi (les bretelles suivent).
+            let total: f32 = lens.iter().sum();
+            let ground = |p: [f32; 2]| altitude_at(world, p[0], p[1]).max(0.0) + ROAD_LIFT_M;
+            let (g0, g1) = (ground(plan[0]), ground(plan[plan.len() - 1]));
+            let grade = crate::profile::UNDERPASS_GRADE * 0.95;
+            let (mut need0, mut need1) = (g0, g1);
+            for (at, max_y) in &below {
+                need0 = need0.min(max_y + at * grade);
+                need1 = need1.min(max_y + (total - at) * grade);
+            }
+            for (end, need, g, node) in [(0, need0, g0, segment.a), (1, need1, g1, segment.b)] {
+                if need < g - 0.05 && ends[end].is_none() {
+                    ends[end] = Some(need);
+                    lowered.insert(node.raw(), need);
+                }
+            }
+        }
         let height = |n: sim_core::NodeId| world.roads().node(n).map_or(0.0, |n| n.elevation.to_f32());
-        let walled = height(segment.a) != 0.0 || height(segment.b) != 0.0;
-        let (points, structure) = if let (Some(ya), Some(yb)) = (ends[0], ends[1]) {
+        // Tranchée d'un passage inférieur : murs de soutènement.
+        let walled = height(segment.a) != 0.0 || height(segment.b) != 0.0 || !below.is_empty();
+        let (points, structure) = if let (true, Some(ya)) = (ring, ends[0]) {
             // Tronçon d'anneau : plat.
-            let _ = yb;
             (plan.iter().map(|p| [p[0], ya, p[1]]).collect(), vec![crate::profile::Structure::Ground; plan.len()])
         } else {
-            crate::profile::profile_pinned(world, plan, segment.spec, ROAD_LIFT_M, &above, ends, [height(segment.a), height(segment.b)])
+            crate::profile::profile_under(world, plan, segment.spec, ROAD_LIFT_M, &above, &below, ends, [height(segment.a), height(segment.b)])
         };
+        let mut points = points;
+        if highway && !main_highway(segment.spec) {
+            follow_carriageway(&mut points, segment, &plans, &done, &main_highway);
+        }
+        let mut structure = structure;
+        if !spans.is_empty() {
+            // Tablier au-dessus de la route enjambée, culées comprises.
+            let mut s = 0.0;
+            for i in 0..plan.len() {
+                if i > 0 {
+                    s += ((plan[i][0] - plan[i - 1][0]).powi(2) + (plan[i][1] - plan[i - 1][1]).powi(2)).sqrt();
+                }
+                if spans.iter().any(|(at, half)| (s - at).abs() <= half + 3.0) {
+                    structure[i] = crate::profile::Structure::Bridge;
+                }
+            }
+        }
         let ring_center = world
             .roads()
             .roundabouts()
             .iter()
             .find(|r| r.nodes.contains(&segment.a) && r.nodes.contains(&segment.b))
             .map(|r| [r.center.x.to_f32(), r.center.y.to_f32()]);
-        boxes[k] =
-            points.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p: &[f32; 3]| [b[0].min(p[0]), b[1].min(p[2]), b[2].max(p[0]), b[3].max(p[2])]);
         done[k] = Some(RoadStrip {
             points,
             half_width_m: crate::roads::Profile::of(segment.spec).half_width(),
@@ -2337,6 +2480,52 @@ mod balance_tests {
         assert!(fewer * 5 < many * 4, "{fewer} bâtiments contre {many}");
         for (a, b) in after.iter().zip(&before) {
             assert!((a - b).abs() * 20 <= *b, "plus de 5 % d'écart : {after:?} contre {before:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod underpass_tests {
+    use super::*;
+
+    /// Autoroute au-dessus de chaque avenue d'échangeur (tablier, tirant
+    /// d'air), et pas de marche entre deux rubans qui se touchent, même sur
+    /// la pente d'une grande carte.
+    #[test]
+    fn avenues_pass_under_the_highway_without_steps() {
+        for world in [interchanges_built(), large_map_world(sim_core::MapType::Valley, 3)] {
+            let mut world = world;
+            for _ in 0..4 {
+                world.tick();
+            }
+            let strips = roads(&world);
+            let mut at_node: HashMap<u32, f32> = HashMap::new();
+            for s in &strips {
+                for (node, p) in [(s.nodes[0], s.points[0]), (s.nodes[1], *s.points.last().expect("points"))] {
+                    if let Some(y) = at_node.insert(node, p[1]) {
+                        assert!((y - p[1]).abs() < 0.15, "marche de {:.2} m au nœud {node} ({:.0}, {:.0})", (y - p[1]).abs(), p[0], p[2]);
+                    }
+                }
+            }
+            let main = |s: &RoadStrip| s.spec.class == sim_core::RoadClass::Highway && s.spec.speed_kph >= 100;
+            let mut crossings = 0;
+            for h in strips.iter().filter(|s| main(s)) {
+                for a in strips.iter().filter(|s| s.spec.class != sim_core::RoadClass::Highway) {
+                    for (i, w) in h.points.windows(2).enumerate() {
+                        for v in a.points.windows(2) {
+                            let Some((t, u)) = crate::profile::cross([w[0][0], w[0][2]], [w[1][0], w[1][2]], [v[0][0], v[0][2]], [v[1][0], v[1][2]]) else {
+                                continue;
+                            };
+                            let top = w[0][1] + (w[1][1] - w[0][1]) * t;
+                            let low = v[0][1] + (v[1][1] - v[0][1]) * u;
+                            assert!(top - low > 5.0, "tirant d'air {:.2} m en ({:.0}, {:.0})", top - low, w[0][0], w[0][2]);
+                            assert_eq!(h.structure[i], crate::profile::Structure::Bridge, "tablier");
+                            crossings += 1;
+                        }
+                    }
+                }
+            }
+            assert!(crossings >= 6, "{crossings} croisements");
         }
     }
 }
