@@ -425,6 +425,8 @@ struct Piece {
     median: f32,
     /// Largeur du trottoir.
     walk: f32,
+    /// Voie rapide : 1 chaussée d'autoroute, 2 bretelle ; 0 sinon.
+    motorway: u8,
     /// Abscisses curvilignes des deux bouts du morceau, et longueur de la
     /// route : le terre-plein s'arrête avant les carrefours.
     s: [f32; 2],
@@ -463,13 +465,18 @@ impl RoadIndex {
             let profile = crate::roads::Profile::of(strip.spec);
             let reach = profile.reach();
             let serves = strip.spec.class.serves_lots();
+            let motorway = match strip.spec.class {
+                sim_core::RoadClass::Highway if strip.spec.speed_kph >= 100 => 1,
+                sim_core::RoadClass::Highway => 2,
+                _ => 0,
+            };
             let median = if profile.planted_median { profile.median * 0.5 } else { 0.0 };
             let length: f32 = strip.points.windows(2).map(|w| dist2([w[0][0], w[0][2]], [w[1][0], w[1][2]])).sum();
             let mut walked = 0.0;
             for pair in strip.points.windows(2) {
                 let (a, b) = ([pair[0][0], pair[0][2]], [pair[1][0], pair[1][2]]);
                 let step = dist2(a, b);
-                let piece = Piece { a, b, reach, serves, median, walk: profile.sidewalk, s: [walked, walked + step], length };
+                let piece = Piece { a, b, reach, serves, median, walk: profile.sidewalk, motorway, s: [walked, walked + step], length };
                 walked += step;
                 let id = index.pieces.len() as u32;
                 index.pieces.push(piece);
@@ -575,6 +582,34 @@ impl RoadIndex {
             }
         }
         best
+    }
+}
+
+impl RoadIndex {
+    /// Le point est-il dans l'emprise d'une voie rapide : à moins de
+    /// `carriageway` m d'une chaussée d'autoroute ou de `ramp` m d'une
+    /// bretelle (intérieur des boucles et des losanges compris) ?
+    #[must_use]
+    pub fn in_motorway_verge(&self, p: [f32; 2], carriageway: f32, ramp: f32) -> bool {
+        let radius = carriageway.max(ramp);
+        let (bx0, bx1) = (((p[0] - radius) / BUCKET_M).floor() as i32, ((p[0] + radius) / BUCKET_M).floor() as i32);
+        let (bz0, bz1) = (((p[1] - radius) / BUCKET_M).floor() as i32, ((p[1] + radius) / BUCKET_M).floor() as i32);
+        for bx in bx0..=bx1 {
+            for bz in bz0..=bz1 {
+                for &id in self.buckets.get(&(bx, bz)).map_or(&[][..], Vec::as_slice) {
+                    let piece = self.pieces[id as usize];
+                    let limit = match piece.motorway {
+                        1 => carriageway,
+                        2 => ramp,
+                        _ => continue,
+                    };
+                    if dist2(p, closest_on_segment(p, piece.a, piece.b)) - piece.reach < limit {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 }
 
@@ -1695,6 +1730,9 @@ fn house_plan(lot: &Lot, townhouse: bool, dice: &mut Dice) -> Footprint {
 
 /// Bande des arbres d'alignement : distance au bord du trottoir (m).
 const STREET_TREE_CLEARANCE: (f32, f32) = (0.6, 1.3);
+/// Abords sans arbre d'une chaussée d'autoroute et d'une bretelle (m) : la
+/// bretelle couvre l'intérieur d'une boucle de trèfle (rayon 45 m).
+const MOTORWAY_TREE_CLEARANCE_M: (f32, f32) = (20.0, 48.0);
 
 /// Recul minimal d'une maison derrière le trottoir : laisse la place aux
 /// arbres d'alignement.
@@ -1779,6 +1817,11 @@ pub fn tree_allowed(world: &World, roads: &RoadIndex, x: f32, z: f32, tile: Tile
     }
     let clearance = roads.clearance([x, z], 12.0);
     if clearance < STREET_TREE_CLEARANCE.0 {
+        return false;
+    }
+    // Abords et échangeurs d'autoroute fauchés : pas d'arbre à moins de
+    // 20 m d'une chaussée ni dans les boucles et losanges des bretelles.
+    if roads.in_motorway_verge([x, z], MOTORWAY_TREE_CLEARANCE_M.0, MOTORWAY_TREE_CLEARANCE_M.1) {
         return false;
     }
     if world.buildings().at(tile).is_none() {

@@ -1332,7 +1332,8 @@ fn road(world: &World, carve: Option<&RoadCarve>, mesh: &mut UrbanMesh, strip: &
                     if strip.walled {
                         retaining(world, mesh, &path, o, x, y, 0.0, side);
                     } else {
-                        skirt(world, carve, mesh, &path, o, x, y, 0.0, side, Layer::Gravel, [0.85, 0.85, 0.8]);
+                        // Talus d'autoroute engazonné (pas de terre nue).
+                        skirt(world, carve, mesh, &path, o, x, y, 0.0, side, Layer::Lawn, [0.62, 0.7, 0.45]);
                     }
                 }
             }
@@ -2260,7 +2261,11 @@ fn gore(arms: &[Arm]) -> Option<(usize, usize, usize, usize, f32)> {
         return None;
     }
     let dot = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
-    for ramp in 0..3 {
+    // La bretelle est le bras le plus étroit (une boucle de trèfle part
+    // presque dans l'axe : la chaussée passerait sinon pour la bretelle).
+    let mut candidates = [0usize, 1, 2];
+    candidates.sort_by(|&a, &b| arms[a].half.total_cmp(&arms[b].half).then(a.cmp(&b)));
+    for ramp in candidates {
         let (i, j) = ((ramp + 1) % 3, (ramp + 2) % 3);
         if dot(arms[i].dir, arms[j].dir) > -0.94 {
             continue;
@@ -3307,6 +3312,7 @@ mod tests {
         // Près du bout haut (≈ 3,5 m au-dessus du sol), à 3 m de l'axe : le
         // sol n'est pas remblayé, les murs tiennent la chaussée.
         let carve = crate::nature::RoadCarve::new(&strips);
+        let _ = super::road_network_cached(&world, &strips, None);
         let ground = carve.grade(190.0, 67.0, 5.0);
         assert!((ground - 5.0).abs() < 0.01, "sol naturel sous la rampe : {ground}");
         let mut plain = strips.clone();
@@ -3634,6 +3640,7 @@ mod tests {
         }
         let strips = scene::roads(&world);
         let carve = crate::nature::RoadCarve::new(&strips);
+        let _ = super::road_network_cached(&world, &strips, None);
         let mesh = road_mesh(&world, &strips);
         let (w, h) = crate::nature::play_size_m(&world);
         let mut bad = Vec::new();
@@ -3681,6 +3688,7 @@ mod tests {
         }
         let strips = scene::roads(&world);
         let carve = crate::nature::RoadCarve::new(&strips);
+        let _ = super::road_network_cached(&world, &strips, None);
         let RoadNetworkMesh { mesh, strips: merged, caps, .. } = road_network(&world, &strips);
         let banks = triangles(&mesh, Layer::Lawn);
         let (w, h) = crate::nature::play_size_m(&world);
@@ -3738,5 +3746,36 @@ mod tests {
         for layer in [Layer::Asphalt, Layer::Marking, Layer::Sidewalk, Layer::Lawn, Layer::Guardrail, Layer::Gravel, Layer::Signs, Layer::Signal] {
             assert!(used.contains(&layer.index()), "{layer:?} absent de la démo");
         }
+    }
+}
+
+#[cfg(test)]
+mod gore_tests {
+    use super::*;
+
+    /// Musoir d'une boucle de trèfle (partie presque dans l'axe) : la
+    /// bretelle est la boucle, jamais la chaussée (qui serait cachée).
+    #[test]
+    fn a_cloverleaf_loop_is_the_ramp_not_the_carriageway() {
+        let mut world = crate::scene::large_map_world(sim_core::MapType::Valley, 3);
+        for _ in 0..4 {
+            world.tick();
+        }
+        let strips = crate::scene::roads(&world);
+        let merged = merge_continuations(&strips);
+        let mut ends: HashMap<u32, Vec<(usize, bool)>> = HashMap::new();
+        for (i, s) in merged.iter().enumerate() {
+            ends.entry(s.nodes[0]).or_default().push((i, true));
+            ends.entry(s.nodes[1]).or_default().push((i, false));
+        }
+        let mut gores = 0;
+        for list in ends.values() {
+            let arms: Vec<Arm> = list.iter().map(|&(i, start)| Arm::new(&merged[i], i, start, None)).collect();
+            if let Some((a, b, ramp, _, _)) = gore(&arms) {
+                assert!(arms[ramp].half < arms[a].half && arms[ramp].half < arms[b].half, "bretelle plus large que la chaussée");
+                gores += 1;
+            }
+        }
+        assert!(gores >= 8, "{gores} musoirs");
     }
 }

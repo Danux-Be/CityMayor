@@ -40,6 +40,12 @@ pub const STREAM_CLEARANCE_M: f32 = 2.8;
 /// Hauteur minimale d'une route qui en enjambe une autre (m, de chaussée
 /// à chaussée).
 pub const OVERPASS_CLEARANCE_M: f32 = 7.5;
+/// Passage inférieur sous une autoroute : de chaussée à chaussée (m), soit
+/// environ 5,3 m sous un tablier de 1,2 m.
+pub const UNDERPASS_CLEARANCE_M: f32 = 6.5;
+/// Pente admise dans la tranchée d'un passage inférieur (m/m) : les
+/// bretelles rejoignent l'avenue tout près de l'autoroute.
+pub const UNDERPASS_GRADE: f32 = 0.10;
 /// Au-delà de cette hauteur au-dessus du sol, la route est un pont ; en
 /// dessous de cette profondeur, un tunnel.
 const BRIDGE_ABOVE_M: f32 = 4.5;
@@ -98,6 +104,24 @@ pub fn profile_pinned(
     ends: [Option<f32>; 2],
     elevation: [f32; 2],
 ) -> (Vec<[f32; 3]>, Vec<Structure>) {
+    profile_under(world, plan, spec, lift, above, &[], ends, elevation)
+}
+
+/// Comme [`profile_pinned`], avec des plafonds `below` `(abscisse,
+/// hauteur maximale de chaussée)` : la route passe sous une autoroute, en
+/// tranchée (pente jusqu'à [`UNDERPASS_GRADE`]).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn profile_under(
+    world: &World,
+    plan: &[[f32; 2]],
+    spec: RoadSpec,
+    lift: f32,
+    above: &[(f32, f32)],
+    below: &[(f32, f32)],
+    ends: [Option<f32>; 2],
+    elevation: [f32; 2],
+) -> (Vec<[f32; 3]>, Vec<Structure>) {
     let n = plan.len();
     let mut s = Vec::with_capacity(n);
     let mut acc = 0.0;
@@ -122,7 +146,11 @@ pub fn profile_pinned(
     if let (Some(y), Some(last)) = (ends[1], h.last_mut()) {
         *last = y;
     }
-    let g = max_grade(spec);
+    let g0 = if below.is_empty() { max_grade(spec) } else { max_grade(spec).max(UNDERPASS_GRADE) };
+    // Bouts trop éloignés en hauteur pour la pente admise (terrain plus
+    // raide) : la pente s'accroît juste assez pour que les deux bouts
+    // restent au sol, sans marche au raccord du tronçon voisin.
+    let g = if acc > 0.0 { g0.max((h[n - 1] - h[0]).abs() / acc * 1.02) } else { g0 };
 
     // Contraintes dures : tirant d'air et passages supérieurs.
     let mut hard: Vec<(f32, f32)> =
@@ -140,6 +168,9 @@ pub fn profile_pinned(
         let mut v = (high + low) * 0.5;
         for (sj, min_y) in &hard {
             v = v.max(min_y - (s[i] - sj).abs() * g);
+        }
+        for (sj, max_y) in below {
+            v = v.min(max_y + (s[i] - sj).abs() * g);
         }
         // Bouts épinglés au sol (carrefours, raccords).
         let (from_start, from_end) = (s[i] * g, (acc - s[i]) * g);
